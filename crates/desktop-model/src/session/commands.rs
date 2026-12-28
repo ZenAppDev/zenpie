@@ -490,7 +490,7 @@ pub async fn dispatch_command(
             if let Err(e) = prefs.save(&rt.config_dir) {
                 send_err(tx, format!("保存桌面偏好失败：{e}"));
             } else if let Ok(val) = zenpie_x::json::to_value(&prefs) {
-                let admin = rt.admin.clone();
+                let admin = rt.local_admin.clone();
                 tokio::spawn(async move {
                     let _ = admin.put_prefs(&val).await;
                 });

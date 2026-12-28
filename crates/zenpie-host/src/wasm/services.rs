@@ -157,6 +157,16 @@ impl MemorySettings {
             .unwrap_or_else(PoisonError::into_inner)
             .insert((plugin_id.to_string(), module_id.to_string()), value);
     }
+
+    pub fn replace_all(&self, entries: &BTreeMap<String, BTreeMap<String, Value>>) {
+        let mut guard = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.clear();
+        for (plugin, modules) in entries {
+            for (module, value) in modules {
+                guard.insert((plugin.clone(), module.clone()), value.clone());
+            }
+        }
+    }
 }
 
 impl SettingsProvider for MemorySettings {

@@ -1,7 +1,7 @@
 use super::ShellView;
 use super::components::{
     ContainerDynExt, c, c_alpha, dot, hairline_h, icon_action_btn, label, leading_slot, mono_text,
-    pointer_on_hover, scroll_column, state_layer_hover, weight,
+    pointer_on_hover, row_m, scroll_column, state_layer_hover, weight,
 };
 use super::motion::motion_for;
 use cpui::{Align, Container, CursorIcon, Rect, Response, Side, Ui};
@@ -13,10 +13,6 @@ use desktop_model::shell::{
     CapabilityPlugin, NavGroup, NavGroupId, NavItem, NavNode, NavSection, PageId, SettingsSection,
 };
 use desktop_model::tokens::{Palette, size, type_scale};
-
-fn row_m<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().items_center().gap(gap)
-}
 
 fn fill_row_m<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
     ui.row().w_fill().min_w(0.0).items_center().gap(gap)
@@ -336,7 +332,11 @@ impl ShellView {
                         } else {
                             IconName::Sidebar
                         };
-                        let tip = "折叠/展开侧边栏 (Ctrl+B)";
+                        let tip = if cfg!(target_os = "macos") {
+                            "折叠/展开侧边栏 (⌘B)"
+                        } else {
+                            "折叠/展开侧边栏 (Ctrl+B)"
+                        };
                         toggle_sidebar = icon_action_btn(
                             ui,
                             rail_icon,
@@ -670,9 +670,13 @@ impl ShellView {
                     };
                     ui.icon(ic).size(sz).text_color(c(p.text_tertiary));
                 });
-            if expanded {
-                let motion = motion_for(self.reduce_motion, 0.14);
-                let turn = ui.animate_with(("nav-group-turn", group_id), 1.0_f32, motion);
+            let motion = motion_for(self.reduce_motion, 0.14);
+            let turn = ui.animate_with(
+                ("nav-group-turn", group_id),
+                if expanded { 1.0_f32 } else { 0.0_f32 },
+                motion,
+            );
+            if expanded || turn > 0.01 {
                 let col = ui
                     .column()
                     .w_fill()

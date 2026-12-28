@@ -17,12 +17,11 @@ use zenpie_x::json::{Map, Value};
 
 use crate::client::AdminClient;
 
-pub use mcp_oauth::{add_request_from_prepared, update_request_from_prepared};
 pub use provider_router::{
     CustomProviderPreset, CustomProviderPresetsMeta, ProviderStdInstance, RouterCandidateDraft,
     RouterRouteDraft, apply_router_settings, describe_supports_custom_instances,
-    parse_custom_provider_presets, provider_std_instances, remove_provider_std_instance,
-    router_aliases_from_settings, router_routes_from_settings, upsert_provider_std_instance,
+    parse_custom_provider_presets, provider_std_instances, router_aliases_from_settings,
+    router_routes_from_settings,
 };
 
 #[derive(Clone)]

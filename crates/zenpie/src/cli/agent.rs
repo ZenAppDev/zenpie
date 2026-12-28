@@ -115,7 +115,8 @@ fn exec_with_exit_code(
     env_overrides: &[(String, String)],
 ) -> ExitCode {
     match exec_or_run(bin_path, args, env_overrides) {
-        Ok(code) => ExitCode::from((code & 0xff) as u8),
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1).max(1)),
         Err(e) => {
             eprintln!("zenpie: 启动 `{}` 失败：{e}", bin_path.display());
             ExitCode::FAILURE

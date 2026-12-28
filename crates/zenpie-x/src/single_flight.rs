@@ -18,19 +18,27 @@ impl<T> Default for SingleFlight<T> {
 
 struct Leader<'a, T> {
     flights: &'a Flights<T>,
-    key: String,
+    key: Option<String>,
     tx: watch::Sender<Flight<T>>,
+}
+
+impl<T> Leader<'_, T> {
+    fn detach_key(&mut self) {
+        if let Some(key) = self.key.take() {
+            self.flights
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&key);
+        }
+    }
 }
 
 impl<T> Drop for Leader<'_, T> {
     fn drop(&mut self) {
-        if self.tx.borrow().is_none() {
+        self.detach_key();
+        if self.tx.receiver_count() > 0 && self.tx.borrow().is_none() {
             self.tx.send_replace(Some(Err("并发任务被取消".into())));
         }
-        self.flights
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.key);
     }
 }
 
@@ -41,39 +49,43 @@ impl<T: Clone> SingleFlight<T> {
         fetch: impl Future<Output = Result<T, E>>,
         error: impl FnOnce(String) -> E,
     ) -> Result<T, E> {
-        let (leader, mut receiver) = {
+        let slot = {
             let mut flights = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(receiver) = flights.get(key) {
-                (None, receiver.clone())
+                Err(receiver.clone())
             } else {
                 let (tx, receiver) = watch::channel(None);
-                flights.insert(key.to_owned(), receiver.clone());
-                (
-                    Some(Leader {
-                        flights: &self.0,
-                        key: key.to_owned(),
-                        tx,
-                    }),
-                    receiver,
-                )
+                flights.insert(key.to_owned(), receiver);
+                Ok(Leader {
+                    flights: &self.0,
+                    key: Some(key.to_owned()),
+                    tx,
+                })
             }
         };
-        if let Some(leader) = leader {
-            let result = fetch.await;
-            leader.tx.send_replace(Some(
+        match slot {
+            Ok(mut leader) => {
+                let result = fetch.await;
+                leader.detach_key();
+                if leader.tx.receiver_count() > 0 {
+                    leader.tx.send_replace(Some(
+                        result
+                            .as_ref()
+                            .map(Clone::clone)
+                            .map_err(ToString::to_string),
+                    ));
+                }
                 result
-                    .as_ref()
-                    .map(Clone::clone)
-                    .map_err(ToString::to_string),
-            ));
-            return result;
+            }
+            Err(mut receiver) => {
+                let result = receiver.wait_for(Option::is_some).await;
+                result
+                    .ok()
+                    .and_then(|v| v.clone())
+                    .unwrap_or_else(|| Err("并发任务被取消".into()))
+                    .map_err(error)
+            }
         }
-        let result = receiver.wait_for(Option::is_some).await;
-        result
-            .ok()
-            .and_then(|v| v.clone())
-            .unwrap_or_else(|| Err("并发任务被取消".into()))
-            .map_err(error)
     }
 
     pub async fn run_str(

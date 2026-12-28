@@ -1,16 +1,16 @@
 use super::WorkbenchProps;
-use super::mcp_directory::{McpDirectoryState, McpHubOp};
+use super::mcp_directory::{McpActionOp, McpDirectoryState};
 use crate::ui::components::{
     ContainerDynExt, hairline_h, label, modal_footer_bar, modal_header_bar, modal_window_sized,
     mono_text, scroll_column, segmented_control, tonal_section, weight,
 };
-use crate::ui::hub_drawer::{HubStream, open_external_url};
-use crate::ui::key_sheet::{sheet_cancel_save, sheet_error_box};
+use crate::ui::key_sheet::{sheet_cancel_save_ex, sheet_error_box};
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
 use desktop_model::hub::Request;
 use desktop_model::matrix::catalog::resolve_header_console_url;
 use desktop_model::tokens::{Palette, type_scale};
+use desktop_model::util::open_external_url;
 use std::collections::{BTreeMap, BTreeSet};
 use zenpie_api::{AddMcpServerRequest, McpOAuthAppInput, mcp_registry as mcp};
 
@@ -54,8 +54,8 @@ impl McpDirectoryState {
     ) {
         self.action_busy_name = Some(busy_name);
         self.error = None;
-        match HubStream::send(&props.tx, request) {
-            Ok(stream) => self.active_stream = Some((McpHubOp::Confirm, stream)),
+        match props.tx.hub(request) {
+            Ok(stream) => self.action_stream = Some((McpActionOp::Confirm, stream)),
             Err(err) => {
                 self.action_busy_name = None;
                 self.error = Some(err);
@@ -179,9 +179,11 @@ impl McpDirectoryState {
             });
 
                 modal_footer_bar(ui, p, |ui| {
-                    let (c, s) = sheet_cancel_save(
+                    let (c, s) = sheet_cancel_save_ex(
                         ui,
+                        busy,
                         busy || !has_ep,
+                        busy,
                         if busy {
                             "正在连接验证…"
                         } else {

@@ -71,11 +71,12 @@ impl Endpoint {
         }
         #[cfg(windows)]
         {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            runtime.hash(&mut h);
+            let norm = crate::normalize_windows_path(runtime);
+            let digest = crate::crypto::sha256(norm.as_bytes());
+            let mut tag = [0u8; 8];
+            tag.copy_from_slice(&digest[..8]);
             Self {
-                name: format!(r"\\.\pipe\{safe}-{:016x}", h.finish()),
+                name: format!(r"\\.\pipe\{safe}-{:016x}", u64::from_be_bytes(tag)),
             }
         }
     }
@@ -96,17 +97,27 @@ async fn read_line<R: AsyncRead + Unpin>(r: R) -> io::Result<Vec<u8>> {
     let mut reader = BufReader::new(r);
     let mut buf = Vec::new();
     let n = (&mut reader)
-        .take(MAX_MESSAGE as u64 + 1)
+        .take(MAX_MESSAGE as u64 + 2)
         .read_until(b'\n', &mut buf)
         .await?;
-    if n > MAX_MESSAGE {
+    if n == 0 || buf.last() != Some(&b'\n') {
+        if buf.len() > MAX_MESSAGE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "IPC 消息超过上限",
+            ));
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "IPC 对端提前关闭",
+        ));
+    }
+    buf.pop();
+    if buf.len() > MAX_MESSAGE {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "IPC 消息超过上限",
         ));
-    }
-    if buf.last() == Some(&b'\n') {
-        buf.pop();
     }
     Ok(buf)
 }
@@ -137,6 +148,9 @@ fn is_transient_accept_error(err: &io::Error) -> bool {
             | io::ErrorKind::TimedOut
     )
 }
+
+type BoxedReplyFuture = std::pin::Pin<Box<dyn Future<Output = Vec<u8>> + Send>>;
+type DynIpcHandler = std::sync::Arc<dyn Fn(Vec<u8>) -> BoxedReplyFuture + Send + Sync>;
 
 #[derive(Debug)]
 pub struct IpcServer {
@@ -199,13 +213,23 @@ impl IpcServer {
     pub async fn serve<H, Fut>(
         self,
         handler: H,
-        shutdown: impl Future<Output = ()>,
+        shutdown: impl Future<Output = ()> + Send,
     ) -> io::Result<()>
     where
         H: Fn(Vec<u8>) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Vec<u8>> + Send + 'static,
     {
-        tokio::pin!(shutdown);
+        let handler: DynIpcHandler = std::sync::Arc::new(move |req| Box::pin(handler(req)));
+        let shutdown: std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> = Box::pin(shutdown);
+        self.serve_dyn(handler, shutdown).await
+    }
+
+    #[inline(never)]
+    async fn serve_dyn(
+        self,
+        handler: DynIpcHandler,
+        mut shutdown: std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>,
+    ) -> io::Result<()> {
         #[cfg(unix)]
         {
             loop {
@@ -220,7 +244,7 @@ impl IpcServer {
                             }
                             Err(e) => return Err(e),
                         };
-                        let handler = handler.clone();
+                        let handler = std::sync::Arc::clone(&handler);
                         tokio::spawn(async move {
                             let (r, mut w) = stream.into_split();
                             if let Ok(req) = read_line(r).await {
@@ -254,7 +278,7 @@ impl IpcServer {
                         server = ServerOptions::new()
                             .reject_remote_clients(true)
                             .create(&self.endpoint.name)?;
-                        let handler = handler.clone();
+                        let handler = std::sync::Arc::clone(&handler);
                         tokio::spawn(async move {
                             let (r, mut w) = tokio::io::split(client);
                             if let Ok(req) = read_line(r).await {
@@ -336,7 +360,15 @@ pub fn call_blocking(
         })
         .as_ref()
         .map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
-    rt.block_on(call_with_timeout(endpoint, request, timeout))
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|s| {
+            s.spawn(|| rt.block_on(call_with_timeout(endpoint, request, timeout)))
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("IPC 阻塞调用线程异常")))
+        })
+    } else {
+        rt.block_on(call_with_timeout(endpoint, request, timeout))
+    }
 }
 
 pub fn call_blocking_ok(endpoint: &Endpoint, request: &[u8], timeout: Duration) -> bool {

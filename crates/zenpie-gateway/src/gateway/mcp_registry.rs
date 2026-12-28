@@ -1,5 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::gateway::Json;
@@ -21,37 +21,6 @@ use super::mcp_servers::{
     extract_registry_header_secrets_and_meta, invalid, invoke_mcp_ui_action, map_action_err,
     map_plan_rejection, pool_snapshot_lists, safe_header_name as safe_header, strip_bearer_prefix,
 };
-
-type PreviewAuthKey = (String, String, Option<String>);
-
-static PREVIEW_OAUTH_MODES: LazyLock<Mutex<BTreeMap<PreviewAuthKey, bool>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
-
-fn record_preview_oauth_mode(preview: &api::Preview, oauth_first: bool) {
-    let mut map = super::lock(&PREVIEW_OAUTH_MODES);
-    if map.len() >= MAX_PREVIEW_CACHE * 2 {
-        map.clear();
-    }
-    map.insert(
-        (
-            preview.listing.name.clone(),
-            preview.listing.version.clone(),
-            preview.listing.source.clone(),
-        ),
-        oauth_first,
-    );
-}
-
-fn lookup_preview_oauth_mode(preview: &api::Preview) -> bool {
-    super::lock(&PREVIEW_OAUTH_MODES)
-        .get(&(
-            preview.listing.name.clone(),
-            preview.listing.version.clone(),
-            preview.listing.source.clone(),
-        ))
-        .copied()
-        .unwrap_or(false)
-}
 
 const MAX_PREVIEW_CACHE: usize = 64;
 const MAX_ENDPOINTS: usize = 16;
@@ -327,9 +296,9 @@ fn validate_and_seal_preview(
     })
 }
 
-fn cache_preview(s: &Shared, preview: &api::Preview) {
+fn cache_preview(s: &Shared, preview: &api::Preview, oauth_first: bool) {
     let mut cache = super::lock(&s.mcp_preview_cache);
-    cache.retain(|item| {
+    cache.retain(|(item, _)| {
         !(item.listing.name == preview.listing.name
             && item.listing.version == preview.listing.version
             && item.listing.source == preview.listing.source)
@@ -337,15 +306,15 @@ fn cache_preview(s: &Shared, preview: &api::Preview) {
     while cache.len() >= MAX_PREVIEW_CACHE {
         cache.pop_front();
     }
-    cache.push_back(preview.clone());
+    cache.push_back((preview.clone(), oauth_first));
 }
 
-fn lookup_cached_preview(s: &Shared, req: &api::Confirm) -> Option<api::Preview> {
+fn lookup_cached_preview(s: &Shared, req: &api::Confirm) -> Option<(api::Preview, bool)> {
     let cache = super::lock(&s.mcp_preview_cache);
     cache
         .iter()
         .rev()
-        .find(|item| {
+        .find(|(item, _)| {
             item.listing.name == req.record.name
                 && item.listing.version == req.record.version
                 && (req.record.source.is_none() || item.listing.source == req.record.source)
@@ -402,8 +371,7 @@ async fn preview(
     let raw: api::Preview =
         zenpie_x::json::from_value(val).map_err(|e| registry_error(e.to_string()))?;
     let sealed = validate_and_seal_preview(&req, raw)?;
-    cache_preview(&s, &sealed);
-    record_preview_oauth_mode(&sealed, oauth_first);
+    cache_preview(&s, &sealed, oauth_first);
     Ok(Json(sealed))
 }
 
@@ -411,7 +379,7 @@ async fn confirm(
     State(s): State<Arc<Shared>>,
     Json(mut req): Json<api::Confirm>,
 ) -> ResultJson<api::Added> {
-    let reviewed = lookup_cached_preview(&s, &req)
+    let (reviewed, preview_oauth_first) = lookup_cached_preview(&s, &req)
         .ok_or_else(|| invalid("审阅缓存已失效，请重新打开服务详情"))?;
     if req.sha256 != reviewed.sha256 {
         return Err(invalid("服务详情已变化，请重新审阅"));
@@ -485,7 +453,7 @@ async fn confirm(
         });
     }
     let (header_slots, header_meta) = extract_registry_header_secrets_and_meta(&header_inputs)?;
-    let enable_oauth = lookup_preview_oauth_mode(&reviewed) && header_inputs.is_empty();
+    let enable_oauth = preview_oauth_first && header_inputs.is_empty();
 
     let cfg0 = s.config();
     let settings0 = cfg0.settings(&req.plugin_id, MODULE);

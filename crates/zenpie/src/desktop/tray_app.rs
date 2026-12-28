@@ -215,7 +215,6 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let _ = zenpie_x::ota::PendingHealth::confirm_healthy(&dirs.data, env!("CARGO_PKG_VERSION"));
     if !desktop_model::updater::DesktopUpdater::auto_disabled() {
         match desktop_model::updater::DesktopUpdater::startup_reconcile(
             &dirs,

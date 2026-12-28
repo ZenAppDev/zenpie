@@ -539,6 +539,7 @@ pub enum Command {
     RefreshCliInstall,
     InstallCli,
     UninstallCli,
+    RecreateWindowsShortcuts,
     CloseForTray,
 }
 
@@ -632,6 +633,8 @@ pub enum Update {
     },
     CliInstallInfo(CliInstallInfo),
     CliInstallBusy(bool),
+    WindowsShortcuts(crate::win_shortcuts::WindowsShortcutsInfo),
+    WindowsShortcutsBusy(bool),
     Peers(Vec<PeerInfo>),
     ApiKeys(Vec<KeySummary>),
     AdminKeys(Vec<KeySummary>),

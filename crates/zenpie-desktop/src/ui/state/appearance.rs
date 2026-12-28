@@ -67,11 +67,6 @@ impl ShellView {
             self.theme_preset,
             self.appearance_mode.resolve_dark(self.system_is_dark),
         );
-        self.mode = if self.palette.is_dark() {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
     }
 
     pub(in crate::ui) fn sync_window_theme(&mut self, ui: &mut Ui<'_>) {

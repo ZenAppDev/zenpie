@@ -1,10 +1,8 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::{LazyLock, RwLock};
 
 pub use zenpie_api::{AgentAuthDelivery, AgentCapabilities, AgentModelSupport};
 use zenpie_decl::AgentLaunchSpec;
-use zenpie_x::json::{Map, Value};
 
 use crate::plugins::{LocalPluginsSnapshot, RemoteCatalogSnapshot};
 use crate::session::LiveAgentRow;
@@ -157,44 +155,6 @@ pub fn format_fallback_label(raw: &str) -> String {
     }
 }
 
-pub fn read_manifest_ui_label(plugins_dir: &Path, plugin_id: &str) -> Option<String> {
-    parse_manifest_ui_label(
-        &std::fs::read_to_string(plugins_dir.join(plugin_id).join("plugin.toml")).ok()?,
-    )
-}
-
-fn parse_manifest_ui_label(raw: &str) -> Option<String> {
-    let mut in_ui = false;
-    for line in raw.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            in_ui = line == "[ui]";
-            continue;
-        }
-        if !in_ui {
-            continue;
-        }
-        if let Some((key, val)) = line.split_once('=')
-            && key.trim() == "label"
-        {
-            let unquoted = val
-                .split('#')
-                .next()
-                .unwrap_or(val)
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'')
-                .trim();
-            if !unquoted.is_empty() {
-                return Some(unquoted.to_string());
-            }
-        }
-    }
-    None
-}
-
 pub fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let n = prefix.len();
     (s.len() >= n && s.is_char_boundary(n) && s[..n].eq_ignore_ascii_case(prefix)).then(|| &s[n..])
@@ -268,27 +228,6 @@ fn clean_display_name(raw: &str) -> String {
     strip_adapter_suffix(raw).trim().to_string()
 }
 
-fn str_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    obj.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-fn str_array_field(obj: &Map<String, Value>, key: &str) -> Vec<String> {
-    obj.get(key)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 impl AgentLabelRegistry {
     pub fn register_entry(&mut self, mut entry: AgentLabelEntry, source: AgentLabelSource) {
         let id = normalize_raw_key(&entry.id);
@@ -344,14 +283,6 @@ impl AgentLabelRegistry {
         }
     }
 
-    pub fn remove_plugin(&mut self, plugin_id: &str) {
-        let key = self.canonical_key(plugin_id);
-        if !key.is_empty() && self.entries.remove(&key).is_some() {
-            self.exact_aliases.retain(|_, v| v != &key);
-            self.folded_aliases.retain(|_, v| v != &key);
-        }
-    }
-
     pub fn register_plugin_name(
         &mut self,
         plugin_id: &str,
@@ -396,98 +327,6 @@ impl AgentLabelRegistry {
             },
             effective_source,
         );
-    }
-
-    pub fn register_from_list_agents_json(
-        &mut self,
-        value: &Value,
-        fallback_plugin_id: Option<&str>,
-    ) -> usize {
-        let items: Vec<&Value> = if let Some(arr) = value.as_array() {
-            arr.iter().collect()
-        } else if let Some(arr) = value.get("agents").and_then(Value::as_array) {
-            arr.iter().collect()
-        } else if value.is_object() {
-            vec![value]
-        } else {
-            return 0;
-        };
-
-        let mut count = 0usize;
-        for item in items {
-            let Some(obj) = item.as_object() else {
-                continue;
-            };
-            let Some(raw_id) = str_field(obj, "id")
-                .or_else(|| str_field(obj, "tool"))
-                .or(fallback_plugin_id)
-            else {
-                continue;
-            };
-            let canonical_id = normalize_raw_key(raw_id);
-            if canonical_id.is_empty() {
-                continue;
-            }
-            let label = str_field(obj, "label")
-                .or_else(|| str_field(obj, "name"))
-                .map(clean_display_name)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format_fallback_label(&canonical_id));
-            let short_label = str_field(obj, "short_label")
-                .map(str::to_string)
-                .unwrap_or_else(|| label.clone());
-            let mut aliases = str_array_field(obj, "aliases");
-            for extra in [fallback_plugin_id, str_field(obj, "tool")]
-                .into_iter()
-                .flatten()
-            {
-                let norm = normalize_raw_key(extra);
-                if !norm.is_empty() && norm != canonical_id {
-                    aliases.push(norm);
-                }
-            }
-            let auth_delivery = obj
-                .get("auth_delivery")
-                .and_then(Value::as_object)
-                .map(|ad| AgentAuthDelivery {
-                    kind: str_field(ad, "kind")
-                        .unwrap_or("desktop_key_store")
-                        .to_string(),
-                    agent_key_id: str_field(ad, "agent_key_id")
-                        .unwrap_or(&canonical_id)
-                        .to_string(),
-                    notice: str_field(ad, "notice").unwrap_or_default().to_string(),
-                });
-            let launch = obj
-                .get("launch")
-                .filter(|v| !v.is_null())
-                .and_then(|v| zenpie_x::json::from_value::<AgentLaunchSpec>(v.clone()).ok())
-                .filter(|spec| spec.validate().is_ok());
-            self.register_entry(
-                AgentLabelEntry {
-                    id: canonical_id,
-                    label,
-                    short_label,
-                    aliases,
-                    skills_dir: str_field(obj, "skills_dir").map(str::to_string),
-                    auth_delivery,
-                    launch,
-                    binary: str_field(obj, "binary").map(str::to_string),
-                    probe_paths: str_array_field(obj, "probe_paths"),
-                    progressive_skills: obj.get("progressive_skills").and_then(Value::as_bool),
-                    rules_paths: str_array_field(obj, "rules_paths"),
-                    model_support: str_field(obj, "model_support")
-                        .and_then(AgentModelSupport::parse),
-                    supports_mcp: obj.get("supports_mcp").and_then(Value::as_bool),
-                    supports_reasoning_effort: obj
-                        .get("supports_reasoning_effort")
-                        .and_then(Value::as_bool),
-                },
-                AgentLabelSource::ListAgents,
-            );
-            count += 1;
-        }
-        count
     }
 
     pub fn register_live_agent_rows(&mut self, rows: &[LiveAgentRow]) {
@@ -659,31 +498,11 @@ pub fn resolve_agent_label_with_fallback(plugin_id: &str, fallback_name: &str) -
     read_global(|reg| reg.resolve_label_with_fallback(plugin_id, fallback_name))
 }
 
-pub fn auth_delivery_for(raw: &str) -> Option<AgentAuthDelivery> {
-    read_global(|reg| reg.entry(raw).and_then(|e| e.auth_delivery.clone()))
-}
-
-pub fn launch_spec_for(raw: &str) -> Option<AgentLaunchSpec> {
-    read_global(|reg| reg.entry(raw).and_then(|e| e.launch.clone()))
-}
-
-pub fn binary_for(raw: &str) -> Option<String> {
-    read_global(|reg| reg.entry(raw).and_then(|e| e.binary.clone()))
-}
-
 pub fn capabilities_for(raw: &str) -> AgentCapabilities {
     read_global(|reg| {
         reg.entry(raw)
             .map(AgentLabelEntry::capabilities)
             .unwrap_or_default()
-    })
-}
-
-pub fn register_list_agents_json(value: &Value, fallback_plugin_id: Option<&str>) -> usize {
-    write_global(|state| {
-        state
-            .registry
-            .register_from_list_agents_json(value, fallback_plugin_id)
     })
 }
 

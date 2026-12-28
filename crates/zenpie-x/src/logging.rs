@@ -153,7 +153,7 @@ impl Visit for EventFieldVisitor {
 #[derive(Clone)]
 struct TargetFilter {
     default_level: Option<Level>,
-    rules: Vec<(String, Level)>,
+    rules: Vec<(String, Option<Level>)>,
 }
 
 impl TargetFilter {
@@ -164,13 +164,14 @@ impl TargetFilter {
             .filter(|(p, _)| target.starts_with(p.as_str()))
             .max_by_key(|(p, _)| p.len())
             .map(|(_, l)| *l);
-        best.or(self.default_level).is_some_and(|m| level <= m)
+        best.unwrap_or(self.default_level)
+            .is_some_and(|m| level <= m)
     }
 
     fn max_level_hint(&self) -> Level {
         self.rules
             .iter()
-            .map(|(_, l)| *l)
+            .filter_map(|(_, l)| *l)
             .chain(self.default_level)
             .max()
             .unwrap_or(Level::ERROR)
@@ -212,16 +213,14 @@ fn parse_log_targets(spec: &str) -> Option<TargetFilter> {
             if target.is_empty() {
                 filter.default_level = level;
             } else if is_valid_target_path(target) {
-                if let Some(l) = level {
-                    filter.rules.push((target.to_string(), l));
-                }
+                filter.rules.push((target.to_string(), level));
             } else {
                 return None;
             }
         } else if let Some(level) = parse_level(part) {
             filter.default_level = level;
         } else if is_valid_target_path(part) {
-            filter.rules.push((part.to_string(), Level::TRACE));
+            filter.rules.push((part.to_string(), Some(Level::TRACE)));
         } else {
             return None;
         }
@@ -522,11 +521,11 @@ pub fn clear_log_files(logs_dir: &Path) -> io::Result<ClearLogsSummary> {
     if !logs_dir.exists() {
         return Ok(summary);
     }
-    let active_gui_log = log_filename("zenpie-gui", &current_local_date());
+    let today_suffix = format!(".{}.log", current_local_date());
     for (name, path, entry) in log_entries(logs_dir)? {
         let size = entry_metadata(&path, &entry).map_or(0, |m| m.len());
         let removed = name != "zenpie-boot.log"
-            && name != active_gui_log
+            && !name.ends_with(&today_suffix)
             && match fs::remove_file(&path) {
                 Ok(()) => true,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,

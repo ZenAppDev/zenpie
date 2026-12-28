@@ -59,6 +59,11 @@ where
         .into_iter()
         .map(|s| s.as_ref().to_os_string())
         .collect();
+    parse_apply_args_vec(list)
+}
+
+#[inline(never)]
+fn parse_apply_args_vec(list: Vec<std::ffi::OsString>) -> Result<Option<ApplyArgs>, String> {
     let apply_os = OsStr::new(APPLY_ARG);
     if !list.iter().any(|a| a.as_os_str() == apply_os) {
         return Ok(None);
@@ -284,7 +289,11 @@ pub fn apply_manifest_with_options(
         let mut child = spawn_detached_child(&launch_exe, &primary_args)?;
         if wait_for_startup_health(&mut child, data_dir) {
             cleanup_backups(&backed_up);
-            clean_staging_files(update_dir);
+            if let Ok(_clean_lock) = OtaLock::acquire_blocking(update_dir, APPLY_LOCK_TIMEOUT)
+                && !update_dir.join("manifest.json").exists()
+            {
+                clean_staging_files(update_dir);
+            }
             return Ok(());
         }
         let _ = child.kill();
@@ -537,7 +546,10 @@ fn remove_path_with_retry(path: &Path, max_retries: u32) -> io::Result<()> {
 
 fn restore_backups(backed_up: &[(PathBuf, PathBuf, bool)]) {
     for (target, previous, had) in backed_up.iter().rev() {
-        let _ = remove_path_with_retry(target, 5);
+        if remove_path_with_retry(target, 5).is_err() && cfg!(windows) && target.exists() {
+            let aside = suffixed(target, &format!(".zenpie-failed.{}", unique_stamp()));
+            let _ = rename_with_retry(target, &aside);
+        }
         if *had && previous.exists() {
             let _ = rename_with_retry(previous, target);
         }
@@ -649,10 +661,11 @@ fn is_retryable_windows_lock(e: &io::Error) -> bool {
             || matches!(e.raw_os_error(), Some(5 | 32 | 33)))
 }
 
-fn retry_win_lock(
+#[inline(never)]
+fn retry_win_lock_dyn(
     max_retries: u32,
-    mut op: impl FnMut(u32) -> io::Result<()>,
-    delay_ms: impl Fn(u32) -> u64,
+    op: &mut dyn FnMut(u32) -> io::Result<()>,
+    delay_ms: &dyn Fn(u32) -> u64,
 ) -> io::Result<()> {
     for attempt in 0..=max_retries {
         match op(attempt) {
@@ -664,6 +677,15 @@ fn retry_win_lock(
         }
     }
     Err(io::Error::other("重试耗尽"))
+}
+
+#[inline(always)]
+fn retry_win_lock(
+    max_retries: u32,
+    mut op: impl FnMut(u32) -> io::Result<()>,
+    delay_ms: impl Fn(u32) -> u64,
+) -> io::Result<()> {
+    retry_win_lock_dyn(max_retries, &mut op, &delay_ms)
 }
 
 pub(crate) fn copy_file_synced(src: &Path, dst: &Path) -> Result<(), OtaError> {

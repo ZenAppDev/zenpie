@@ -400,19 +400,43 @@ fn load_unix_tzif() -> Option<&'static TzifData> {
         .as_ref()
 }
 
+enum TzEnvSource {
+    Fixed(i32),
+    #[cfg(unix)]
+    Tzif(TzifData),
+    System,
+}
+
+fn cached_tz_env() -> &'static TzEnvSource {
+    static TZ_ENV: OnceLock<TzEnvSource> = OnceLock::new();
+    TZ_ENV.get_or_init(|| {
+        if let Ok(tz) = std::env::var("TZ") {
+            if let Some(fixed) = parse_tz_env_value(&tz) {
+                return TzEnvSource::Fixed(fixed);
+            }
+            #[cfg(unix)]
+            if let Some(path) = tz.trim().strip_prefix(':')
+                && let Ok(bytes) = std::fs::read(path)
+                && let Some(data) = parse_tzif(&bytes)
+            {
+                return TzEnvSource::Tzif(data);
+            }
+        }
+        TzEnvSource::System
+    })
+}
+
 #[must_use]
 pub fn local_utc_offset_secs(unix_secs: i64) -> i32 {
-    if let Ok(tz) = std::env::var("TZ") {
-        if let Some(fixed) = parse_tz_env_value(&tz) {
-            return fixed;
-        }
+    match cached_tz_env() {
+        TzEnvSource::Fixed(off) => return *off,
         #[cfg(unix)]
-        if let Some(path) = tz.trim().strip_prefix(':')
-            && let Ok(bytes) = std::fs::read(path)
-            && let Some(off) = parse_tzif(&bytes).and_then(|d| d.offset_at(unix_secs))
-        {
-            return off;
+        TzEnvSource::Tzif(data) => {
+            if let Some(off) = data.offset_at(unix_secs) {
+                return off;
+            }
         }
+        TzEnvSource::System => {}
     }
     #[cfg(windows)]
     {

@@ -301,13 +301,13 @@ async fn fetch_index_inner(
     };
     let status = resp.status().as_u16();
     let path = cache_path(cache_dir, &source.id);
-    if status == 304
-        && let Some(hit) = from_cache(&cache, FetchOutcome::NotModified)
-    {
+    if status == 304 && cache.index.is_some() {
         cache.fetched_at = now;
         cache.rate_limit_until = None;
         let _ = save_json(&path, &cache);
-        return Ok(hit);
+        if let Some(hit) = from_cache(&cache, FetchOutcome::NotModified) {
+            return Ok(hit);
+        }
     }
     if status == 403 || status == 429 {
         let reset_at = header_u64(&resp, "x-ratelimit-reset")

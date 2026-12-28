@@ -135,6 +135,10 @@ async fn handle_socket(
                 }
             }
             received = ev_rx.recv() => {
+                if !admin_key_hash_valid(&state.shared, &key_hash) {
+                    let _ = out_tx.try_send(WsMessage::Close);
+                    break;
+                }
                 let ev = match received {
                     Ok(ev) => ev,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Event {
@@ -150,7 +154,7 @@ async fn handle_socket(
                         if matches!(out_tx.try_send(msg), Err(TrySendError::Closed(_))) {
                             break;
                         }
-                    } else if out_tx.send(msg).await.is_err() {
+                    } else if out_tx.try_send(msg).is_err() {
                         break;
                     }
                 }
@@ -201,15 +205,26 @@ async fn handle_socket(
                             continue;
                         }
                     };
-                    let Ok(permit) = Arc::clone(&rpc_sem).acquire_owned().await else {
-                        break;
+                    let Ok(permit) = Arc::clone(&rpc_sem).try_acquire_owned() else {
+                        if out_tx
+                            .try_send(api_error_response(
+                                id,
+                                429,
+                                "too_many_requests",
+                                "并发请求数超过上限",
+                            ))
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
                     };
                     let router = state.rpc_router.clone();
                     let tx = out_tx.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
                         let mut builder = Request::builder().method(http_method.clone()).uri(uri);
-                        if !body.is_empty() || matches!(http_method, Method::POST | Method::PUT) {
+                        if !body.is_empty() {
                             builder = builder.header(
                                 CONTENT_TYPE,
                                 HeaderValue::from_static("application/json"),

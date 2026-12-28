@@ -4,7 +4,7 @@ use super::route_detail::sanitize_route_candidates;
 use super::route_editor::{PendingRouterValidationKind, RouteEditorSnapshot, RouteEditorState};
 use super::route_reasoning::{
     ContextRowAction, ReasoningRowAction, alias_chip, property_row, render_context_property_row,
-    render_reasoning_property_row, render_strategy_property_row, rewrite_route_references,
+    render_reasoning_property_row, render_strategy_property_row,
 };
 use super::route_schema::build_validate_route_call;
 use crate::ui::components::ContainerDynExt;
@@ -41,7 +41,6 @@ pub fn unique_copied_route_name(existing_routes: &[RouterRouteDto], preferred: &
 impl RouteEditorState {
     pub fn reset_composer_state(&mut self) {
         self.composer_open = false;
-        self.composer_editing_original = None;
         self.composer_enabled = true;
         self.composer_name_input.clear();
         self.composer_display_name_input.clear();
@@ -51,7 +50,6 @@ impl RouteEditorState {
         self.composer_max_context_tokens = None;
         self.composer_context_input.clear();
         self.composer_context_was_focused = false;
-        self.composer_decision = None;
         self.composer_custom_efforts_enabled = false;
         self.composer_reasoning_efforts.clear();
         self.composer_candidates.clear();
@@ -197,22 +195,14 @@ impl RouteEditorState {
             strategy: strategy.clone(),
             allow_protocol_translation: true,
             auto_discovered: false,
-            decision: self.composer_decision.clone(),
+            decision: None,
             reasoning_efforts,
             candidates: self.composer_candidates.clone(),
         };
         sanitize_route_candidates(&mut new_route);
 
         let mut next_cfg = snap.router_cfg.clone();
-        let editing_original = self.composer_editing_original.clone();
-        if let Some(orig) = &editing_original {
-            next_cfg
-                .routes
-                .retain(|r| r.name != *orig && r.name != name);
-            rewrite_route_references(&mut next_cfg, orig, &name);
-        } else {
-            next_cfg.routes.retain(|r| r.name != name);
-        }
+        next_cfg.routes.retain(|r| r.name != name);
         for alias in aliases {
             next_cfg.aliases.insert(alias, name.clone());
         }
@@ -226,7 +216,7 @@ impl RouteEditorState {
                 &strategy,
                 &candidates,
                 &snap.router_cfg.routes,
-                editing_original.as_deref(),
+                None,
             );
             let legacy_persisted = snap.legacy_base.is_some();
             self.start_plugin_validation(
@@ -236,7 +226,7 @@ impl RouteEditorState {
                 validate_call,
                 PendingRouterValidationKind::Route {
                     next_cfg,
-                    editing_original,
+                    editing_original: None,
                     fallback_name: name,
                     legacy_persisted,
                 },

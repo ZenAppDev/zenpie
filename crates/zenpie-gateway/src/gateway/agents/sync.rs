@@ -57,11 +57,16 @@ pub fn load_agent_sync_policies(config_dir: &Path) -> BTreeMap<String, AgentSync
     file.policies
 }
 
+static POLICIES_IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn save_agent_sync_policy(
     config_dir: &Path,
     plugin_id: &str,
     policy: AgentSyncPolicy,
 ) -> Result<BTreeMap<String, AgentSyncPolicy>, String> {
+    let _guard = POLICIES_IO_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = config_dir.join(AGENT_POLICIES_FILE);
     let mut policies = load_agent_sync_policies(config_dir);
     policies.insert(plugin_id.to_string(), policy);

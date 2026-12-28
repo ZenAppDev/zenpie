@@ -90,30 +90,3 @@ pub struct SyncPlan {
     pub agent: String,
     pub operations: Vec<SyncOp>,
 }
-
-impl SyncPlan {
-    pub fn new(agent: impl Into<String>) -> Self {
-        Self {
-            agent: agent.into(),
-            operations: Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub fn push(mut self, op: SyncOp) -> Self {
-        self.operations.push(op);
-        self
-    }
-
-    pub fn edit_structured(path: impl Into<String>) -> SyncOp {
-        SyncOp::EditStructured {
-            path: path.into(),
-            format: StructuredFormat::Toml,
-            edits: Vec::new(),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.operations.is_empty()
-    }
-}

@@ -132,17 +132,15 @@ impl FileChange {
     }
 
     pub fn effective_before_sha256(&self) -> Option<String> {
-        self.before
-            .as_deref()
-            .map(|s| sha256_hex(s.as_bytes()))
-            .or_else(|| self.before_sha256.clone())
+        self.before_sha256
+            .clone()
+            .or_else(|| self.before.as_deref().map(|s| sha256_hex(s.as_bytes())))
     }
 
     pub fn effective_after_sha256(&self) -> Option<String> {
-        self.after
-            .as_deref()
-            .map(|s| sha256_hex(s.as_bytes()))
-            .or_else(|| self.after_sha256.clone())
+        self.after_sha256
+            .clone()
+            .or_else(|| self.after.as_deref().map(|s| sha256_hex(s.as_bytes())))
     }
 
     pub fn effective_before_bytes(&self) -> u64 {

@@ -256,6 +256,18 @@ pub fn hairline_h(ui: &mut Ui<'_>, p: &Palette) {
     ui.row().w_fill().h(1.0).bg(c(p.hairline));
 }
 
+pub fn row_m<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
+    ui.row().items_center().gap(gap)
+}
+
+pub fn row_b<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
+    ui.row().w_fill().items_center().justify_between().gap(gap)
+}
+
+pub fn wrap_r<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
+    ui.row().w_fill().flex_wrap().items_center().gap(gap)
+}
+
 pub fn section_divider(ui: &mut Ui<'_>, p: &Palette) {
     ui.column().w_fill().py(4.0).show(|ui| {
         hairline_h(ui, p);

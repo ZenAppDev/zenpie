@@ -425,7 +425,7 @@ fn active_provider_plugins(s: &Shared) -> Vec<(String, String)> {
 pub(super) async fn list_providers(
     State(s): State<Arc<Shared>>,
 ) -> Json<Vec<ProviderCapabilityInfo>> {
-    let cfg = Arc::new(s.config());
+    let cfg = s.config();
     let futs = active_provider_plugins(&s)
         .into_iter()
         .map(|(plugin_id, plugin_name)| {
@@ -564,20 +564,25 @@ pub(super) fn plan_configured_quota_check(
     plugin_id: &str,
     desc: &ProviderDescriptor,
 ) -> ConfiguredQuotaAction {
+    let base_pool = if desc.pool.is_empty() {
+        desc.id.as_str()
+    } else {
+        desc.pool.as_str()
+    };
     let dedicated_pool = desc
         .quota_pool
         .as_deref()
         .map(str::trim)
-        .filter(|qp| !qp.is_empty() && *qp != desc.id);
+        .filter(|qp| !qp.is_empty() && *qp != base_pool);
     if let Some(qp) = dedicated_pool {
         if cfg.has_pool_keys(plugin_id, qp) {
             ConfiguredQuotaAction::Query
-        } else if cfg.has_pool_keys(plugin_id, &desc.id) {
+        } else if cfg.has_pool_keys(plugin_id, base_pool) {
             ConfiguredQuotaAction::PromptDedicatedPool(qp.to_string())
         } else {
             ConfiguredQuotaAction::Skip
         }
-    } else if cfg.has_pool_keys(plugin_id, &desc.id) {
+    } else if cfg.has_pool_keys(plugin_id, base_pool) {
         ConfiguredQuotaAction::Query
     } else {
         ConfiguredQuotaAction::Skip
@@ -677,7 +682,17 @@ async fn fetch_one_provider_quota(
             );
         }
     };
-    let pool = desc.quota_pool.clone().unwrap_or_else(|| desc.id.clone());
+    let pool = desc
+        .quota_pool
+        .clone()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| {
+            if desc.pool.is_empty() {
+                desc.id.clone()
+            } else {
+                desc.pool.clone()
+            }
+        });
     s.provider_oauth
         .ensure_pool_fresh_before_call(s, plugin_id, &desc.id, &pool)
         .await;

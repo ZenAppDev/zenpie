@@ -197,7 +197,7 @@ impl WsMux {
         let sink_task = Arc::clone(&event_sink);
 
         let driver = tokio::spawn(async move {
-            let writer = tokio::spawn(async move {
+            let mut writer = tokio::spawn(async move {
                 while let Some(msg) = out_rx.recv().await {
                     if sink.send(msg).await.is_err() {
                         break;
@@ -205,41 +205,45 @@ impl WsMux {
                 }
             });
             let reason = loop {
-                match tokio::time::timeout(HEARTBEAT_TIMEOUT, stream.recv()).await {
-                    Ok(Ok(Some(WsMessage::Binary(bytes)))) => {
-                        let Ok(raw) = unpack_wire(&bytes) else {
-                            break "WebSocket 帧解压失败".to_string();
-                        };
-                        match decode_ws_server_frame(&raw) {
-                            Ok(WsServerFrame::Response { id, status, body }) => {
-                                let sender = {
-                                    let mut guard =
-                                        pending_task.lock().unwrap_or_else(PoisonError::into_inner);
-                                    guard.remove(&id)
-                                };
-                                if let Some(tx) = sender {
-                                    let _ = tx.send(Ok((status, body)));
+                tokio::select! {
+                    _ = &mut writer => break "WebSocket 写入通道已断开".to_string(),
+                    recv = tokio::time::timeout(HEARTBEAT_TIMEOUT, stream.recv()) => match recv {
+                        Ok(Ok(Some(WsMessage::Binary(bytes)))) => {
+                            let Ok(raw) = unpack_wire(&bytes) else {
+                                break "WebSocket 帧解压失败".to_string();
+                            };
+                            match decode_ws_server_frame(&raw) {
+                                Ok(WsServerFrame::Response { id, status, body }) => {
+                                    let sender = {
+                                        let mut guard = pending_task
+                                            .lock()
+                                            .unwrap_or_else(PoisonError::into_inner);
+                                        guard.remove(&id)
+                                    };
+                                    if let Some(tx) = sender {
+                                        let _ = tx.send(Ok((status, body)));
+                                    }
                                 }
-                            }
-                            Ok(WsServerFrame::Event { json }) => {
-                                if let Ok(ev) = zenpie_x::json::from_slice::<Event>(&json) {
-                                    push_event(&sink_task, ev);
+                                Ok(WsServerFrame::Event { json }) => {
+                                    if let Ok(ev) = zenpie_x::json::from_slice::<Event>(&json) {
+                                        push_event(&sink_task, ev);
+                                    }
                                 }
+                                Err(e) => break format!("WebSocket 协议错误：{e}"),
                             }
-                            Err(e) => break format!("WebSocket 协议错误：{e}"),
                         }
+                        Ok(Ok(Some(WsMessage::Ping(_) | WsMessage::Pong(_)))) => {
+                            continue;
+                        }
+                        Ok(Ok(Some(WsMessage::Close))) | Ok(Ok(None)) => {
+                            break "WebSocket 连接已断开".to_string();
+                        }
+                        Ok(Ok(Some(WsMessage::Text(_)))) => {
+                            break "WebSocket 收到非预期文本帧".to_string();
+                        }
+                        Ok(Err(e)) => break format!("WebSocket 读取失败：{e}"),
+                        Err(_) => break "实时事件流心跳超时，正在自动重连".to_string(),
                     }
-                    Ok(Ok(Some(WsMessage::Ping(_) | WsMessage::Pong(_)))) => {
-                        continue;
-                    }
-                    Ok(Ok(Some(WsMessage::Close))) | Ok(Ok(None)) => {
-                        break "WebSocket 连接已断开".to_string();
-                    }
-                    Ok(Ok(Some(WsMessage::Text(_)))) => {
-                        break "WebSocket 收到非预期文本帧".to_string();
-                    }
-                    Ok(Err(e)) => break format!("WebSocket 读取失败：{e}"),
-                    Err(_) => break "实时事件流心跳超时，正在自动重连".to_string(),
                 }
             };
             writer.abort();
@@ -278,7 +282,6 @@ impl WsMux {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut sink_guard = event_sink.lock().unwrap_or_else(PoisonError::into_inner);
         let prev = std::mem::replace(&mut *sink_guard, EventSink::Live(tx.clone()));
-        drop(sink_guard);
         if let EventSink::Buffered(buf) = prev {
             for ev in buf {
                 if tx.send(Ok(ev)).is_err() {
@@ -286,6 +289,7 @@ impl WsMux {
                 }
             }
         }
+        drop(sink_guard);
         Ok(rx)
     }
 
@@ -320,14 +324,34 @@ impl WsMux {
         body: Vec<u8>,
         timeout: Duration,
     ) -> Result<Vec<u8>, ClientError> {
+        struct PendingGuard {
+            pending: Arc<Mutex<PendingMap>>,
+            id: u64,
+        }
+        impl Drop for PendingGuard {
+            fn drop(&mut self) {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&self.id);
+            }
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
         for attempt in 0..2 {
-            self.connect().await?;
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                return Err(ClientError::Http("请求超时".into()));
+            }
+            tokio::time::timeout(rem, self.connect())
+                .await
+                .map_err(|_| ClientError::Http("请求超时".into()))??;
             let Some((id, out_tx, pending, rx)) = self.begin_request() else {
                 if attempt == 0 {
                     continue;
                 }
                 return Err(ClientError::Http("WebSocket 连接已断开".into()));
             };
+            let _pending_guard = PendingGuard { pending, id };
             let raw = encode_ws_client_frame(&WsClientFrame::Request {
                 id,
                 method: method.to_string(),
@@ -335,27 +359,29 @@ impl WsMux {
                 body: body.clone(),
             });
             let msg = WsMessage::Binary(pack_wire(raw));
-            if out_tx.send(msg).await.is_err() {
-                pending
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&id);
-                if attempt == 0 {
-                    continue;
-                }
-                return Err(ClientError::Http("WebSocket 连接已断开".into()));
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                return Err(ClientError::Http("请求超时".into()));
             }
-            return match tokio::time::timeout(timeout, rx).await {
+            match tokio::time::timeout(rem, out_tx.send(msg)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
+                    if attempt == 0 {
+                        continue;
+                    }
+                    return Err(ClientError::Http("WebSocket 连接已断开".into()));
+                }
+                Err(_) => return Err(ClientError::Http("请求超时".into())),
+            }
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                return Err(ClientError::Http("请求超时".into()));
+            }
+            return match tokio::time::timeout(rem, rx).await {
                 Ok(Ok(Ok((status, bytes)))) => decode_response(status, bytes),
                 Ok(Ok(Err(e))) => Err(e),
                 Ok(Err(_)) => Err(ClientError::Http("WebSocket 连接已断开".into())),
-                Err(_) => {
-                    pending
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .remove(&id);
-                    Err(ClientError::Http("请求超时".into()))
-                }
+                Err(_) => Err(ClientError::Http("请求超时".into())),
             };
         }
         Err(ClientError::Http("WebSocket 连接已断开".into()))

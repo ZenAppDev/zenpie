@@ -374,6 +374,9 @@ impl Loader {
 
     fn preflight(&self, dir: &Path, candidate: &Candidate) -> Result<(), LoadError> {
         let manifest = &candidate.manifest;
+        if matches!(manifest.kind, PluginKind::RustDylib) {
+            return Err(LoadError::UnsupportedKind("rust-dylib".into()));
+        }
         if let Some(guard) = &self.shared.guard {
             let safe = guard.safe_mode().map_err(|e| LoadError::Io {
                 path: guard.dir().display().to_string(),
@@ -383,14 +386,8 @@ impl Loader {
                 return Err(LoadError::SafeMode);
             }
             if guard.is_quarantined(&manifest.id, &candidate.sha256) {
-                if matches!(manifest.kind, PluginKind::RustDylib) {
-                    return Err(LoadError::Quarantined(manifest.id.clone()));
-                }
                 let _ = guard.release(&manifest.id);
             }
-        }
-        if matches!(manifest.kind, PluginKind::RustDylib) {
-            return Err(LoadError::UnsupportedKind("rust-dylib".into()));
         }
         let actual = digest_dir(dir, manifest).map_err(|e| LoadError::Io {
             path: dir.display().to_string(),
@@ -732,67 +729,81 @@ impl Loader {
             function.to_string(),
             args.to_vec(),
         );
-        self.shared
-            .metadata_flights
-            .run_str(&flight_key, async move {
-                if let Some(hit) = shared.metadata_cache.get(
-                    &plugin_id_o,
-                    &sha,
-                    &iface_o,
-                    &fn_o,
-                    &args_hash,
-                    shared.services.settings.as_deref(),
-                ) {
-                    return Ok(hit);
-                }
-                let (value, settings_deps) = if let Some(warm) = cell.get() {
-                    let val = call_and_unwrap(&warm, &ctx, &iface_o, &fn_o, args_vec).await?;
-                    let deps =
-                        default_settings_deps(&plugin_id_o, shared.services.settings.as_deref());
-                    (val, deps)
-                } else {
-                    let _permit = shared
-                        .ephemeral_probe_gate
-                        .acquire()
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let recorder = shared
-                        .services
-                        .settings
-                        .as_ref()
-                        .map(|s| Arc::new(RecordingSettings::new(Arc::clone(s))));
-                    let ephemeral = shared
-                        .build_ephemeral(
-                            &dir,
-                            &manifest,
-                            active,
-                            recorder
-                                .as_ref()
-                                .map(|r| Arc::clone(r) as Arc<dyn SettingsProvider>),
-                        )
-                        .map_err(|e| e.to_string())?;
-                    let val = call_and_unwrap(&ephemeral, &ctx, &iface_o, &fn_o, args_vec).await?;
-                    drop(ephemeral);
-                    if let Some(collect) = shared.allocator_collect_hook {
-                        collect();
+        Box::pin(
+            self.shared
+                .metadata_flights
+                .run_str(&flight_key, async move {
+                    if let Some(hit) = shared.metadata_cache.get(
+                        &plugin_id_o,
+                        &sha,
+                        &iface_o,
+                        &fn_o,
+                        &args_hash,
+                        shared.services.settings.as_deref(),
+                    ) {
+                        return Ok(hit);
                     }
-                    (val, recorder.map_or_else(Vec::new, |r| r.recorded_deps()))
-                };
-                shared.metadata_cache.put(
-                    &plugin_id_o,
-                    &iface_o,
-                    &fn_o,
-                    MetadataCacheEntry {
-                        sha256: sha,
-                        args_hash,
-                        settings_deps,
-                        value: value.clone(),
-                    },
-                );
-                Ok(value)
-            })
-            .await
-            .map_err(LoadError::Instantiate)
+                    let (value, settings_deps) = if let Some(warm) = cell.get() {
+                        let val = call_and_unwrap(&warm, &ctx, &iface_o, &fn_o, args_vec).await?;
+                        let deps = default_settings_deps(
+                            &plugin_id_o,
+                            shared.services.settings.as_deref(),
+                        );
+                        (val, deps)
+                    } else {
+                        let _permit = shared
+                            .ephemeral_probe_gate
+                            .acquire()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let recorder = shared
+                            .services
+                            .settings
+                            .as_ref()
+                            .map(|s| Arc::new(RecordingSettings::new(Arc::clone(s))));
+                        let ephemeral = shared
+                            .build_ephemeral(
+                                &dir,
+                                &manifest,
+                                active,
+                                recorder
+                                    .as_ref()
+                                    .map(|r| Arc::clone(r) as Arc<dyn SettingsProvider>),
+                            )
+                            .map_err(|e| e.to_string())?;
+                        let val =
+                            call_and_unwrap(&ephemeral, &ctx, &iface_o, &fn_o, args_vec).await?;
+                        drop(ephemeral);
+                        if let Some(collect) = shared.allocator_collect_hook {
+                            collect();
+                        }
+                        (val, recorder.map_or_else(Vec::new, |r| r.recorded_deps()))
+                    };
+                    shared.metadata_cache.put(
+                        &plugin_id_o,
+                        &iface_o,
+                        &fn_o,
+                        MetadataCacheEntry {
+                            sha256: sha,
+                            args_hash,
+                            settings_deps,
+                            value: value.clone(),
+                        },
+                    );
+                    Ok(value)
+                }),
+        )
+        .await
+        .map_err(LoadError::Instantiate)
+    }
+
+    pub fn loaded_info(&self, plugin_id: &str) -> Option<LoadedInfo> {
+        lock_m(&self.plugins).get(plugin_id).map(|l| LoadedInfo {
+            id: l.manifest.id.clone(),
+            generation: l.generation,
+            sha256: l.sha256.clone(),
+            instantiated: l.cell.initialized(),
+        })
     }
 
     pub fn reclaim_idle(&self) -> usize {

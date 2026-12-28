@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use zenpie_api::PluginUpdateStatus;
 use zenpie_x::json::Value;
 
@@ -33,18 +35,11 @@ pub fn is_entry_deprecated(deprecated: &Option<Value>) -> bool {
     )
 }
 
-pub fn version_tuple(raw: &str) -> Option<(u64, u64, u64)> {
-    let clean = raw.trim().trim_start_matches('v');
-    let core = clean.split(['-', '+']).next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    Some((major, minor, patch))
-}
-
 pub fn version_is_newer(installed: &str, catalog_ver: &str) -> bool {
-    match (version_tuple(installed), version_tuple(catalog_ver)) {
+    match (
+        zenpie_x::ota::SemVer::parse(installed),
+        zenpie_x::ota::SemVer::parse(catalog_ver),
+    ) {
         (Some(cur), Some(cand)) => cand > cur,
         _ => false,
     }
@@ -102,18 +97,36 @@ pub fn catalog_slot_names(item: &CatalogPluginRow) -> Vec<String> {
     }
 }
 
+fn catalog_matches_lower_query(item: &CatalogPluginRow, slots: &[String], q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let slot_lbl = PluginCategory::plugin_slot_label(&item.entry.id, slots);
+    item.entry.id.to_lowercase().contains(q)
+        || item.entry.name.to_lowercase().contains(q)
+        || item.entry.description.to_lowercase().contains(q)
+        || slot_lbl.to_lowercase().contains(q)
+        || item.source_id.to_lowercase().contains(q)
+}
+
 pub fn catalog_matches_search(item: &CatalogPluginRow, query: &str) -> bool {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return true;
     }
     let slots = catalog_slot_names(item);
-    let slot_lbl = PluginCategory::plugin_slot_label(&item.entry.id, &slots).to_lowercase();
-    item.entry.id.to_lowercase().contains(&q)
-        || item.entry.name.to_lowercase().contains(&q)
-        || item.entry.description.to_lowercase().contains(&q)
-        || slot_lbl.contains(&q)
-        || item.source_id.to_lowercase().contains(&q)
+    catalog_matches_lower_query(item, &slots, &q)
+}
+
+fn installed_id_set(local: Option<&LocalPluginsSnapshot>) -> Option<HashSet<&str>> {
+    local.map(|snap| snap.installed.iter().map(|r| r.id.as_str()).collect())
+}
+
+fn item_is_installed_fast(item: &CatalogPluginRow, installed_ids: Option<&HashSet<&str>>) -> bool {
+    match installed_ids {
+        Some(ids) => ids.contains(item.entry.id.as_str()),
+        None => item.installed,
+    }
 }
 
 pub fn catalog_item_passes_base_filters(
@@ -145,19 +158,23 @@ pub fn marketplace_category_count(
     let Some(remote) = remote else {
         return 0;
     };
+    let q = query.trim().to_lowercase();
+    let installed_ids = hide_installed.then(|| installed_id_set(local)).flatten();
     remote
         .catalog
         .iter()
         .filter(|item| {
+            if let Some(src) = source_filter
+                && item.source_id != src
+            {
+                return false;
+            }
+            if hide_installed && item_is_installed_fast(item, installed_ids.as_ref()) {
+                return false;
+            }
             let slots = catalog_slot_names(item);
             category.matches_plugin(&item.entry.id, &slots)
-                && catalog_item_passes_base_filters(
-                    item,
-                    local,
-                    source_filter,
-                    hide_installed,
-                    query,
-                )
+                && catalog_matches_lower_query(item, &slots, &q)
         })
         .count()
 }
@@ -170,15 +187,25 @@ pub fn partition_and_sort_marketplace<'a>(
     hide_installed: bool,
     query: &str,
 ) -> (Vec<&'a CatalogPluginRow>, Vec<&'a CatalogPluginRow>) {
+    let q = query.trim().to_lowercase();
+    let installed_ids = hide_installed.then(|| installed_id_set(local)).flatten();
     let mut active = Vec::new();
     let mut deprecated = Vec::new();
 
     for item in &remote.catalog {
+        if let Some(src) = source_filter
+            && item.source_id != src
+        {
+            continue;
+        }
+        if hide_installed && item_is_installed_fast(item, installed_ids.as_ref()) {
+            continue;
+        }
         let slots = catalog_slot_names(item);
         if !category.matches_plugin(&item.entry.id, &slots) {
             continue;
         }
-        if !catalog_item_passes_base_filters(item, local, source_filter, hide_installed, query) {
+        if !catalog_matches_lower_query(item, &slots, &q) {
             continue;
         }
         if is_entry_deprecated(&item.entry.deprecated) {
@@ -188,7 +215,7 @@ pub fn partition_and_sort_marketplace<'a>(
         }
     }
 
-    let key_name = |c: &&CatalogPluginRow| {
+    let key_name = |c: &CatalogPluginRow| {
         let trimmed = c.entry.name.trim();
         if trimmed.is_empty() {
             c.entry.id.to_lowercase()
@@ -197,17 +224,8 @@ pub fn partition_and_sort_marketplace<'a>(
         }
     };
 
-    active.sort_by(|a, b| {
-        b.new_in_registry
-            .cmp(&a.new_in_registry)
-            .then_with(|| key_name(a).cmp(&key_name(b)))
-            .then_with(|| a.entry.id.cmp(&b.entry.id))
-    });
-    deprecated.sort_by(|a, b| {
-        key_name(a)
-            .cmp(&key_name(b))
-            .then_with(|| a.entry.id.cmp(&b.entry.id))
-    });
+    active.sort_by_cached_key(|c| (!c.new_in_registry, key_name(c), c.entry.id.as_str()));
+    deprecated.sort_by_cached_key(|c| (key_name(c), c.entry.id.as_str()));
 
     (active, deprecated)
 }

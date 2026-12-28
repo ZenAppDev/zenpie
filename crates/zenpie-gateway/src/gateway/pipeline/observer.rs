@@ -104,9 +104,23 @@ impl PipelineManager {
             drain_worker(&id, worker, OBSERVER_DRAIN_BUDGET).await;
         }
 
+        let fresh_cfg = shared.config();
+        let fresh_active: BTreeSet<String> = shared
+            .loader
+            .loaded_for_slot(Slot::Observer)
+            .into_iter()
+            .collect();
+        let fresh_desired: BTreeMap<String, ObserverConfigRecord> = fresh_cfg
+            .pipeline
+            .observers
+            .iter()
+            .filter(|o| o.enabled && fresh_active.contains(&o.plugin_id))
+            .map(|o| (o.plugin_id.clone(), o.clone()))
+            .collect();
+
         {
             let mut workers = self.obs_workers.lock().await;
-            for (id, rec) in desired {
+            for (id, rec) in fresh_desired {
                 if workers.contains_key(&id) {
                     continue;
                 }

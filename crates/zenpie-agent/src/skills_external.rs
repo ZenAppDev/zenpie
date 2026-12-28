@@ -777,8 +777,13 @@ pub fn remove_external_skill_under_roots(
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     let mut validated: Vec<(PathBuf, bool)> = Vec::new();
 
-    for path in paths {
-        if !seen.insert(path.clone()) {
+    for raw_path in paths {
+        let normalized = match (raw_path.parent(), raw_path.file_name()) {
+            (Some(p), Some(n)) => p.join(n),
+            _ => raw_path.clone(),
+        };
+        let path = &normalized;
+        if !seen.insert(normalized.clone()) {
             continue;
         }
         let Some(root) = roots
@@ -821,7 +826,7 @@ pub fn remove_external_skill_under_roots(
                 path.display()
             )));
         }
-        validated.push((path.clone(), is_symlink));
+        validated.push((normalized, is_symlink));
     }
 
     if validated.is_empty() {

@@ -436,13 +436,6 @@ impl PluginCenter {
         })
     }
 
-    pub async fn sync_catalog_icons(
-        &self,
-        _remote: &RemoteCatalogSnapshot,
-    ) -> Option<BTreeMap<String, String>> {
-        self.admin.catalog_icons().await.ok().map(|r| r.icons)
-    }
-
     pub async fn sync_catalog(
         &self,
         source: Option<&str>,

@@ -1,17 +1,18 @@
 pub mod decl_action_form;
 mod decl_actions;
 pub mod decl_form;
-pub mod decl_merge;
 mod decl_nodes;
 mod inspector;
 mod inspector_overlay;
 mod inspector_render;
 mod installed;
 mod marketplace;
-pub mod marketplace_model;
 mod modals;
 mod search;
 mod sources_sheet;
+pub use desktop_model::viewmodels::{
+    plugins_decl_merge as decl_merge, plugins_marketplace as marketplace_model,
+};
 
 use super::components::filter_chip;
 use super::svg_icon::render_plugin_icon;

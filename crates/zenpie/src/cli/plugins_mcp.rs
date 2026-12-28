@@ -8,7 +8,7 @@ use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, TrustLedger, Version, digest_dir, gate, scan_root,
 };
 
-use super::{SafeModeCommand, fail, ipc, ipc_print, print_json, runtime};
+use super::{SafeModeCommand, fail, ipc, ipc_print, print_json};
 
 #[derive(Debug, Serialize)]
 struct PluginRow {
@@ -267,7 +267,7 @@ pub(super) fn mcp_stdio(
         }
     };
 
-    let rt = runtime();
+    let rt = super::cli_runtime();
     let client = match zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
         no_proxy: true,
         ..zenpie_core::net::NetConfig::default()

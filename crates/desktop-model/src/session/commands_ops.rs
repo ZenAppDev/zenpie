@@ -416,7 +416,7 @@ pub async fn dispatch_ops_command(
             }
             Err(e) => send_err(tx, format!("重新检测 AI 工具失败：{e}")),
         },
-        Command::SetAutostart(enabled) => match rt.admin.set_autostart(enabled).await {
+        Command::SetAutostart(enabled) => match rt.local_admin.set_autostart(enabled).await {
             Ok(_) => {
                 let _ = tx.send(Update::Autostart(enabled));
                 send_notice(
@@ -429,7 +429,7 @@ pub async fn dispatch_ops_command(
                 );
             }
             Err(e) => {
-                if let Ok(info) = rt.admin.system_info().await {
+                if let Ok(info) = rt.local_admin.system_info().await {
                     let _ = tx.send(Update::Autostart(info.autostart));
                 }
                 send_err(tx, e);
@@ -562,6 +562,12 @@ async fn dispatch_restart_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSender
         )
         .await;
     }
+    rt.abort_pending_tasks();
+    rt.workspace_gen.fetch_add(1, Ordering::AcqRel);
+    rt.last_applied_revision.store(0, Ordering::Release);
+    rt.sse_debounce_at = None;
+    rt.pending_full_refresh = None;
+    rt.last_monitor_at = None;
     rt.local_daemon_stopped = false;
     rt.stream = None;
     let _ = tx.send(Update::SseConnected(false));

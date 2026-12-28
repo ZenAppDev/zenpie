@@ -174,12 +174,12 @@ pub fn all_matrix_items_for_agent(
     cap: Capability,
     agent_id: &str,
 ) -> Vec<AgentMatrixItem> {
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut out = Vec::new();
     for base in live.rows.iter().filter(|r| r.capability == cap) {
         let eff = live.drafts.get(&row_key(base)).unwrap_or(base);
-        let id = eff.assignment.id.clone();
-        if !seen.insert(id.clone()) {
+        let id = eff.assignment.id.as_str();
+        if !seen.insert(id) {
             continue;
         }
         let display_name = if !eff.assignment.label.trim().is_empty() {
@@ -189,9 +189,9 @@ pub fn all_matrix_items_for_agent(
                 .iter()
                 .find(|s| s.id == id && !s.label.trim().is_empty())
                 .map(|s| s.label.trim().to_string())
-                .unwrap_or_else(|| id.clone())
+                .unwrap_or_else(|| id.to_string())
         } else {
-            id.clone()
+            id.to_string()
         };
         out.push(AgentMatrixItem {
             row: eff.clone(),

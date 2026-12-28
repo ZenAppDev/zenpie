@@ -10,7 +10,6 @@ use zenpie_x::json::{Value, json};
 
 use super::{
     StreamTelemetryTracker, extract_served_model_from_bytes, extract_served_model_from_sse_line,
-    starts_with_sse_prefix,
 };
 use crate::gateway::Shared;
 use crate::gateway::inference::InboundProtocol;
@@ -284,8 +283,28 @@ pub(in crate::gateway::inference) fn build_inference_observer_event(
     status: u16,
     ok: bool,
 ) -> Value {
-    let provider = dmeta.provider_id.as_deref().or(dmeta.target_id.as_deref());
     let cost = compute_inference_cost(trace, dmeta);
+    build_inference_observer_event_with_cost(
+        trace,
+        dmeta,
+        inbound_protocol,
+        middleware_trace,
+        status,
+        ok,
+        cost,
+    )
+}
+
+fn build_inference_observer_event_with_cost(
+    trace: &RequestTrace,
+    dmeta: &DispatchMeta,
+    inbound_protocol: &str,
+    middleware_trace: &[String],
+    status: u16,
+    ok: bool,
+    cost: zenpie_api::UsageCostBreakdown,
+) -> Value {
+    let provider = dmeta.provider_id.as_deref().or(dmeta.target_id.as_deref());
     let attribution = json!({
         "purpose": dmeta.purpose.as_str(),
         "purpose_tag": dmeta.purpose_tag,
@@ -421,7 +440,9 @@ enum TapMode {
 struct ServedModelTap {
     spec: Option<Arc<TelemetrySpec>>,
     mode: TapMode,
+    probe_buf: Vec<u8>,
     buf: Vec<u8>,
+    line_overflow: bool,
     overflowed: bool,
     done: bool,
 }
@@ -431,7 +452,9 @@ impl ServedModelTap {
         Self {
             spec,
             mode: TapMode::Auto,
+            probe_buf: Vec::new(),
             buf: Vec::new(),
+            line_overflow: false,
             overflowed: false,
             done: false,
         }
@@ -442,13 +465,40 @@ impl ServedModelTap {
             return None;
         }
         if self.mode == TapMode::Auto {
-            let pos = chunk.iter().position(|b| !b.is_ascii_whitespace())?;
-            let tail = &chunk[pos..];
-            if starts_with_sse_prefix(tail) {
-                self.mode = TapMode::Sse;
-            } else {
-                self.mode = TapMode::Json;
+            if self.probe_buf.is_empty()
+                && let Some(mode) = super::detect_stream_mode(chunk)
+            {
+                self.mode = match mode {
+                    super::TelemetryMode::Sse => TapMode::Sse,
+                    super::TelemetryMode::Json => TapMode::Json,
+                    super::TelemetryMode::Auto => TapMode::Auto,
+                };
+                let stripped = super::strip_utf8_bom(chunk);
+                return match self.mode {
+                    TapMode::Sse => self.feed_sse(stripped),
+                    TapMode::Json => self.feed_json(stripped),
+                    TapMode::Auto => None,
+                };
             }
+            self.probe_buf.extend_from_slice(chunk);
+            if self.probe_buf.len() > MAX_TAP_PEEK_BYTES {
+                self.overflowed = true;
+                self.probe_buf = Vec::new();
+                return None;
+            }
+            let mode = super::detect_stream_mode(&self.probe_buf)?;
+            self.mode = match mode {
+                super::TelemetryMode::Sse => TapMode::Sse,
+                super::TelemetryMode::Json => TapMode::Json,
+                super::TelemetryMode::Auto => TapMode::Auto,
+            };
+            let buffered = std::mem::take(&mut self.probe_buf);
+            let stripped = super::strip_utf8_bom(&buffered);
+            return match self.mode {
+                TapMode::Sse => self.feed_sse(stripped),
+                TapMode::Json => self.feed_json(stripped),
+                TapMode::Auto => None,
+            };
         }
         match self.mode {
             TapMode::Sse => self.feed_sse(chunk),
@@ -463,6 +513,11 @@ impl ServedModelTap {
             if let Some(nl) = rest.iter().position(|&b| b == b'\n') {
                 let seg = &rest[..nl];
                 rest = &rest[nl + 1..];
+                if self.line_overflow {
+                    self.buf.clear();
+                    self.line_overflow = false;
+                    continue;
+                }
                 let found = if self.buf.is_empty() {
                     (seg.len() <= MAX_TAP_SSE_LINE_BYTES)
                         .then(|| extract_served_model_from_sse_line(seg, self.spec.as_deref()))
@@ -481,10 +536,13 @@ impl ServedModelTap {
                     return Some(model);
                 }
             } else {
-                if self.buf.len().saturating_add(rest.len()) <= MAX_TAP_SSE_LINE_BYTES {
-                    self.buf.extend_from_slice(rest);
-                } else {
-                    self.buf.clear();
+                if !self.line_overflow {
+                    if self.buf.len().saturating_add(rest.len()) <= MAX_TAP_SSE_LINE_BYTES {
+                        self.buf.extend_from_slice(rest);
+                    } else {
+                        self.line_overflow = true;
+                        self.buf.clear();
+                    }
                 }
                 break;
             }
@@ -507,7 +565,19 @@ impl ServedModelTap {
     }
 
     fn flush_eof(&mut self) -> Option<String> {
-        if self.done || self.overflowed || self.buf.is_empty() {
+        if self.done || self.overflowed {
+            return None;
+        }
+        if self.mode == TapMode::Auto && !self.probe_buf.is_empty() {
+            let buf = std::mem::take(&mut self.probe_buf);
+            let stripped = super::strip_utf8_bom(&buf);
+            let found = extract_served_model_from_bytes(stripped, self.spec.as_deref());
+            if found.is_some() {
+                self.finish_captured();
+            }
+            return found;
+        }
+        if self.line_overflow || self.buf.is_empty() {
             return None;
         }
         let buf = std::mem::take(&mut self.buf);
@@ -517,13 +587,14 @@ impl ServedModelTap {
             TapMode::Auto => None,
         };
         if found.is_some() {
-            self.done = true;
+            self.finish_captured();
         }
         found
     }
 
     fn finish_captured(&mut self) {
         self.done = true;
+        self.probe_buf = Vec::new();
         self.buf = Vec::new();
     }
 }
@@ -546,11 +617,10 @@ pub(in crate::gateway::inference) async fn await_pending_inspection(dmeta: &mut 
     }
 }
 
-pub(in crate::gateway::inference) async fn tap_upstream_served_model(
+pub(in crate::gateway::inference) fn tap_upstream_served_model(
     body: Body,
     target_spec: Option<Arc<TelemetrySpec>>,
 ) -> (Body, ServedModelSlot) {
-    const MAX_INLINE_PEEK_CHUNKS: usize = 4;
     let slot: ServedModelSlot = Arc::new(Mutex::new(None));
     match body {
         Body::Bytes(chunks) => {
@@ -571,60 +641,43 @@ pub(in crate::gateway::inference) async fn tap_upstream_served_model(
             (Body::Bytes(chunks), slot)
         }
         mut stream_body => {
-            let mut tap = ServedModelTap::new(target_spec);
-            let mut peeked: Vec<axum::body::Bytes> = Vec::with_capacity(MAX_INLINE_PEEK_CHUNKS);
-            let mut peeked_bytes = 0usize;
-            let mut found = None;
-            let mut hit_err = None;
-            while peeked.len() < MAX_INLINE_PEEK_CHUNKS && peeked_bytes < MAX_TAP_PEEK_BYTES {
-                match stream_body.next_chunk().await {
-                    Some(Ok(chunk)) => {
-                        peeked_bytes = peeked_bytes.saturating_add(chunk.len());
-                        found = tap.feed(&chunk);
-                        peeked.push(chunk);
-                        if found.is_some() || tap.overflowed {
+            let (tx, tapped_body) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
+            let slot_bg = Arc::clone(&slot);
+            tokio::spawn(async move {
+                let mut tap = ServedModelTap::new(target_spec);
+                let mut recorded = false;
+                loop {
+                    let next = tokio::select! {
+                        biased;
+                        () = tx.closed() => break,
+                        item = stream_body.next_chunk() => match item {
+                            Some(item) => item,
+                            None => break,
+                        },
+                    };
+                    match next {
+                        Ok(chunk) => {
+                            if !recorded && let Some(m) = tap.feed(&chunk) {
+                                *slot_bg.lock().unwrap_or_else(PoisonError::into_inner) = Some(m);
+                                recorded = true;
+                            }
+                            if tx.send(Ok(chunk)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e)).await;
                             break;
                         }
                     }
-                    Some(Err(e)) => {
-                        found = found.or_else(|| tap.flush_eof());
-                        hit_err = Some(e);
-                        break;
-                    }
-                    None => {
-                        found = found.or_else(|| tap.flush_eof());
-                        break;
-                    }
                 }
-            }
-            if let Some(m) = found {
-                *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(m);
-            }
-            if let Some(err) = hit_err {
-                let (tx, body) = Body::channel(peeked.len() + 1);
-                for chunk in peeked {
-                    let _ = tx.try_send(Ok(chunk));
+                if !recorded && let Some(m) = tap.flush_eof() {
+                    *slot_bg.lock().unwrap_or_else(PoisonError::into_inner) = Some(m);
                 }
-                let _ = tx.try_send(Err(err));
-                return (body, slot);
-            }
-            for chunk in peeked.into_iter().rev() {
-                stream_body = stream_body.push_front(chunk);
-            }
-            (stream_body, slot)
+            });
+            (tapped_body, slot)
         }
     }
-}
-
-pub(in crate::gateway::inference) async fn wrap_telemetry_body(
-    s: Arc<Shared>,
-    protocol: InboundProtocol,
-    telemetry_spec: Option<Arc<TelemetrySpec>>,
-    req_t0: Instant,
-    completion: StreamCompletionContext,
-    resp: PipelineResponse,
-) -> PipelineResponse {
-    wrap_telemetry_body_inner(s, protocol, telemetry_spec, req_t0, completion, resp).await
 }
 
 fn cancel_stage_detail(tracker: &StreamTelemetryTracker) -> String {
@@ -786,19 +839,20 @@ async fn finalize_telemetry_completion(
     trace.has_pricing = Some(cost.has_pricing);
     trace.first_text_ms = dmeta.first_text_ms;
     trace.generation_ms = dmeta.generation_ms;
-    let ev = build_inference_observer_event(
+    let ev = build_inference_observer_event_with_cost(
         &trace,
         &dmeta,
         &inbound_protocol,
         &middleware_trace,
         final_status,
         stream_ok,
+        cost,
     );
     let secret_refs: Vec<&str> = extra_secrets.iter().map(String::as_str).collect();
     s.pipeline.emit_event(s, ev_type, ev, &secret_refs);
 }
 
-async fn wrap_telemetry_body_inner(
+pub(in crate::gateway::inference) async fn wrap_telemetry_body(
     s: Arc<Shared>,
     protocol: InboundProtocol,
     telemetry_spec: Option<Arc<TelemetrySpec>>,
@@ -809,6 +863,7 @@ async fn wrap_telemetry_body_inner(
     let status = resp.status.as_u16();
     let inner_body = std::mem::replace(&mut resp.body, Body::empty());
     let inner_hold = std::mem::take(&mut resp.hold);
+    let inner_leases = std::mem::take(&mut resp.leases);
     if let Body::Bytes(chunks) = inner_body {
         let mut tracker = StreamTelemetryTracker::with_spec(
             protocol,
@@ -820,7 +875,7 @@ async fn wrap_telemetry_body_inner(
         for chunk in &chunks {
             tracker.feed(chunk);
         }
-        drop(inner_hold);
+        drop((inner_hold, inner_leases));
         finalize_telemetry_completion(&s, status, None, false, tracker, completion).await;
         resp.body = Body::Bytes(chunks);
         return resp;
@@ -830,6 +885,7 @@ async fn wrap_telemetry_body_inner(
     let (tx, observed_body) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
     tokio::spawn(async move {
         let _hold = inner_hold;
+        let _leases = inner_leases;
         let mut tracker = StreamTelemetryTracker::with_spec(
             protocol,
             telemetry_spec,
@@ -913,7 +969,7 @@ async fn wrap_telemetry_body_inner(
             }
         }
         drop(inner_body);
-        drop(_hold);
+        drop((_hold, _leases));
         finalize_telemetry_completion(
             &s,
             status,

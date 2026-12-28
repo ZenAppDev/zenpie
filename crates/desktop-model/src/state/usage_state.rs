@@ -246,7 +246,7 @@ impl UsageRequestsFilter {
     }
 
     pub fn matches_trace(&self, t: &TraceRow, detail: Option<&UsageTraceSummaryDto>) -> bool {
-        let q = self.search.trim().to_ascii_lowercase();
+        let q = self.search.trim();
         if !q.is_empty() {
             let hay = [
                 t.request_id.as_str(),
@@ -259,7 +259,17 @@ impl UsageRequestsFilter {
                 t.key_id.as_deref().unwrap_or(""),
                 t.error_summary.as_deref().unwrap_or(""),
             ];
-            if !hay.iter().any(|h| h.to_ascii_lowercase().contains(&q)) {
+            let matched = if q.is_ascii() {
+                let qb = q.as_bytes();
+                hay.iter().any(|h| {
+                    let hb = h.as_bytes();
+                    hb.len() >= qb.len() && hb.windows(qb.len()).any(|w| w.eq_ignore_ascii_case(qb))
+                })
+            } else {
+                let q_low = q.to_lowercase();
+                hay.iter().any(|h| h.to_lowercase().contains(&q_low))
+            };
+            if !matched {
                 return false;
             }
         }
@@ -560,7 +570,13 @@ impl LiveUsageState {
     pub fn apply_trace_detail(&mut self, request_id: &str, result: Result<TraceDetailDto, String>) {
         if self.detail_request_id.as_deref() == Some(request_id) {
             self.detail_loading = false;
-            self.detail = result.ok();
+            match result {
+                Ok(detail) => self.detail = Some(detail),
+                Err(_) => {
+                    self.detail = None;
+                    self.detail_request_id = None;
+                }
+            }
         }
     }
 

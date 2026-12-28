@@ -72,6 +72,14 @@ pub trait KeyPoolRegistry: Send + Sync + 'static {
     fn redact(&self, text: &str) -> String {
         text.to_string()
     }
+    fn redact_cow<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        let out = self.redact(text);
+        if out == text {
+            std::borrow::Cow::Borrowed(text)
+        } else {
+            std::borrow::Cow::Owned(out)
+        }
+    }
 }
 
 struct PoolEntry {
@@ -367,28 +375,46 @@ impl HostKeyPools {
     pub fn remove(&self, plugin_id: &str, pool_id: &str) -> bool {
         let mut pools = lock_m(&self.pools);
         let (removed, empty) = match pools.get_mut(plugin_id) {
-            Some(m) => (m.remove(pool_id).is_some(), m.is_empty()),
-            None => (false, false),
+            Some(m) => (m.remove(pool_id), m.is_empty()),
+            None => (None, false),
         };
         if empty {
             pools.remove(plugin_id);
         }
-        if removed {
+        if let Some(entry) = removed {
+            for raw in lock_m(&entry.secrets).values() {
+                self.retire_redact_secret(raw);
+            }
             self.refresh_redact_snapshot(&pools);
+            true
+        } else {
+            false
         }
-        removed
     }
 
     pub fn retain_pools(&self, mut keep: impl FnMut(&str, &str) -> bool) {
         let mut pools = lock_m(&self.pools);
-        let mut changed = false;
+        let mut removed_entries = Vec::new();
         pools.retain(|pid, m| {
-            let before = m.len();
-            m.retain(|pool_id, _| keep(pid, pool_id));
-            changed |= m.len() != before;
+            let mut drop_keys = Vec::new();
+            for pool_id in m.keys() {
+                if !keep(pid, pool_id) {
+                    drop_keys.push(pool_id.clone());
+                }
+            }
+            for pool_id in drop_keys {
+                if let Some(entry) = m.remove(&pool_id) {
+                    removed_entries.push(entry);
+                }
+            }
             !m.is_empty()
         });
-        if changed {
+        if !removed_entries.is_empty() {
+            for entry in &removed_entries {
+                for raw in lock_m(&entry.secrets).values() {
+                    self.retire_redact_secret(raw);
+                }
+            }
             self.refresh_redact_snapshot(&pools);
         }
     }
@@ -522,17 +548,25 @@ impl KeyPoolRegistry for HostKeyPools {
     }
 
     fn redact(&self, text: &str) -> String {
+        self.redact_cow(text).into_owned()
+    }
+
+    fn redact_cow<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
         let secrets = self.redact_secrets.load();
-        if secrets.is_empty() {
-            return text.to_string();
+        if secrets.is_empty() || text.len() < 4 {
+            return std::borrow::Cow::Borrowed(text);
         }
-        secrets.iter().fold(text.to_string(), |acc, s| {
-            if acc.contains(s.as_str()) {
-                acc.replace(s.as_str(), "••••")
-            } else {
-                acc
+        let mut out: Option<String> = None;
+        for s in secrets.iter() {
+            let cur = out.as_deref().unwrap_or(text);
+            if cur.contains(s.as_str()) {
+                out = Some(cur.replace(s.as_str(), "••••"));
             }
-        })
+        }
+        match out {
+            Some(s) => std::borrow::Cow::Owned(s),
+            None => std::borrow::Cow::Borrowed(text),
+        }
     }
 }
 

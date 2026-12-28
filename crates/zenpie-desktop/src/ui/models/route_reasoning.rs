@@ -25,7 +25,8 @@ pub fn track_focus_blur(focused_now: bool, was_focused: &mut bool) -> bool {
     blurred
 }
 
-pub fn property_row(ui: &mut Ui<'_>, p: &Palette, lbl: &str, body: impl FnOnce(&mut Ui<'_>)) {
+#[inline(never)]
+fn property_row_dyn(ui: &mut Ui<'_>, p: &Palette, lbl: &str, body: &mut dyn FnMut(&mut Ui<'_>)) {
     ui.row()
         .w_fill()
         .py(10.0)
@@ -38,6 +39,10 @@ pub fn property_row(ui: &mut Ui<'_>, p: &Palette, lbl: &str, body: impl FnOnce(&
             });
             body(ui);
         });
+}
+
+pub fn property_row(ui: &mut Ui<'_>, p: &Palette, lbl: &str, mut body: impl FnMut(&mut Ui<'_>)) {
+    property_row_dyn(ui, p, lbl, &mut body);
 }
 
 pub fn alias_chip(ui: &mut Ui<'_>, p: &Palette, text: &str, removable: bool) -> bool {

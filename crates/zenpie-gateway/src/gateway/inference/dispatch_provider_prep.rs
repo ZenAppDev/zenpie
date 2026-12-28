@@ -270,6 +270,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         ref request_meta,
         ref raw_body_model,
         is_recursive_search,
+        ref mut can_emulate_ws,
         needs_synthetic_search_sanitize,
         ref inbound_web_search,
         ref inbound_effort,
@@ -282,6 +283,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         ref model,
         stream,
         ref forward,
+        req_t0,
         ref ctx,
         ref mut last,
         ref mut attempted_private_zone,
@@ -289,6 +291,11 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         ref mut tb,
         ..
     } = *state;
+    let remaining_timeout_ms = fed
+        .budget
+        .saturating_sub(req_t0.elapsed())
+        .max(std::time::Duration::from_secs(1))
+        .as_millis() as u64;
     let raw_body_model = raw_body_model.as_deref();
     let eff_model = candidate
         .model
@@ -529,7 +536,14 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         Some(inb_ws) => {
             let policy_mode =
                 cfg_snapshot.effective_web_search_mode(&eff_plugin, &candidate.provider);
-            let can_emulate = can_emulate_web_search(s, is_recursive_search).await;
+            let can_emulate = match *can_emulate_ws {
+                Some(v) => v,
+                None => {
+                    let v = can_emulate_web_search(s, is_recursive_search).await;
+                    *can_emulate_ws = Some(v);
+                    v
+                }
+            };
             let target_ws_with_fn = if needs_translation {
                 target_supports_ws_with_function_tools(s, &target_protocol).await
             } else {
@@ -605,7 +619,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                     url: path,
                     headers: forward.clone(),
                     body: body.clone(),
-                    timeout_ms: 600_000,
+                    timeout_ms: remaining_timeout_ms,
                 },
             )
             .await
@@ -867,7 +881,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                 )
                 .await
             {
-                Ok(Some(out)) => {
+                Ok(Some(out)) if !out.body.is_empty() => {
                     if let Some(applied) = out
                         .meta
                         .get("applied_reasoning_effort")
@@ -894,7 +908,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                     }
                     out.body
                 }
-                Ok(None) | Err(_) => {
+                Ok(Some(_)) | Ok(None) | Err(_) => {
                     if inject_effort.is_some() && inbound_effort.is_none() {
                         sent_effort = None;
                         tb.trace.reasoning_effort = model_default_effort

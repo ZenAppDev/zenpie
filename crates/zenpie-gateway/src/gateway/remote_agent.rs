@@ -497,7 +497,11 @@ fn write_hub_default(
     let bytes = zenpie_x::json::to_vec_pretty(&Value::Object(root))
         .map_err(|e| internal_err(format!("序列化 agent-settings.json 失败：{e}")))?;
     atomic_write_restricted(&agent_settings_path(s), &bytes)
-        .map_err(|e| internal_err(format!("保存 agent-settings.json 失败：{e}")))
+        .map_err(|e| internal_err(format!("保存 agent-settings.json 失败：{e}")))?;
+    if let Some(host) = &s.local_host {
+        host.reload_settings_from_disk();
+    }
+    Ok(())
 }
 
 fn target_skill_candidate_rel_dirs(s: &Shared, id: &str) -> Vec<String> {

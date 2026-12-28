@@ -154,67 +154,52 @@ impl KeyPool {
         let now = self.clock.now();
         let mut slots = self.slots.lock().expect("池锁不可中毒");
 
+        let mut any_not_invalid = false;
+        let mut total_weight: u64 = 0;
+        let mut best_failover: Option<(u32, KeyId)> = None;
+
         for slot in slots.iter_mut() {
-            if slot.health == Health::Cooldown {
-                match slot.cooldown_until {
-                    Some(until) if now >= until => {
-                        slot.health = Health::HalfOpen;
-                        slot.cooldown_until = None;
-                    }
-                    _ => {}
+            if slot.health == Health::Cooldown
+                && slot.cooldown_until.is_some_and(|until| now >= until)
+            {
+                slot.health = Health::HalfOpen;
+                slot.cooldown_until = None;
+            }
+            if slot.health != Health::Invalid {
+                any_not_invalid = true;
+            }
+            if matches!(slot.health, Health::Healthy | Health::HalfOpen) {
+                total_weight += u64::from(slot.weight.max(1));
+                if best_failover.is_none_or(|(p, _)| slot.priority < p) {
+                    best_failover = Some((slot.priority, slot.id));
                 }
             }
         }
 
-        if slots.iter().all(|s| s.health == Health::Invalid) {
+        if !any_not_invalid {
             return Err(AcquireError::NoUsableKey);
         }
 
-        let has_usable = slots
-            .iter()
-            .any(|s| matches!(s.health, Health::Healthy | Health::HalfOpen));
-        if !has_usable {
+        let Some((_, failover_id)) = best_failover else {
             return Err(AcquireError::Exhausted);
-        }
+        };
 
         let picked = match self.config.strategy {
-            Strategy::Failover => self.pick_failover(&slots),
-            Strategy::Random => self.pick_random(&slots),
-            Strategy::RoundRobin => self.pick_round_robin(&slots),
+            Strategy::Failover => failover_id,
+            Strategy::Random => {
+                let tick = self.cursor.fetch_add(1, Ordering::Relaxed);
+                let mut x = tick
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                x ^= x >> 33;
+                weighted_pick(&slots, x % total_weight)
+            }
+            Strategy::RoundRobin => weighted_pick(
+                &slots,
+                self.cursor.fetch_add(1, Ordering::Relaxed) % total_weight,
+            ),
         };
         Ok(picked)
-    }
-
-    fn pick_failover(&self, slots: &[KeySlot]) -> KeyId {
-        slots
-            .iter()
-            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
-            .min_by_key(|s| s.priority)
-            .map(|s| s.id)
-            .expect("候选非空")
-    }
-
-    fn pick_random(&self, slots: &[KeySlot]) -> KeyId {
-        let total: u64 = slots
-            .iter()
-            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
-            .map(|s| u64::from(s.weight.max(1)))
-            .sum();
-        let tick = self.cursor.fetch_add(1, Ordering::Relaxed);
-        let mut x = tick
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        x ^= x >> 33;
-        weighted_pick(slots, x % total)
-    }
-
-    fn pick_round_robin(&self, slots: &[KeySlot]) -> KeyId {
-        let total: u64 = slots
-            .iter()
-            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
-            .map(|s| u64::from(s.weight.max(1)))
-            .sum();
-        weighted_pick(slots, self.cursor.fetch_add(1, Ordering::Relaxed) % total)
     }
 
     pub fn report(&self, id: KeyId, report: Report) {
@@ -310,6 +295,9 @@ impl KeyPool {
                 {
                     slot.health = Health::Cooldown;
                     slot.cooldown_until = Some(saturating_cooldown_until(now, rem));
+                } else {
+                    slot.health = Health::HalfOpen;
+                    slot.cooldown_until = None;
                 }
             }
             Health::Healthy | Health::HalfOpen => {

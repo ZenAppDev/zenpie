@@ -249,6 +249,98 @@ impl ShellView {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    pub(super) fn settings_windows_shortcuts_card(&mut self, ui: &mut Ui<'_>) {
+        let p = self.palette;
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let info = live.windows_shortcuts.clone();
+        let busy = live.windows_shortcuts_busy;
+
+        let (status_kind, status_label) = match (info.desktop_present, info.start_menu_present) {
+            (true, true) => (Status::Ok, "已创建"),
+            (true, false) | (false, true) => (Status::Warn, "部分缺失"),
+            (false, false) => (Status::Idle, "未创建"),
+        };
+
+        let mut recreate_clicked = false;
+
+        surface_card(ui, &p).p(20.0).gap(12.0).show(|ui| {
+            section_heading(
+                ui,
+                &p,
+                IconName::Layers,
+                "桌面与开始菜单快捷方式",
+                |ui| {
+                    status_pill(ui, &p, status_kind, status_label);
+                },
+            );
+
+            hairline_h(ui, &p);
+            settings_labeled_value_row(ui, &p, "桌面快捷方式", |ui| {
+                status_pill(
+                    ui,
+                    &p,
+                    if info.desktop_present {
+                        Status::Ok
+                    } else {
+                        Status::Idle
+                    },
+                    if info.desktop_present {
+                        "已存在"
+                    } else {
+                        "未创建"
+                    },
+                );
+            });
+            settings_labeled_value_row(ui, &p, "开始菜单快捷方式", |ui| {
+                status_pill(
+                    ui,
+                    &p,
+                    if info.start_menu_present {
+                        Status::Ok
+                    } else {
+                        Status::Idle
+                    },
+                    if info.start_menu_present {
+                        "已存在"
+                    } else {
+                        "未创建"
+                    },
+                );
+            });
+
+            hairline_h(ui, &p);
+            settings_row_split(
+                ui,
+                &p,
+                "重建快捷方式",
+                "按当前 ZenPie 程序路径重新创建桌面与开始菜单快捷方式",
+                |ui| {
+                    let btn_text = if busy {
+                        "正在创建…"
+                    } else {
+                        "重新创建桌面与开始菜单快捷方式"
+                    };
+                    if ui
+                        .button(btn_text)
+                        .icon(IconName::Refresh)
+                        .outline()
+                        .disabled(busy)
+                        .clicked()
+                    {
+                        recreate_clicked = true;
+                    }
+                },
+            );
+        });
+
+        if recreate_clicked && let Some(live) = &self.live {
+            let _ = live.tx.send(Command::RecreateWindowsShortcuts);
+        }
+    }
+
     pub(super) fn settings_local_service_card(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {

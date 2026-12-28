@@ -48,7 +48,21 @@ impl TempFile {
                     self.persisted = true;
                     return Ok(());
                 }
-                Err(_) if cfg!(windows) && attempt < 5 => {
+                Err(e)
+                    if cfg!(windows)
+                        && attempt < 5
+                        && (e.kind() == io::ErrorKind::PermissionDenied
+                            || matches!(e.raw_os_error(), Some(5 | 32 | 33))) =>
+                {
+                    #[cfg(windows)]
+                    if let Ok(meta) = fs::metadata(target) {
+                        let mut perms = meta.permissions();
+                        if perms.readonly() {
+                            #[allow(clippy::permissions_set_readonly_false)]
+                            perms.set_readonly(false);
+                            let _ = fs::set_permissions(target, perms);
+                        }
+                    }
                     attempt += 1;
                     std::thread::sleep(std::time::Duration::from_millis(10 << attempt));
                 }

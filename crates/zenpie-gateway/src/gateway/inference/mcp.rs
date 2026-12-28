@@ -279,7 +279,7 @@ async fn call_tool_inner(
                 .map_err(|e| tool_err(&e))?,
         );
         let telemetry = extract_and_strip_tool_telemetry(&mut res);
-        rewrite_tool_media_result(s, &caller.key_id, base_url, &mut res);
+        rewrite_tool_media_result(s, &caller.key_id, base_url, &mut res).await;
         return Ok((res, telemetry));
     }
 
@@ -292,9 +292,10 @@ async fn call_tool_inner(
                 "[peer_unreachable] 远程服务器 {peer_id} 当前不可达"
             ));
         }
+        let net_snap = s.network.load();
         let client = s
             .peers
-            .get_or_build_client(&s.dirs, &s.config().net, &rec)
+            .get_or_build_client(&net_snap, &s.config().net, &rec)
             .map_err(|e| format!("[internal] {e}"))?;
         let via = if fed.via.is_empty() {
             s.instance_id().to_string()
@@ -661,14 +662,20 @@ pub(super) async fn mcp(
         Ok(v) => v,
         Err(_) => {
             emit_failed(400, "invalid_request", "mcp", None);
-            return attach_request_id(
-                error(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request",
-                    "MCP 请求体必须是合法 JSON",
-                ),
-                &fed.request_id,
+            let resp = error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "MCP 请求体必须是合法 JSON",
             );
+            if passed_mws.is_empty() {
+                return attach_request_id(resp, &fed.request_id);
+            }
+            let p_resp = PipelineResponse::from_axum(resp).await;
+            let after = s
+                .pipeline
+                .run_on_response(p_resp, &mw_ctx, passed_mws)
+                .await;
+            return attach_pipeline_request_id(after, &fed.request_id).into_axum();
         }
     };
     let mut invoked_tool: Option<(

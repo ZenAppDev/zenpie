@@ -116,10 +116,7 @@ async fn probe_resolved_proxy(
         }
     }
 
-    let tls = crate::tls::client_config_with_options(true, true, &[], false)
-        .map_err(|e| format!("TLS 初始化失败：{e}"))?;
     let builder = crate::http::Client::builder()
-        .use_preconfigured_tls(tls)
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(12))
         .user_agent(format!("zenpie-net-test/{}", env!("CARGO_PKG_VERSION")));

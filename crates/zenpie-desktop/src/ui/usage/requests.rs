@@ -6,13 +6,13 @@ use super::{
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, c_alpha, dot, empty_state_card, filter_chip, hairline_h, label,
-    leading_slot, meta_dot_strip, padded_page, page_header_bar, pointer_on_hover, scroll_column,
-    soft_badge_colors, state_layer_hover, status_pill, subtle_pill, surface_card, weight,
-    window_pager_bar,
+    leading_slot, meta_dot_strip, padded_page, page_header_bar, pointer_on_hover, row_b,
+    scroll_column, soft_badge_colors, state_layer_hover, status_pill, subtle_pill, surface_card,
+    weight, window_pager_bar, wrap_r,
 };
 use crate::ui::state::usage_state::strip_mcp_tool_prefix;
 use crate::ui::usage::context_card::ContextPreviewState;
-use cpui::{Align, Container, Ui};
+use cpui::{Align, Ui};
 use cpui_icons::IconName;
 use desktop_model::federation::TraceRow;
 use desktop_model::pages::Status;
@@ -101,14 +101,6 @@ const WARNING_PREFIXES: &[(&str, &str)] = &[
     ("degraded:", "已自动兼容处理"),
     ("omitted:", "按目标模型要求已自动省略"),
 ];
-
-fn row_b<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().w_fill().items_center().justify_between().gap(gap)
-}
-
-fn wrap_r<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().w_fill().flex_wrap().items_center().gap(gap)
-}
 
 pub fn trace_output_tps(t: &TraceRow) -> Option<f64> {
     if t.kind == "mcp" {
@@ -376,8 +368,10 @@ pub fn trace_model_window_and_reasoning(
             (!c.is_empty())
                 .then(|| {
                     detailed_models.iter().find(|m| {
-                        let (a, b) = (format!("/{c}"), format!("/{}", m.id));
-                        m.id == c || m.id.ends_with(&a) || c.ends_with(&b)
+                        m.id == c
+                            || m.id.strip_suffix(c).is_some_and(|p| p.ends_with('/'))
+                            || c.strip_suffix(m.id.as_str())
+                                .is_some_and(|p| p.ends_with('/'))
                     })
                 })
                 .flatten()
@@ -474,6 +468,10 @@ impl ShellView {
         let allow_escape =
             !self.palette_open && !self.remote_sheet_open && !self.update_dialog_open;
         let mut req_filter = self.requests_filter;
+        let mut taken_card_state = self
+            .live
+            .as_mut()
+            .map(|l| std::mem::take(&mut l.usage.context_card));
         let Some(live) = self.live.as_ref() else {
             return;
         };
@@ -544,7 +542,7 @@ impl ShellView {
             .collect();
 
         let (mut next_selected, mut copy_req_id, mut fetch_preview) = (None, None, None);
-        let (mut updated_card_state, mut remove_chip_key) = (None, None);
+        let mut remove_chip_key = None;
         let (mut open_marketplace, mut clear_clicked, mut clear_all) = (false, false, false);
 
         ui.column().fill().overflow_hidden().show(|ui| {
@@ -677,8 +675,9 @@ impl ShellView {
                 });
             });
 
-            if let Some(trace) = selected_trace {
-                let mut card_state = live.usage.context_card.clone();
+            if let Some(trace) = selected_trace
+                && let Some(card_state) = taken_card_state.as_mut()
+            {
                 let input = super::TraceModalInput {
                     modal_key: "requests-trace-modal",
                     trace,
@@ -689,7 +688,7 @@ impl ShellView {
                     detail_loading: live.usage.detail_loading,
                     context_window: ctx_window,
                     supports_reasoning,
-                    card_state: &mut card_state,
+                    card_state,
                 };
                 let outcome = super::render_selected_trace_modal(ui, &p, input);
                 if outcome.close {
@@ -697,9 +696,12 @@ impl ShellView {
                 }
                 copy_req_id = outcome.copy_request_id;
                 fetch_preview = outcome.fetch_preview;
-                updated_card_state = Some(card_state);
             }
         });
+
+        if let (Some(live), Some(cs)) = (&mut self.live, taken_card_state) {
+            live.usage.context_card = cs;
+        }
 
         ui.local_mut(
             "requests-row-limit",
@@ -725,9 +727,6 @@ impl ShellView {
                     req_query_filter.to_traces_query()
                 };
                 let _ = live.tx.send(Command::LoadUsageTraces(q));
-            }
-            if let Some(cs) = updated_card_state {
-                live.usage.context_card = cs;
             }
             if clear_clicked {
                 live.selected_trace_id = None;

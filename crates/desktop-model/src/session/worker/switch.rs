@@ -31,6 +31,7 @@ pub(in crate::session) enum BgWorkerMsg {
         ws_gen: u64,
         remote_id: Option<String>,
         health: RemoteHealthEntry,
+        safe_mode: bool,
         revision: u64,
         active_inflight: BTreeSet<String>,
         notice: Option<String>,
@@ -46,6 +47,10 @@ pub(in crate::session) enum BgWorkerMsg {
     MonitorFinished {
         ws_gen: u64,
         active_inflight: Option<BTreeSet<String>>,
+    },
+    InFlightReconciled {
+        ws_gen: u64,
+        active_inflight: BTreeSet<String>,
     },
     FullRefreshFinished {
         ws_gen: u64,
@@ -112,6 +117,7 @@ fn send_bootstrap_err(p: &SwitchJobParams, err_msg: String) {
             version: None,
             last_error: Some(err_msg),
         },
+        safe_mode: false,
         revision: 0,
         active_inflight: BTreeSet::new(),
         notice: None,
@@ -167,10 +173,10 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
                     p.tx.send(Update::GlobalRules(rules_snapshot_from_dto(rules.clone())));
             }
         }
-        let (agents_res, snap_res, (_, _, active_inflight), ()) = tokio::join!(
+        let (agents_res, snap_res, (_, _, safe_mode, active_inflight), ()) = tokio::join!(
             fetch_agent_rows(&p.admin),
             snapshot(&p.admin, &p.matrix),
-            apply_bootstrap_dto(&p.admin, dto, &p.tx),
+            Box::pin(apply_bootstrap_dto(&p.admin, dto, &p.tx)),
             push_plugins_local(&p.plugins, false, &p.tx),
         );
         if !is_current(&p.workspace_gen, p.ws_gen) {
@@ -226,6 +232,7 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
                 version: Some(version),
                 last_error: None,
             },
+            safe_mode,
             revision,
             active_inflight,
             notice,

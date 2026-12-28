@@ -31,7 +31,7 @@ pub extern "C" fn zenpie_free(ptr: *mut u8, size: usize, align: usize) {
     }
 }
 
-pub unsafe fn take_args(ptr: *mut u8, len: usize) -> Value {
+unsafe fn take_args(ptr: *mut u8, len: usize) -> Value {
     if len == 0 {
         return Value::Null;
     }
@@ -39,7 +39,7 @@ pub unsafe fn take_args(ptr: *mut u8, len: usize) -> Value {
     json::from_slice(&bytes).unwrap_or_else(|e| panic!("ABI 违规：参数不是合法 JSON：{e}"))
 }
 
-pub fn ret(value: &Value) -> i64 {
+fn ret(value: &Value) -> i64 {
     let bytes = json::to_vec(value).unwrap_or_default().into_boxed_slice();
     let len = bytes.len();
     let ptr = Box::into_raw(bytes) as *mut u8;
@@ -108,7 +108,7 @@ unsafe extern "C" {
     fn abi_return(ptr: *const u8, len: usize);
 }
 
-pub fn init() {
+fn init() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         std::panic::set_hook(Box::new(|info| host::log(4, &format!("panic: {info}"))));
@@ -131,17 +131,41 @@ fn take(n: i64) -> Vec<u8> {
     buf
 }
 
-fn call_json(f: unsafe extern "C" fn(*const u8, usize) -> i64, args: &Value) -> Option<Value> {
-    let bytes = json::to_vec(args).unwrap_or_default();
+fn call_json_bytes(
+    f: unsafe extern "C" fn(*const u8, usize) -> i64,
+    bytes: &[u8],
+) -> Option<Value> {
     let n = unsafe { f(bytes.as_ptr(), bytes.len()) };
     (n > 0).then(|| json::from_slice(&take(n)).unwrap_or(Value::Null))
+}
+
+fn call_json(f: unsafe extern "C" fn(*const u8, usize) -> i64, args: &Value) -> Option<Value> {
+    let bytes = json::to_vec(args).unwrap_or_default();
+    call_json_bytes(f, &bytes)
+}
+
+fn call_result_bytes(
+    f: unsafe extern "C" fn(*const u8, usize) -> i64,
+    bytes: &[u8],
+) -> Result<Value, PluginError> {
+    crate::unwrap_result(call_json_bytes(f, bytes).unwrap_or(Value::Null))
 }
 
 fn call_result(
     f: unsafe extern "C" fn(*const u8, usize) -> i64,
     args: &Value,
 ) -> Result<Value, PluginError> {
-    crate::unwrap_result(call_json(f, args).unwrap_or(Value::Null))
+    let bytes = json::to_vec(args).unwrap_or_default();
+    call_result_bytes(f, &bytes)
+}
+
+fn encode_req_wrap(req: &Value) -> Vec<u8> {
+    let inner = json::to_vec(req).unwrap_or_else(|_| b"null".to_vec());
+    let mut out = Vec::with_capacity(inner.len() + 8);
+    out.extend_from_slice(br#"{"req":"#);
+    out.extend_from_slice(&inner);
+    out.push(b'}');
+    out
 }
 
 fn status(r: i64) -> Result<Option<usize>, PluginError> {
@@ -170,7 +194,15 @@ pub mod host {
     }
 
     pub fn emit(module_id: &str, event: &Value) {
-        call_json(host_emit, &json!({"module-id": module_id, "event": event}));
+        let mid = json::to_vec(module_id).unwrap_or_else(|_| b"\"\"".to_vec());
+        let ev = json::to_vec(event).unwrap_or_else(|_| b"null".to_vec());
+        let mut out = Vec::with_capacity(mid.len() + ev.len() + 24);
+        out.extend_from_slice(br#"{"module-id":"#);
+        out.extend_from_slice(&mid);
+        out.extend_from_slice(br#","event":"#);
+        out.extend_from_slice(&ev);
+        out.push(b'}');
+        call_json_bytes(host_emit, &out);
     }
 
     pub fn sleep_ms(ms: u64) {
@@ -178,11 +210,11 @@ pub mod host {
     }
 
     pub fn http_send(req: &Value) -> Result<Value, PluginError> {
-        call_result(host_http_send, &json!({"req": req}))
+        call_result_bytes(host_http_send, &encode_req_wrap(req))
     }
 
     pub fn mcp_stdio_call(req: &Value) -> Result<Value, PluginError> {
-        call_result(host_mcp_stdio_call, &json!({"req": req}))
+        call_result_bytes(host_mcp_stdio_call, &encode_req_wrap(req))
     }
 
     pub fn body_from_bytes(data: &[u8]) -> u32 {
@@ -253,10 +285,18 @@ pub mod host {
     }
 
     pub fn bus_invoke(slot: &str, method: &str, payload: &Value) -> Result<Value, PluginError> {
-        call_result(
-            host_bus_invoke,
-            &json!({"slot": slot, "method": method, "payload": payload}),
-        )
+        let s = json::to_vec(slot).unwrap_or_else(|_| b"\"\"".to_vec());
+        let m = json::to_vec(method).unwrap_or_else(|_| b"\"\"".to_vec());
+        let p = json::to_vec(payload).unwrap_or_else(|_| b"null".to_vec());
+        let mut out = Vec::with_capacity(s.len() + m.len() + p.len() + 32);
+        out.extend_from_slice(br#"{"slot":"#);
+        out.extend_from_slice(&s);
+        out.extend_from_slice(br#","method":"#);
+        out.extend_from_slice(&m);
+        out.extend_from_slice(br#","payload":"#);
+        out.extend_from_slice(&p);
+        out.push(b'}');
+        call_result_bytes(host_bus_invoke, &out)
     }
 
     pub fn storage_read(key: &str) -> Result<Option<Vec<u8>>, PluginError> {

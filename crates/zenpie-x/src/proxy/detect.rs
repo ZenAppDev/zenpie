@@ -208,29 +208,24 @@ const OS_PROXY_CACHE_TTL: Duration = Duration::from_secs(30);
 #[cfg(any(windows, target_os = "macos"))]
 fn cached_os_proxy(
     env_no_proxy: Option<&str>,
-    probe: impl FnOnce() -> Option<(&'static str, ProxyEndpoints)>,
+    probe: fn() -> Option<(&'static str, ProxyEndpoints)>,
 ) -> Option<(&'static str, ProxyEndpoints)> {
     type CacheEntry = (Instant, Option<(&'static str, ProxyEndpoints)>);
     static CACHE: OnceLock<Mutex<Option<CacheEntry>>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
+    let cached = if let Some((ts, cached)) = guard.as_ref()
+        && now.duration_since(*ts) < OS_PROXY_CACHE_TTL
     {
-        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((ts, cached)) = guard.as_ref()
-            && now.duration_since(*ts) < OS_PROXY_CACHE_TTL
-        {
-            return cached.clone().map(|(src, mut ep)| {
-                ep.no_proxy = normalize_no_proxy(ep.no_proxy.as_deref(), env_no_proxy);
-                (src, ep)
-            });
-        }
-    }
-    let fresh = probe();
-    {
-        let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        cached.clone()
+    } else {
+        let fresh = probe();
         *guard = Some((Instant::now(), fresh.clone()));
-    }
-    fresh.map(|(src, mut ep)| {
+        fresh
+    };
+    drop(guard);
+    cached.map(|(src, mut ep)| {
         ep.no_proxy = normalize_no_proxy(ep.no_proxy.as_deref(), env_no_proxy);
         (src, ep)
     })
@@ -238,94 +233,25 @@ fn cached_os_proxy(
 
 #[cfg(windows)]
 fn read_hkcu_internet_settings() -> Option<ProxyEndpoints> {
-    use std::ffi::c_void;
-    const HKEY_CURRENT_USER: isize = -2147483647i32 as isize;
-    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
-    const RRF_RT_REG_EXPAND_SZ: u32 = 0x0000_0004;
-    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
-    #[link(name = "advapi32")]
-    #[expect(unsafe_code)]
-    unsafe extern "system" {
-        fn RegGetValueW(
-            hkey: *mut c_void,
-            lp_sub_key: *const u16,
-            lp_value: *const u16,
-            dw_flags: u32,
-            pdw_type: *mut u32,
-            pv_data: *mut c_void,
-            pcb_data: *mut u32,
-        ) -> i32;
-    }
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-    let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
-    let read_dword = |name: &str| -> Option<u32> {
-        let wname = wide(name);
-        let mut val = 0u32;
-        let mut size = std::mem::size_of::<u32>() as u32;
-        #[expect(unsafe_code)]
-        let rc = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER as *mut c_void,
-                subkey.as_ptr(),
-                wname.as_ptr(),
-                RRF_RT_REG_DWORD,
-                std::ptr::null_mut(),
-                (&mut val as *mut u32).cast::<c_void>(),
-                &mut size,
-            )
-        };
-        (rc == 0).then_some(val)
-    };
-    let read_sz = |name: &str| -> Option<String> {
-        let wname = wide(name);
-        let mut size = 0u32;
-        #[expect(unsafe_code)]
-        let rc = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER as *mut c_void,
-                subkey.as_ptr(),
-                wname.as_ptr(),
-                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut size,
-            )
-        };
-        if rc != 0 || size < 2 {
-            return None;
-        }
-        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
-        let mut bytes = (buf.len() * 2) as u32;
-        #[expect(unsafe_code)]
-        let rc = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER as *mut c_void,
-                subkey.as_ptr(),
-                wname.as_ptr(),
-                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
-                std::ptr::null_mut(),
-                buf.as_mut_ptr().cast::<c_void>(),
-                &mut bytes,
-            )
-        };
-        if rc != 0 {
-            return None;
-        }
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        Some(String::from_utf16_lossy(&buf[..len]))
-    };
-
-    if read_dword("ProxyEnable").unwrap_or(0) == 0 {
+    const SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    if crate::win_reg::read_hkcu_dword(SUBKEY, "ProxyEnable")
+        .ok()
+        .flatten()
+        .unwrap_or(0)
+        == 0
+    {
         return None;
     }
-    let server = read_sz("ProxyServer")?;
+    let server = crate::win_reg::read_hkcu_string(SUBKEY, "ProxyServer")
+        .ok()
+        .flatten()?;
     let server = server.trim();
     if server.is_empty() {
         return None;
     }
-    let override_raw = read_sz("ProxyOverride");
+    let override_raw = crate::win_reg::read_hkcu_string(SUBKEY, "ProxyOverride")
+        .ok()
+        .flatten();
     let mut out = ProxyEndpoints {
         http: None,
         https: None,

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use zenpie_api::{
     KeyPoolSpec, PeerInfo, PluginUiDescribe, PoolKeyStatus, PoolStatus, ProviderCapabilityInfo,
@@ -724,8 +724,24 @@ pub struct ProviderGroupContext<'a> {
     pub search_query: &'a str,
 }
 
+fn cmp_ascii_icase(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|x| x.to_ascii_lowercase())
+        .cmp(b.bytes().map(|x| x.to_ascii_lowercase()))
+}
+
 pub fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<ProviderBrandGroup> {
     let q = ctx.search_query.trim().to_ascii_lowercase();
+    let pm_by_key: HashMap<(&str, &str), &ProviderModelsEntry> = ctx
+        .provider_models
+        .iter()
+        .map(|e| ((e.plugin_id.as_str(), e.provider_id.as_str()), e))
+        .collect();
+    let kp_by_key: HashMap<(&str, &str), &[PoolKeyStatus]> = ctx
+        .keypools
+        .iter()
+        .map(|kp| ((kp.plugin.as_str(), kp.pool.as_str()), kp.keys.as_slice()))
+        .collect();
     let custom_map: BTreeMap<String, ProviderStdInstance> = custom_std_instances(
         ctx.provider_std_settings,
         ctx.caps,
@@ -788,10 +804,9 @@ pub fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<ProviderBran
         let mut variants = Vec::new();
         let mut matched_models = BTreeSet::new();
         for cap in &raw_caps {
-            let entry = ctx
-                .provider_models
-                .iter()
-                .find(|e| e.plugin_id == cap.plugin_id && e.provider_id == cap.provider_id);
+            let entry = pm_by_key
+                .get(&(cap.plugin_id.as_str(), cap.provider_id.as_str()))
+                .copied();
             let (plan_title, region_badge) =
                 derive_variant_labels(cap, &title, shared_token.as_deref(), raw_caps.len() == 1);
             let hit_models: Vec<String> = if q.is_empty() {
@@ -827,11 +842,10 @@ pub fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<ProviderBran
             }
             matched_models.extend(hit_models);
 
-            let keys = ctx
-                .keypools
-                .iter()
-                .find(|kp| kp.plugin == cap.plugin_id && kp.pool == cap.provider_id)
-                .map_or(&[][..], |kp| kp.keys.as_slice());
+            let keys = kp_by_key
+                .get(&(cap.plugin_id.as_str(), cap.provider_id.as_str()))
+                .copied()
+                .unwrap_or(&[]);
             let (status, _) = pool_health_status(keys);
             variants.push(ProviderVariantRow {
                 cap: (**cap).clone(),
@@ -851,11 +865,7 @@ pub fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<ProviderBran
                 .cmp(&(b.key_count == 0))
                 .then_with(|| status_sort_rank(a.status).cmp(&status_sort_rank(b.status)))
                 .then_with(|| a.region_badge.cmp(&b.region_badge))
-                .then_with(|| {
-                    a.plan_title
-                        .to_ascii_lowercase()
-                        .cmp(&b.plan_title.to_ascii_lowercase())
-                })
+                .then_with(|| cmp_ascii_icase(&a.plan_title, &b.plan_title))
                 .then_with(|| a.cap.provider_id.cmp(&b.cap.provider_id))
         });
 
@@ -891,11 +901,7 @@ pub fn build_provider_groups(ctx: &ProviderGroupContext<'_>) -> Vec<ProviderBran
             .cmp(&(b.connected_variants == 0))
             .then_with(|| status_sort_rank(a.status).cmp(&status_sort_rank(b.status)))
             .then_with(|| a.is_custom_endpoint.cmp(&b.is_custom_endpoint))
-            .then_with(|| {
-                a.title
-                    .to_ascii_lowercase()
-                    .cmp(&b.title.to_ascii_lowercase())
-            })
+            .then_with(|| cmp_ascii_icase(&a.title, &b.title))
             .then_with(|| a.key.cmp(&b.key))
     });
     groups

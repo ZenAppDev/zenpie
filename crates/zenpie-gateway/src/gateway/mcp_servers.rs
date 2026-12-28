@@ -743,6 +743,7 @@ async fn test_server(
         && let Some((sid, stale_hash)) = oauth::parse_oauth_401_signal(err)
         && oauth::try_refresh_after_401(&s, &sid, stale_hash.as_deref()).await
     {
+        s.invalidate_mcp_catalog_cache();
         out = invoke_mcp_ui_action(
             &s,
             &plugin_id,
@@ -755,9 +756,9 @@ async fn test_server(
         )
         .await;
         if let Err(ref retry_err) = out
-            && let Some((sid2, _)) = oauth::parse_oauth_401_signal(retry_err)
+            && let Some((sid2, stale_hash2)) = oauth::parse_oauth_401_signal(retry_err)
         {
-            oauth::mark_oauth_rejected_dead(&s, &sid2).await;
+            oauth::mark_oauth_rejected_dead(&s, &sid2, stale_hash2.as_deref()).await;
         }
     }
     let latency_ms = t0.elapsed().as_millis() as u64;

@@ -19,17 +19,6 @@ pub enum ShellKind {
     PowerShell,
 }
 
-impl ShellKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Zsh => "zsh",
-            Self::Bash => "bash",
-            Self::Fish => "fish",
-            Self::PowerShell => "powershell",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellProfile {
     pub shell: ShellKind,

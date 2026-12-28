@@ -41,15 +41,10 @@ pub fn key_health_display(key: &PoolKeyStatus) -> (Status, String) {
 
 pub fn editor_context_label(snap: &KeysTabSnapshot, pool: &str) -> String {
     if pool == snap.active_provider_id {
-        if snap.variants.len() > 1
-            && let Some((_, plan_title, _, _, _)) = snap
-                .variants
-                .iter()
-                .find(|v| v.0 == snap.active_provider_id)
-            && !plan_title.trim().is_empty()
-            && !snap.active_name.contains(plan_title.trim())
+        if let Some(plan_title) = snap.active_plan_title.as_deref()
+            && !snap.active_name.contains(plan_title)
         {
-            return format!("{} · {}", snap.active_name, plan_title.trim());
+            return format!("{} · {}", snap.active_name, plan_title);
         }
         snap.active_name.clone()
     } else if let Some(spec) = snap.extra_specs.iter().find(|s| s.pool == pool) {

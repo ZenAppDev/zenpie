@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use zenpie_api::{
     InferenceModelItem, ModelPolicyDto, PeerInfo, PoolStatus, ProviderCapabilityInfo,
@@ -246,23 +246,29 @@ pub fn build_peer_model_options(
     let expected_owner = format!("peer:{}", peer.id);
     let belongs =
         |item: &InferenceModelItem| item.owned_by == expected_owner || item.id.starts_with(&prefix);
-    let strip = |raw: &str| {
+    fn strip_prefix<'a>(raw: &'a str, prefix: &str) -> &'a str {
         let t = raw.trim();
-        t.strip_prefix(&prefix).unwrap_or(t).to_string()
-    };
+        t.strip_prefix(prefix).unwrap_or(t)
+    }
     let mut seen = BTreeSet::new();
     if !peer.models.is_empty() {
+        let mut detail_by_id: HashMap<&str, &InferenceModelItem> = HashMap::new();
+        for item in detailed_models {
+            if belongs(item) {
+                detail_by_id
+                    .entry(strip_prefix(&item.id, &prefix))
+                    .or_insert(item);
+            }
+        }
         return peer
             .models
             .iter()
             .filter_map(|m| {
-                let model_id = strip(&m.id);
+                let model_id = strip_prefix(&m.id, &prefix).to_string();
                 if model_id.is_empty() || !seen.insert(model_id.clone()) {
                     return None;
                 }
-                let detail = detailed_models
-                    .iter()
-                    .find(|item| belongs(item) && strip(&item.id) == model_id);
+                let detail = detail_by_id.get(model_id.as_str()).copied();
                 let from_peer = zenpie_api::normalize_effort_list(&m.reasoning_efforts);
                 let reasoning_efforts = if from_peer.is_empty() {
                     detail
@@ -288,7 +294,7 @@ pub fn build_peer_model_options(
             if !belongs(item) {
                 return None;
             }
-            let model_id = strip(&item.id);
+            let model_id = strip_prefix(&item.id, &prefix).to_string();
             if model_id.is_empty() || !seen.insert(model_id.clone()) {
                 return None;
             }
@@ -310,19 +316,49 @@ pub fn build_route_catalog(
     peers: &[PeerInfo],
     detailed_models: &[InferenceModelItem],
 ) -> RouteCatalog {
-    let mut provider_opts = Vec::new();
+    let pm_by_key: HashMap<(&str, &str), &ProviderModelsEntry> = provider_models
+        .iter()
+        .map(|e| ((e.plugin_id.as_str(), e.provider_id.as_str()), e))
+        .collect();
+    let mut pools_by_plugin: HashMap<&str, Vec<&PoolStatus>> = HashMap::new();
+    let mut non_empty_pools: HashMap<(&str, &str), bool> = HashMap::new();
+    for kp in keypools {
+        pools_by_plugin
+            .entry(kp.plugin.as_str())
+            .or_default()
+            .push(kp);
+        if !kp.keys.is_empty() {
+            non_empty_pools.insert((kp.plugin.as_str(), kp.pool.as_str()), true);
+        }
+    }
+    let mut detail_ctx_by_id: HashMap<&str, u64> = HashMap::with_capacity(detailed_models.len());
+    for item in detailed_models {
+        if let Some(ctx) = positive_ctx(item.limit.as_ref()) {
+            detail_ctx_by_id.entry(item.id.as_str()).or_insert(ctx);
+        }
+    }
+    let mut caps_by_plugin: HashMap<&str, Vec<&ProviderCapabilityInfo>> = HashMap::new();
     for cap in caps {
-        let models_entry = provider_models
-            .iter()
-            .find(|e| e.plugin_id == cap.plugin_id && e.provider_id == cap.provider_id);
+        caps_by_plugin
+            .entry(cap.plugin_id.as_str())
+            .or_default()
+            .push(cap);
+    }
+
+    let mut provider_opts = Vec::with_capacity(caps.len());
+    for cap in caps {
+        let models_entry = pm_by_key
+            .get(&(cap.plugin_id.as_str(), cap.provider_id.as_str()))
+            .copied();
         let default_pool = models_entry
             .map(|e| e.pool.trim())
             .filter(|p| !p.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| cap.provider_id.clone());
-        let excluded_pools: BTreeSet<String> = caps
-            .iter()
-            .filter(|other| other.plugin_id == cap.plugin_id)
+        let excluded_pools: BTreeSet<String> = caps_by_plugin
+            .get(cap.plugin_id.as_str())
+            .into_iter()
+            .flat_map(|list| list.iter())
             .flat_map(|other| {
                 let mut v = Vec::new();
                 if other.provider_id != cap.provider_id {
@@ -333,18 +369,18 @@ pub fn build_route_catalog(
             })
             .collect();
         let mut pools = vec![default_pool.clone()];
-        for kp in keypools {
-            if kp.plugin == cap.plugin_id
-                && !excluded_pools.contains(&kp.pool)
-                && !pools.contains(&kp.pool)
-            {
-                pools.push(kp.pool.clone());
+        if let Some(plugin_pools) = pools_by_plugin.get(cap.plugin_id.as_str()) {
+            for kp in plugin_pools {
+                if !excluded_pools.contains(&kp.pool) && !pools.contains(&kp.pool) {
+                    pools.push(kp.pool.clone());
+                }
             }
         }
         let has_keys = pools.iter().any(|pool_name| {
-            keypools.iter().any(|kp| {
-                kp.plugin == cap.plugin_id && kp.pool == *pool_name && !kp.keys.is_empty()
-            })
+            non_empty_pools
+                .get(&(cap.plugin_id.as_str(), pool_name.as_str()))
+                .copied()
+                .unwrap_or(false)
         });
         let default_protocols = models_entry
             .map(|e| e.protocols.clone())
@@ -353,20 +389,16 @@ pub fn build_route_catalog(
             .unwrap_or_else(|| vec!["openai".to_string()]);
         let models = models_entry
             .map(|e| {
-                let prov_prefix = format!("{}/", cap.provider_id);
                 e.models
                     .iter()
                     .filter(|m| m.enabled)
                     .map(|m| {
-                        let context_window = positive_ctx(m.limit.as_ref()).or_else(|| {
-                            detailed_models
-                                .iter()
-                                .find(|item| {
-                                    item.id == m.id
-                                        || item.id.strip_prefix(&prov_prefix) == Some(m.id.as_str())
-                                })
-                                .and_then(|item| positive_ctx(item.limit.as_ref()))
-                        });
+                        let context_window = positive_ctx(m.limit.as_ref())
+                            .or_else(|| detail_ctx_by_id.get(m.id.as_str()).copied())
+                            .or_else(|| {
+                                let prefixed = format!("{}/{}", cap.provider_id, m.id);
+                                detail_ctx_by_id.get(prefixed.as_str()).copied()
+                            });
                         let trimmed = m.name.trim();
                         let display_name = (!trimmed.is_empty() && trimmed != m.id.trim())
                             .then(|| trimmed.to_string());

@@ -656,7 +656,11 @@ pub fn render_saved_key_row(
                             p.text_primary,
                             mask_account(&k.label, props.hide_accounts),
                         );
-                        mono_text(ui, p.text_secondary, &k.masked);
+                        mono_text(
+                            ui,
+                            p.text_secondary,
+                            mask_account(&k.masked, props.hide_accounts),
+                        );
                         label(ui, type_scale::CAPTION, status_color(p, st), health_text);
                     });
                 ui.row().items_center().gap(4.0).show(|ui| {

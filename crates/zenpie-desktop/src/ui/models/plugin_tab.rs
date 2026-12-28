@@ -1,5 +1,5 @@
 use super::plugin_fields::{
-    card_chip_bg, format_field_draft_value, render_protocol_card, soft_card,
+    card_chip_bg, format_field_draft_value, render_protocol_card, soft_card, validate_field_texts,
 };
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, dot, label, mono_text, scroll_column, status_soft_bg, weight};
@@ -273,6 +273,16 @@ impl ProviderPluginTabState {
     }
 
     pub fn save_detail(&mut self, tx: &SessionClient, snap: &PluginTabSnapshot) {
+        if let Some(schema) = snap
+            .describe
+            .as_ref()
+            .and_then(|d| d.config_schema.as_ref())
+            && let Err(err) =
+                validate_field_texts(&self.settings_draft, &self.field_texts, &schema.fields)
+        {
+            self.error = Some(err);
+            return;
+        }
         let hosts = match parse_and_normalize_hosts_text(&self.granted_hosts_text) {
             Ok(hosts) => {
                 self.granted_hosts_text = hosts.join(", ");
@@ -466,7 +476,7 @@ impl ProviderPluginTabState {
                                 ui.row().items_center().flex_wrap().gap(8.0).show(|ui| {
                                     if ui.button("诊断连通性").outline().clicked() {
                                         if let Some(act) = &test_conn_action {
-                                            if act.confirm.is_some() {
+                                            if act.confirm.is_some() || !act.inputs.is_empty() {
                                                 prompt_action = Some(act.clone());
                                             } else {
                                                 trigger_action = Some(act.clone());

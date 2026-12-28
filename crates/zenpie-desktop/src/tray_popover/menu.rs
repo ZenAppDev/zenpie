@@ -65,11 +65,18 @@ struct MenuItemSpec<'a> {
     tabular: bool,
 }
 
+#[derive(Clone, Copy)]
+enum MenuLeading {
+    Icon(IconName, f32, u32),
+    Dot(u32),
+}
+
+#[inline(never)]
 fn menu_item(
     ui: &mut Ui<'_>,
     height: f32,
     spec: MenuItemSpec<'_>,
-    leading: impl FnOnce(&mut Ui<'_>),
+    leading: MenuLeading,
     trailing: Option<IconName>,
 ) -> bool {
     let (_, resp) = ui
@@ -86,7 +93,14 @@ fn menu_item(
         .gap(8.0)
         .show_with_response(|ui| {
             ui.row().w_fill().items_center().gap(8.0).show(|ui| {
-                ui.row().w(16.0).center().show(leading);
+                ui.row().w(16.0).center().show(|ui| match leading {
+                    MenuLeading::Icon(icon, sz, col) => {
+                        ui.icon(icon).size(sz).text_color(c(col));
+                    }
+                    MenuLeading::Dot(col) => {
+                        ui.row().size(7.0, 7.0).rounded_full().bg(c(col));
+                    }
+                });
                 ui.text(spec.text)
                     .w_fill()
                     .text_size(12.5)
@@ -178,6 +192,11 @@ impl TrayMenuView {
             .p(MENU_PAD)
             .gap(MENU_GAP)
             .show(|ui| {
+                let win_icon = match main_window {
+                    MainWindowState::Open => IconName::Close,
+                    MainWindowState::Closed => IconName::Modules,
+                    MainWindowState::Checking => IconName::Refresh,
+                };
                 window_clicked = menu_item(
                     ui,
                     item_h,
@@ -190,14 +209,7 @@ impl TrayMenuView {
                         disabled: main_window == MainWindowState::Checking,
                         tabular: false,
                     },
-                    |ui| {
-                        let icon = match main_window {
-                            MainWindowState::Open => IconName::Close,
-                            MainWindowState::Closed => IconName::Modules,
-                            MainWindowState::Checking => IconName::Refresh,
-                        };
-                        ui.icon(icon).size(14.0).text_color(c(p.accent_text));
-                    },
+                    MenuLeading::Icon(win_icon, 14.0, p.accent_text),
                     (main_window == MainWindowState::Closed).then_some(IconName::ArrowRight),
                 );
 
@@ -217,9 +229,7 @@ impl TrayMenuView {
                         disabled: snap.gateway_busy,
                         tabular: true,
                     },
-                    |ui| {
-                        ui.row().size(7.0, 7.0).rounded_full().bg(c(dot_color));
-                    },
+                    MenuLeading::Dot(dot_color),
                     None,
                 );
 
@@ -239,19 +249,15 @@ impl TrayMenuView {
                         disabled: false,
                         tabular: false,
                     },
-                    |ui| {
-                        ui.icon(if copied {
+                    MenuLeading::Icon(
+                        if copied {
                             IconName::Check
                         } else {
                             IconName::Copy
-                        })
-                        .size(13.0)
-                        .text_color(c(if copied {
-                            p.ok
-                        } else {
-                            p.text_secondary
-                        }));
-                    },
+                        },
+                        13.0,
+                        if copied { p.ok } else { p.text_secondary },
+                    ),
                     None,
                 );
 
@@ -281,9 +287,7 @@ impl TrayMenuView {
                         disabled: update_busy,
                         tabular: false,
                     },
-                    |ui| {
-                        ui.icon(IconName::Refresh).size(13.0).text_color(c(upd_ic));
-                    },
+                    MenuLeading::Icon(IconName::Refresh, 13.0, upd_ic),
                     None,
                 );
 
@@ -306,9 +310,7 @@ impl TrayMenuView {
                         disabled: false,
                         tabular: false,
                     },
-                    |ui| {
-                        ui.icon(IconName::Close).size(13.0).text_color(c(p.error));
-                    },
+                    MenuLeading::Icon(IconName::Close, 13.0, p.error),
                     None,
                 );
             });

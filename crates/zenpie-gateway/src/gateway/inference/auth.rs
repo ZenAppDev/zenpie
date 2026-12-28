@@ -64,6 +64,10 @@ fn zone_env_allowed(
 }
 
 impl Caller {
+    pub(crate) fn allows_model(&self, qualified: &str, bare: &str) -> bool {
+        self.models.is_empty() || self.models.iter().any(|a| a == qualified || a == bare)
+    }
+
     pub(crate) fn allows_zone_env(&self, zone: NetworkZone, env: Option<&str>) -> bool {
         if !zone_env_allowed(&self.allowed_zones, &self.allowed_envs, zone, env) {
             return false;

@@ -59,6 +59,8 @@ pub struct WsReader<R> {
     buf: BytesMut,
     max_frame_bytes: usize,
     expect_masked: bool,
+    frag_opcode: Option<u8>,
+    frag_buf: Vec<u8>,
 }
 
 pub struct WsWriter<W> {
@@ -80,6 +82,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsStream<S> {
                 buf: initial_buf,
                 max_frame_bytes,
                 expect_masked: false,
+                frag_opcode: None,
+                frag_buf: Vec::new(),
             },
             writer: WsWriter {
                 io: w,
@@ -96,6 +100,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsStream<S> {
                 buf: BytesMut::new(),
                 max_frame_bytes,
                 expect_masked: true,
+                frag_opcode: None,
+                frag_buf: Vec::new(),
             },
             writer: WsWriter {
                 io: w,
@@ -188,10 +194,8 @@ impl<R: AsyncRead + Unpin> WsReader<R> {
         }
         let b0 = self.buf[0];
         let b1 = self.buf[1];
-        self.buf.advance(2);
         let fin = (b0 & 0x80) != 0;
-        let rsv = b0 & 0x70;
-        if rsv != 0 {
+        if (b0 & 0x70) != 0 {
             return Err("unsupported ws reserved bits".into());
         }
         let opcode = b0 & 0x0f;
@@ -200,44 +204,47 @@ impl<R: AsyncRead + Unpin> WsReader<R> {
             return Err("unmasked client ws frame".into());
         }
         let len_code = b1 & 0x7f;
+        let ext_len_bytes: usize = match len_code {
+            0..=125 => 0,
+            126 => 2,
+            127 => 8,
+            _ => unreachable!(),
+        };
+        let mask_bytes: usize = if masked { 4 } else { 0 };
+        let header_len = 2 + ext_len_bytes + mask_bytes;
+        if !self.read_exact_buf(header_len).await? {
+            return Err("unexpected EOF reading ws header".into());
+        }
         let payload_len: usize = match len_code {
             0..=125 => usize::from(len_code),
-            126 => {
-                if !self.read_exact_buf(2).await? {
-                    return Err("unexpected EOF reading ws length".into());
-                }
-                let raw = [self.buf[0], self.buf[1]];
-                self.buf.advance(2);
-                usize::from(u16::from_be_bytes(raw))
-            }
+            126 => usize::from(u16::from_be_bytes([self.buf[2], self.buf[3]])),
             127 => {
-                if !self.read_exact_buf(8).await? {
-                    return Err("unexpected EOF reading ws length".into());
-                }
                 let mut raw = [0u8; 8];
-                raw.copy_from_slice(&self.buf[..8]);
-                self.buf.advance(8);
-                let len64 = u64::from_be_bytes(raw);
-                usize::try_from(len64).map_err(|_| "ws frame length overflow".to_string())?
+                raw.copy_from_slice(&self.buf[2..10]);
+                usize::try_from(u64::from_be_bytes(raw))
+                    .map_err(|_| "ws frame length overflow".to_string())?
             }
             _ => unreachable!(),
         };
         if payload_len > self.max_frame_bytes {
             return Err("ws frame exceeds max size".into());
         }
-        let mask = if masked {
-            if !self.read_exact_buf(4).await? {
-                return Err("unexpected EOF reading ws mask".into());
-            }
-            let m = [self.buf[0], self.buf[1], self.buf[2], self.buf[3]];
-            self.buf.advance(4);
-            Some(m)
-        } else {
-            None
-        };
-        if !self.read_exact_buf(payload_len).await? {
+        let total_len = header_len
+            .checked_add(payload_len)
+            .ok_or_else(|| "ws frame length overflow".to_string())?;
+        if !self.read_exact_buf(total_len).await? {
             return Err("unexpected EOF reading ws payload".into());
         }
+        let mask = masked.then(|| {
+            let off = 2 + ext_len_bytes;
+            [
+                self.buf[off],
+                self.buf[off + 1],
+                self.buf[off + 2],
+                self.buf[off + 3],
+            ]
+        });
+        self.buf.advance(header_len);
         let mut payload = self.buf.split_to(payload_len).to_vec();
         if let Some(mask) = mask {
             for (i, b) in payload.iter_mut().enumerate() {
@@ -248,8 +255,6 @@ impl<R: AsyncRead + Unpin> WsReader<R> {
     }
 
     pub async fn recv(&mut self) -> Result<Option<WsMessage>, String> {
-        let mut frag_opcode: Option<u8> = None;
-        let mut frag_buf: Vec<u8> = Vec::new();
         loop {
             let Some((fin, opcode, payload)) = self.read_one_frame().await? else {
                 return Ok(None);
@@ -259,25 +264,28 @@ impl<R: AsyncRead + Unpin> WsReader<R> {
                 0x9 => return Ok(Some(WsMessage::Ping(payload))),
                 0xA => return Ok(Some(WsMessage::Pong(payload))),
                 0x1 | 0x2 => {
-                    if frag_opcode.is_some() {
+                    if self.frag_opcode.is_some() {
                         return Err("unexpected new ws data frame during fragmentation".into());
                     }
                     if fin {
                         return decode_data_message(opcode, payload).map(Some);
                     }
-                    frag_opcode = Some(opcode);
-                    frag_buf = payload;
+                    self.frag_opcode = Some(opcode);
+                    self.frag_buf = payload;
                 }
                 0x0 => {
-                    let Some(orig_op) = frag_opcode else {
+                    let Some(orig_op) = self.frag_opcode else {
                         return Err("unexpected ws continuation frame".into());
                     };
-                    if frag_buf.len().saturating_add(payload.len()) > self.max_frame_bytes {
+                    if self.frag_buf.len().saturating_add(payload.len()) > self.max_frame_bytes {
+                        self.frag_opcode = None;
+                        self.frag_buf.clear();
                         return Err("fragmented ws message exceeds max size".into());
                     }
-                    frag_buf.extend_from_slice(&payload);
+                    self.frag_buf.extend_from_slice(&payload);
                     if fin {
-                        let full = std::mem::take(&mut frag_buf);
+                        self.frag_opcode = None;
+                        let full = std::mem::take(&mut self.frag_buf);
                         return decode_data_message(orig_op, full).map(Some);
                     }
                 }
@@ -299,15 +307,14 @@ fn decode_data_message(opcode: u8, payload: Vec<u8>) -> Result<WsMessage, String
 
 pub fn pack_wire(raw: Vec<u8>) -> Vec<u8> {
     if raw.len() >= MIN_COMPRESS_BYTES {
-        let mut encoder = GzEncoder::new(Vec::with_capacity(raw.len() / 2), Compression::fast());
+        let mut buf = Vec::with_capacity(1 + raw.len() / 2);
+        buf.push(WS_ENVELOPE_GZIP);
+        let mut encoder = GzEncoder::new(buf, Compression::fast());
         if encoder.write_all(&raw).is_ok()
             && let Ok(compressed) = encoder.finish()
-            && compressed.len() + 1 < raw.len()
+            && compressed.len() < raw.len() + 1
         {
-            let mut out = Vec::with_capacity(1 + compressed.len());
-            out.push(WS_ENVELOPE_GZIP);
-            out.extend_from_slice(&compressed);
-            return out;
+            return compressed;
         }
     }
     let mut out = Vec::with_capacity(1 + raw.len());
@@ -392,8 +399,10 @@ pub async fn dial_admin_ws(
         .port_or_known_default()
         .unwrap_or(if is_tls { 443 } else { 80 });
     let tls = ws_tls_config()?;
-    let resolved_proxy = use_proxy
-        .then(|| crate::proxy::resolve_proxy(&crate::proxy::NetworkConfig::default(), None));
+    let resolved_proxy = use_proxy.then(|| {
+        let net_cfg = crate::proxy::load_default_network_config();
+        crate::proxy::resolve_proxy(&net_cfg, None)
+    });
     let mut path_and_query = parsed.path().to_string();
     if let Some(q) = parsed.query() {
         path_and_query.push('?');

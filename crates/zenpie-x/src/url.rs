@@ -155,17 +155,6 @@ impl Url {
         &self.path
     }
 
-    pub fn set_path(&mut self, path: &str) {
-        self.path = if path.is_empty() {
-            "/".to_string()
-        } else if path.starts_with('/') {
-            path.to_string()
-        } else {
-            format!("/{path}")
-        };
-        self.rebuild_serialized();
-    }
-
     pub fn query(&self) -> Option<&str> {
         self.query.as_deref()
     }
@@ -203,7 +192,7 @@ impl Url {
             copy.set_fragment(None);
             return Ok(copy);
         }
-        if s.contains("://") {
+        if has_scheme_prefix(s) {
             return Self::parse(s);
         }
         if let Some(rest) = s.strip_prefix("//") {
@@ -306,18 +295,6 @@ impl QueryPairsMut<'_> {
         self.buf.push_str(&encoded);
         self
     }
-
-    pub fn extend_pairs<I, K, V>(&mut self, iter: I) -> &mut Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: AsRef<str>,
-        V: AsRef<str>,
-    {
-        for (k, v) in iter {
-            self.append_pair(k.as_ref(), v.as_ref());
-        }
-        self
-    }
 }
 
 impl Drop for QueryPairsMut<'_> {
@@ -401,7 +378,7 @@ fn parse_host_port(hostport: &str) -> Result<(Option<String>, Option<u16>), UrlP
         || host_raw.bytes().any(|b| {
             b.is_ascii_control()
                 || b.is_ascii_whitespace()
-                || matches!(b, b'/' | b'\\' | b'@' | b'?' | b'#')
+                || matches!(b, b':' | b'/' | b'\\' | b'@' | b'?' | b'#')
         })
     {
         return Err(UrlParseError("invalid host".into()));
@@ -409,16 +386,35 @@ fn parse_host_port(hostport: &str) -> Result<(Option<String>, Option<u16>), UrlP
     Ok((Some(host_raw.to_ascii_lowercase()), port))
 }
 
+fn has_scheme_prefix(s: &str) -> bool {
+    let Some(colon) = s.find(':') else {
+        return false;
+    };
+    let scheme = &s[..colon];
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        && s[colon..].starts_with("://")
+}
+
 fn normalize_path(path: &str) -> String {
     let trailing_slash = path.ends_with('/');
+    let trimmed = path.strip_prefix('/').unwrap_or(path);
+    let trimmed = if trailing_slash {
+        trimmed.strip_suffix('/').unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
     let mut stack: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                stack.pop();
+    if !trimmed.is_empty() {
+        for seg in trimmed.split('/') {
+            match seg {
+                "." => {}
+                ".." => {
+                    stack.pop();
+                }
+                other => stack.push(other),
             }
-            other => stack.push(other),
         }
     }
     let mut out = String::from("/");

@@ -222,6 +222,8 @@ pub struct Shared {
     pub(crate) key: MasterKey,
     pub(crate) config: Arc<ArcSwap<GatewayConfig>>,
     config_write_lock: Mutex<()>,
+    network_write_lock: Mutex<()>,
+    keypools_write_lock: Mutex<()>,
     pub(crate) network: ArcSwap<zenpie_x::proxy::NetworkConfig>,
     default_proxy: ArcSwap<zenpie_x::proxy::ResolvedProxy>,
     pub(crate) revision: Arc<AtomicU64>,
@@ -265,7 +267,7 @@ pub struct Shared {
     pub(crate) mcp_cache_epoch: AtomicU64,
     pub(crate) mcp_catalog_cache: Mutex<super::inference::mcp::McpCatalogCache>,
     pub(crate) remote_agent_io_lock: RwLock<()>,
-    pub(crate) mcp_preview_cache: Mutex<VecDeque<zenpie_api::mcp_registry::Preview>>,
+    pub(crate) mcp_preview_cache: Mutex<VecDeque<(zenpie_api::mcp_registry::Preview, bool)>>,
     pub(crate) mcp_oauth_flows: Mutex<super::mcp_servers::PendingMcpOAuthFlows>,
     pub(crate) mcp_oauth_refresh_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) provider_models: Arc<super::provider_models::ProviderModelsStore>,
@@ -479,6 +481,8 @@ impl Shared {
             key,
             config,
             config_write_lock: Mutex::new(()),
+            network_write_lock: Mutex::new(()),
+            keypools_write_lock: Mutex::new(()),
             network: ArcSwap::from_pointee(active_network),
             default_proxy: ArcSwap::from_pointee(default_proxy),
             revision,
@@ -701,23 +705,47 @@ impl Shared {
         what: &str,
         f: impl FnOnce(&mut GatewayConfig) -> Result<Option<T>, GatewayError>,
     ) -> Result<Option<T>, GatewayError> {
-        let (out, mcp_dirty) = {
+        let mut f = Some(f);
+        let mut out = None;
+        let mut apply = |cfg: &mut GatewayConfig| -> Result<bool, GatewayError> {
+            let Some(func) = f.take() else {
+                return Ok(false);
+            };
+            match func(cfg)? {
+                Some(v) => {
+                    out = Some(v);
+                    Ok(true)
+                }
+                None => Ok(false),
+            }
+        };
+        self.try_mutate_config_dyn(what, &mut apply)?;
+        Ok(out)
+    }
+
+    #[inline(never)]
+    fn try_mutate_config_dyn(
+        &self,
+        what: &str,
+        f: &mut dyn FnMut(&mut GatewayConfig) -> Result<bool, GatewayError>,
+    ) -> Result<bool, GatewayError> {
+        let mcp_dirty = {
             let _guard = lock(&self.config_write_lock);
             let prev = self.config.load();
             let mut next = (**prev).clone();
-            let Some(out) = f(&mut next)? else {
-                return Ok(None);
-            };
+            if !f(&mut next)? {
+                return Ok(false);
+            }
             let mcp_dirty = mcp_config_changed(&prev, &next);
             self.persist_config(next)?;
-            (out, mcp_dirty)
+            mcp_dirty
         };
         if mcp_dirty {
             self.bump_mcp_cache_epoch();
         }
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.emit("config.changed", json!({ "what": what }));
-        Ok(Some(out))
+        Ok(true)
     }
 
     pub(crate) fn config(&self) -> Arc<GatewayConfig> {
@@ -781,6 +809,7 @@ impl Shared {
         &self,
         net_cfg: &zenpie_x::proxy::NetworkConfig,
     ) -> Result<zenpie_x::proxy::NetworkConfig, GatewayError> {
+        let _net_guard = lock(&self.network_write_lock);
         let normalized = net_cfg.normalized();
         normalized
             .validate()
@@ -867,6 +896,7 @@ impl Shared {
         &self,
         reset_keys: &[(String, String, u64)],
     ) -> Result<(), GatewayError> {
+        let _kp_guard = lock(&self.keypools_write_lock);
         let now_ms = zenpie_x::now_unix_ms();
         let mut live_health = self.keypools.export_health(now_ms);
         if !reset_keys.is_empty() {

@@ -1,9 +1,8 @@
-pub mod engine;
 pub mod paint;
 pub mod scene;
 pub mod scene_nodes;
-pub mod snapshot;
 pub mod view;
+pub use desktop_model::viewmodels::flow_canvas::{engine, snapshot};
 
 pub use desktop_model::viewmodels::flow_canvas::{
     CANVAS_STAGE_HEIGHT_PX, COMPLETION_EXIT_SECS, CubicBezier, FlowLayout, HUB_RIPPLE_SECS,

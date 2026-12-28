@@ -4,14 +4,15 @@ use std::collections::btree_map::{self, Entry};
 use std::fmt;
 use std::io;
 use std::ops::{Index, IndexMut};
+use std::sync::LazyLock;
 
 use deser::de::{
     Deserialize, DeserializeDriver, Deserializer as DeserDeserializer, DuplicateKeys, Sink,
     SinkHandle, default_atom,
 };
-use deser::ext::Number as ExtNumber;
+use deser::ext::{ExtValue, Number as ExtNumber};
 use deser::ser::{
-    Emit, MapEmitter, SeqEmitter, Serialize, SerializeDriver, SerializeHandle,
+    Emit, MapEmitter, SeqEmitter, Serialize, SerializeDriver, SerializeHandle, SerializeRef,
     Serializer as DeserSerializer,
 };
 use deser::{Atom, ContainerShape, Context, Error as DeserError, ErrorKind, Event, State, Text};
@@ -187,6 +188,31 @@ struct NumberSink<'a> {
     out: &'a mut Option<Number>,
 }
 
+fn number_from_ext(ext: &ExtValue<'_>) -> Option<Number> {
+    if let Some(num) = ext.downcast_value_ref::<ExtNumber>() {
+        if let Ok(v) = num.as_str().parse::<u64>() {
+            return Some(Number::from(v));
+        }
+        if let Ok(v) = num.as_str().parse::<i64>() {
+            return Some(Number::from(v));
+        }
+        if let Some(f) = num.as_str().parse::<f64>().ok().and_then(Number::from_f64) {
+            return Some(f);
+        }
+    }
+    if let Some(&v) = ext.downcast_ref::<u128>()
+        && let Ok(v) = u64::try_from(v)
+    {
+        return Some(Number::from(v));
+    }
+    if let Some(&v) = ext.downcast_ref::<i128>()
+        && let Ok(v) = i64::try_from(v)
+    {
+        return Some(Number::from(v));
+    }
+    None
+}
+
 fn number_from_atom(atom: Atom<'_>) -> Result<Number, Error> {
     match atom {
         Atom::U64(v) => Ok(Number::from(v)),
@@ -196,26 +222,8 @@ fn number_from_atom(atom: Atom<'_>) -> Result<Number, Error> {
         Atom::F64(v) => Number::from_f64(v)
             .ok_or_else(|| Error::new(ErrorKind::InvalidValue, "non-finite float")),
         Atom::Ext(ext) => {
-            if let Some(num) = ext.downcast_value_ref::<ExtNumber>() {
-                if let Ok(v) = num.as_str().parse::<u64>() {
-                    return Ok(Number::from(v));
-                }
-                if let Ok(v) = num.as_str().parse::<i64>() {
-                    return Ok(Number::from(v));
-                }
-                if let Some(f) = num.as_str().parse::<f64>().ok().and_then(Number::from_f64) {
-                    return Ok(f);
-                }
-            }
-            if let Some(&v) = ext.downcast_ref::<u128>()
-                && let Ok(v) = u64::try_from(v)
-            {
-                return Ok(Number::from(v));
-            }
-            if let Some(&v) = ext.downcast_ref::<i128>()
-                && let Ok(v) = i64::try_from(v)
-            {
-                return Ok(Number::from(v));
+            if let Some(n) = number_from_ext(&ext) {
+                return Ok(n);
             }
             match ext.fallback() {
                 Atom::U64(v) => Ok(Number::from(v)),
@@ -372,10 +380,10 @@ where
     Q: ?Sized + Ord + ToOwned<Owned = String>,
 {
     fn index_mut(&mut self, index: &Q) -> &mut Value {
-        if !self.0.contains_key(index) {
-            self.0.insert(index.to_owned(), Value::Null);
+        if self.0.contains_key(index) {
+            return self.0.get_mut(index).expect("checked");
         }
-        self.0.get_mut(index).expect("inserted")
+        self.0.entry(index.to_owned()).or_insert(Value::Null)
     }
 }
 
@@ -488,7 +496,7 @@ impl ValueIndex for str {
             *v = Value::Object(Map::new());
         }
         match v {
-            Value::Object(map) => map.entry(self).or_insert(Value::Null),
+            Value::Object(map) => &mut map[self],
             _ => panic!("cannot index non-object Value with str"),
         }
     }
@@ -543,10 +551,6 @@ impl Value {
 
     pub fn is_boolean(&self) -> bool {
         matches!(self, Self::Bool(_))
-    }
-
-    pub fn is_number(&self) -> bool {
-        matches!(self, Self::Number(_))
     }
 
     pub fn is_string(&self) -> bool {
@@ -655,15 +659,14 @@ impl Value {
         if !pointer.starts_with('/') {
             return None;
         }
-        pointer
-            .split('/')
-            .skip(1)
-            .map(|token| token.replace("~1", "/").replace("~0", "~"))
-            .try_fold(self, |target, token| match target {
-                Value::Object(map) => map.get(&token),
-                Value::Array(list) => parse_pointer_index(&token).and_then(|i| list.get(i)),
+        pointer.split('/').skip(1).try_fold(self, |target, raw| {
+            let token = unescape_pointer_token(raw);
+            match target {
+                Value::Object(map) => map.get(token.as_ref()),
+                Value::Array(list) => parse_pointer_index(token.as_ref()).and_then(|i| list.get(i)),
                 _ => None,
-            })
+            }
+        })
     }
 
     pub fn pointer_mut(&mut self, pointer: &str) -> Option<&mut Value> {
@@ -673,15 +676,24 @@ impl Value {
         if !pointer.starts_with('/') {
             return None;
         }
-        pointer
-            .split('/')
-            .skip(1)
-            .map(|token| token.replace("~1", "/").replace("~0", "~"))
-            .try_fold(self, |target, token| match target {
-                Value::Object(map) => map.get_mut(&token),
-                Value::Array(list) => parse_pointer_index(&token).and_then(|i| list.get_mut(i)),
+        pointer.split('/').skip(1).try_fold(self, |target, raw| {
+            let token = unescape_pointer_token(raw);
+            match target {
+                Value::Object(map) => map.get_mut(token.as_ref()),
+                Value::Array(list) => {
+                    parse_pointer_index(token.as_ref()).and_then(|i| list.get_mut(i))
+                }
                 _ => None,
-            })
+            }
+        })
+    }
+}
+
+fn unescape_pointer_token(token: &str) -> Cow<'_, str> {
+    if token.contains('~') {
+        Cow::Owned(token.replace("~1", "/").replace("~0", "~"))
+    } else {
+        Cow::Borrowed(token)
     }
 }
 
@@ -965,26 +977,8 @@ fn value_from_atom(atom: Atom<'_>) -> Result<Value, Error> {
         Atom::Str(s) | Atom::Lexical(s) => Value::String(s.into_owned()),
         Atom::Bytes(b) => Value::Array(b.data().iter().map(|&x| Value::from(x)).collect()),
         Atom::Ext(ext) => {
-            if let Some(num) = ext.downcast_value_ref::<ExtNumber>() {
-                if let Ok(v) = num.as_str().parse::<u64>() {
-                    return Ok(Value::Number(Number::from(v)));
-                }
-                if let Ok(v) = num.as_str().parse::<i64>() {
-                    return Ok(Value::Number(Number::from(v)));
-                }
-                if let Some(f) = num.as_str().parse::<f64>().ok().and_then(Number::from_f64) {
-                    return Ok(Value::Number(f));
-                }
-            }
-            if let Some(&v) = ext.downcast_ref::<u128>()
-                && let Ok(v) = u64::try_from(v)
-            {
-                return Ok(Value::Number(Number::from(v)));
-            }
-            if let Some(&v) = ext.downcast_ref::<i128>()
-                && let Ok(v) = i64::try_from(v)
-            {
-                return Ok(Value::Number(Number::from(v)));
+            if let Some(n) = number_from_ext(&ext) {
+                return Ok(Value::Number(n));
             }
             return value_from_atom(ext.fallback());
         }
@@ -1121,7 +1115,7 @@ struct ValueDeserializer<'a> {
 
 impl<'de> DeserDeserializer<'de> for ValueDeserializer<'de> {
     fn drive(&mut self, driver: &mut DeserializeDriver<'_, 'de>) -> Result<(), Error> {
-        driver.set_default_context(Context::with(DuplicateKeys::Last));
+        driver.set_default_context(JSON_DE_CONTEXT.clone());
         let mut stack: Vec<DriveFrame<'de>> = Vec::new();
         let mut next = Some(self.value);
         loop {
@@ -1172,14 +1166,75 @@ impl<'de> DeserDeserializer<'de> for ValueDeserializer<'de> {
     }
 }
 
+enum BuildFrame {
+    Seq(Vec<Value>),
+    Map(Map<String, Value>, Option<String>),
+}
+
 struct ValueSerializer {
     out: Option<Value>,
 }
 
+impl ValueSerializer {
+    fn push_value(&mut self, stack: &mut [BuildFrame], value: Value) {
+        match stack.last_mut() {
+            Some(BuildFrame::Seq(seq)) => seq.push(value),
+            Some(BuildFrame::Map(map, key)) => {
+                if let Some(k) = key.take() {
+                    map.insert(k, value);
+                } else {
+                    *key = Some(match value {
+                        Value::String(s) => s,
+                        other => other.to_string(),
+                    });
+                }
+            }
+            None => self.out = Some(value),
+        }
+    }
+}
+
 impl DeserSerializer for ValueSerializer {
     fn drive(&mut self, driver: &mut SerializeDriver<'_>) -> Result<(), Error> {
-        let mut de = DeserializeDriver::new(&mut self.out);
-        driver.drive(|event, _state| de.emit(event))
+        let mut stack: Vec<BuildFrame> = Vec::new();
+        driver.drive(|event, _state| {
+            match event {
+                Event::Atom(atom) => {
+                    if let Some(BuildFrame::Map(_, key @ None)) = stack.last_mut()
+                        && let Atom::Str(s) | Atom::Lexical(s) = atom
+                    {
+                        *key = Some(s.into_owned());
+                        return Ok(());
+                    }
+                    let v = value_from_atom(atom)?;
+                    self.push_value(&mut stack, v);
+                }
+                Event::SeqStart(shape) => {
+                    stack.push(BuildFrame::Seq(Vec::with_capacity(
+                        shape.cautious_capacity::<Value>(),
+                    )));
+                }
+                Event::MapStart(_) => {
+                    stack.push(BuildFrame::Map(Map::new(), None));
+                }
+                Event::SeqEnd => {
+                    let Some(BuildFrame::Seq(seq)) = stack.pop() else {
+                        return Err(Error::new(
+                            ErrorKind::InvalidState,
+                            "unmatched sequence end",
+                        ));
+                    };
+                    self.push_value(&mut stack, Value::Array(seq));
+                }
+                Event::MapEnd => {
+                    let Some(BuildFrame::Map(map, _)) = stack.pop() else {
+                        return Err(Error::new(ErrorKind::InvalidState, "unmatched map end"));
+                    };
+                    self.push_value(&mut stack, Value::Object(map));
+                }
+            }
+            Ok(())
+        })
     }
 }
 
@@ -1203,22 +1258,21 @@ const PRETTY_CONFIG: SerializerConfig = SerializerConfig::builder()
     .pretty(Indent::Spaces(2))
     .build();
 
-fn json_de_config() -> deser_json::DeserializerConfig {
+static JSON_DE_CONTEXT: LazyLock<Context> = LazyLock::new(|| Context::with(DuplicateKeys::Last));
+
+static JSON_DE_CONFIG: LazyLock<deser_json::DeserializerConfig> = LazyLock::new(|| {
     deser_json::DeserializerConfig::builder()
-        .context(Context::with(DuplicateKeys::Last))
+        .exact_numbers(false)
+        .context(JSON_DE_CONTEXT.clone())
         .build()
-}
+});
 
 pub fn from_str<'de, T: Deserialize<'de>>(s: &'de str) -> Result<T, Error> {
-    json_de_config().from_str(s)
+    JSON_DE_CONFIG.from_str(s)
 }
 
 pub fn from_slice<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Error> {
-    json_de_config().from_slice(bytes)
-}
-
-pub fn from_reader<R: io::Read, T: for<'de> Deserialize<'de>>(reader: R) -> Result<T, Error> {
-    json_de_config().from_reader(reader)
+    JSON_DE_CONFIG.from_slice(bytes)
 }
 
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String, Error> {
@@ -1241,17 +1295,26 @@ pub fn to_writer<W: io::Write, T: Serialize + ?Sized>(writer: W, value: &T) -> R
     deser_json::to_writer(writer, value)
 }
 
-pub fn to_value<T: Serialize>(value: T) -> Result<Value, Error> {
+#[inline(never)]
+fn to_value_erased(value: SerializeRef<'_>) -> Result<Value, Error> {
     let mut ser = ValueSerializer { out: None };
     DeserSerializer::serialize(&mut ser, &value)?;
     ser.out
         .ok_or_else(|| Error::new(ErrorKind::EndOfFile, "no value was serialized"))
 }
 
+#[inline(always)]
+pub fn to_value<T: Serialize>(value: T) -> Result<Value, Error> {
+    to_value_erased(SerializeRef::new(&value))
+}
+
+fn from_value_ref<T: for<'de> Deserialize<'de>>(value: &Value) -> Result<T, Error> {
+    DeserDeserializer::deserialize(&mut ValueDeserializer { value })
+}
+
+#[inline(always)]
 pub fn from_value<T: for<'de> Deserialize<'de>>(value: impl AsValueRef) -> Result<T, Error> {
-    DeserDeserializer::deserialize(&mut ValueDeserializer {
-        value: value.as_value_ref(),
-    })
+    from_value_ref(value.as_value_ref())
 }
 
 #[doc(hidden)]

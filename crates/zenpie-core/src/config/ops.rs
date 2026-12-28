@@ -75,12 +75,18 @@ impl GatewayConfig {
 
     fn decrypt_all(&self, key: &MasterKey) -> Result<(), ConfigError> {
         for (plugin, pools) in &self.keypools {
-            for pool in pools.keys() {
-                self.pool_keys(key, plugin, pool)?;
+            for (pool, spec) in pools {
+                for stored in &spec.keys {
+                    let context = key_context(plugin, pool, stored.id);
+                    key.open(&context, &stored.secret)
+                        .map_err(|source| ConfigError::Crypto { context, source })?;
+                }
             }
         }
         for peer in &self.peers {
-            self.peer_api_key(key, &peer.id)?;
+            let context = peer_key_context(&peer.id);
+            key.open(&context, &peer.api_key)
+                .map_err(|source| ConfigError::Crypto { context, source })?;
         }
         Ok(())
     }
@@ -208,16 +214,25 @@ impl GatewayConfig {
     }
 
     pub fn has_model_selection(&self, plugin_id: &str, provider_id: &str) -> bool {
+        if self.model_visibility.is_empty() {
+            return false;
+        }
         let key = model_visibility_key(plugin_id, provider_id);
         self.model_visibility.contains_key(&key)
     }
 
     pub fn model_selection(&self, plugin_id: &str, provider_id: &str) -> ProviderModelSelection {
+        if self.model_visibility.is_empty() {
+            return ProviderModelSelection::default();
+        }
         let key = model_visibility_key(plugin_id, provider_id);
         self.model_visibility.get(&key).cloned().unwrap_or_default()
     }
 
     pub fn is_model_enabled(&self, plugin_id: &str, provider_id: &str, model_id: &str) -> bool {
+        if self.model_visibility.is_empty() {
+            return !model_id.trim().is_empty();
+        }
         let key = model_visibility_key(plugin_id, provider_id);
         match self.model_visibility.get(&key) {
             Some(sel) => sel.is_model_enabled(model_id),
@@ -241,6 +256,9 @@ impl GatewayConfig {
     }
 
     pub fn effective_web_search_mode(&self, plugin_id: &str, provider_id: &str) -> WebSearchMode {
+        if self.provider_web_search_modes.is_empty() {
+            return self.web_search_mode;
+        }
         let qualified = model_visibility_key(plugin_id, provider_id);
         if let Some(&mode) = self.provider_web_search_modes.get(&qualified) {
             return mode;

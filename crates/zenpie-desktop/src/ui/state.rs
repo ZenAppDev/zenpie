@@ -1,8 +1,7 @@
 mod appearance;
-pub mod helpers;
 mod navigation;
 pub mod preview_fixture;
-pub mod usage_state;
+pub use desktop_model::state::{helpers, usage_state};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,15 +34,23 @@ impl ShellView {
     }
 
     pub(in crate::ui) fn push_toast(&mut self, message: impl Into<String>, is_error: bool) {
-        let msg = message.into();
+        self.push_toast_str(&message.into(), is_error);
+    }
+
+    #[inline(never)]
+    fn push_toast_str(&mut self, msg: &str, is_error: bool) {
         let trimmed = msg.trim();
         if trimmed.is_empty() {
             return;
         }
-        if self.toast_last_text.as_deref() == Some(trimmed) {
+        let now = Instant::now();
+        if let Some((last, at)) = &self.toast_last
+            && last == trimmed
+            && now.saturating_duration_since(*at) < Duration::from_millis(1500)
+        {
             return;
         }
-        self.toast_last_text = Some(trimmed.to_string());
+        self.toast_last = Some((trimmed.to_string(), now));
         self.pending_toasts.push((trimmed.to_string(), is_error));
     }
 
@@ -157,8 +164,11 @@ impl ShellView {
                 }
                 UiSideEffect::OtaUpdated { ota } => {
                     let ota = *ota;
-                    if !matches!(ota.state, desktop_model::util::UpdateState::Ready(_))
-                        && !desktop_model::updater::is_ota_apply_in_progress()
+                    if !matches!(
+                        ota.state,
+                        desktop_model::util::UpdateState::Ready(_)
+                            | desktop_model::util::UpdateState::Applying { .. }
+                    ) && !desktop_model::updater::is_ota_apply_in_progress()
                     {
                         self.ota_restarting = false;
                     }

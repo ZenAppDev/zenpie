@@ -41,8 +41,7 @@ use self::routes_sync::{
     sync_routes_with_router_for_plugins,
 };
 pub(crate) use self::store::{
-    AUTO_REFRESH_INITIAL_DELAY, ProviderMeta, ProviderModelsStore, RefreshFilter,
-    entry_has_usable_models,
+    AUTO_REFRESH_INITIAL_DELAY, ProviderModelsStore, RefreshFilter, entry_has_usable_models,
 };
 use self::store::{PROVIDER_LIST_BUDGET, PROVIDER_MODELS_BUDGET};
 use super::admin::{AdminError, AdminResult, parse_provider_descriptors};
@@ -89,7 +88,7 @@ pub(crate) async fn refresh_models(
 
     let explicit_target = filter.plugin_id.is_some() && filter.provider_id.is_some();
 
-    let filtered_plugins: Vec<String> = active_set
+    let list_futs = active_set
         .iter()
         .filter(|id| {
             filter
@@ -98,25 +97,23 @@ pub(crate) async fn refresh_models(
                 .is_none_or(|want| want == id.as_str())
         })
         .cloned()
-        .collect();
-
-    let list_futs = filtered_plugins.into_iter().map(|plugin_id| {
-        let s = Arc::clone(s);
-        async move {
-            let raw = s
-                .loader
-                .call_cached_metadata(
-                    &plugin_id,
-                    &CallContext::host().with_budget(PROVIDER_LIST_BUDGET),
-                    "provider",
-                    "list-providers",
-                    b"{}",
-                )
-                .await
-                .ok()?;
-            Some((plugin_id, parse_provider_descriptors(&raw)))
-        }
-    });
+        .map(|plugin_id| {
+            let s = Arc::clone(s);
+            async move {
+                let raw = s
+                    .loader
+                    .call_cached_metadata(
+                        &plugin_id,
+                        &CallContext::host().with_budget(PROVIDER_LIST_BUDGET),
+                        "provider",
+                        "list-providers",
+                        b"{}",
+                    )
+                    .await
+                    .ok()?;
+                Some((plugin_id, parse_provider_descriptors(&raw)))
+            }
+        });
 
     let now = now_unix_secs();
     let listed = futures_util::future::join_all(list_futs).await;
@@ -388,25 +385,28 @@ pub(crate) async fn refresh_models(
     let mut newly_discovered: Vec<(String, String, Vec<ProviderModelItem>)> = Vec::new();
     let mut enriched_in_fetch = BTreeSet::new();
     let mut fetched_any_ok = false;
+    let mut batch_inputs = Vec::with_capacity(fetched.len());
+    let mut prior_flags = Vec::with_capacity(fetched.len());
     for fp in fetched {
         if fp.outcome.is_ok() {
             enriched_in_fetch.insert((fp.plugin_id.clone(), fp.provider_id.clone()));
             fetched_any_ok = true;
         }
-        let current_version = plugin_versions.get(&fp.plugin_id).map(String::as_str);
-        let (entry, changed) = store.record_result_with_version(
-            ProviderMeta {
-                plugin_id: &fp.plugin_id,
-                provider_id: &fp.provider_id,
-                label: &fp.label,
-                pool: &fp.pool,
-                protocols: &fp.protocols,
-            },
-            current_version,
-            fp.outcome,
-            fp.latency_ms,
-            fetched_now,
-        );
+        prior_flags.push(fp.had_prior_models);
+        let current_version = plugin_versions.get(&fp.plugin_id).cloned();
+        batch_inputs.push(store::BatchRecordInput {
+            plugin_id: fp.plugin_id,
+            provider_id: fp.provider_id,
+            label: fp.label,
+            pool: fp.pool,
+            protocols: fp.protocols,
+            plugin_version: current_version,
+            outcome: fp.outcome,
+            latency_ms: fp.latency_ms,
+        });
+    }
+    let recorded = store.record_results_with_version(batch_inputs, fetched_now);
+    for ((entry, changed), had_prior_models) in recorded.into_iter().zip(prior_flags) {
         if changed {
             s.emit(
                 "provider.models_updated",
@@ -420,8 +420,8 @@ pub(crate) async fn refresh_models(
                 }),
             );
         }
-        if !fp.had_prior_models && entry.status == ProviderModelFetchStatus::Ok {
-            newly_discovered.push((fp.plugin_id, fp.provider_id, entry.models));
+        if !had_prior_models && entry.status == ProviderModelFetchStatus::Ok {
+            newly_discovered.push((entry.plugin_id, entry.provider_id, entry.models));
         }
     }
 
@@ -495,7 +495,7 @@ pub(crate) async fn refresh_models(
 
     let mut snap = store.snapshot_for_active_plugins(now_unix_secs(), &s.config(), &active_set);
     if filter.sync_routes && s.bus.active(Slot::Router).is_some() {
-        match sync_routes_for_entries(s, &snap.providers, &active_set) {
+        match sync_routes_for_entries(s, &active_set) {
             Ok(added) if !added.is_empty() => {
                 snap.routes_added = added;
             }
@@ -632,28 +632,18 @@ async fn update_provider_models_selection(
     .normalized();
     let active_plugins = active_provider_plugins(&s);
     let active_router = s.bus.active(Slot::Router).map(|a| a.plugin_id);
-    let entries = s.provider_models.snapshot(now_unix_secs()).providers;
-    let added = s.mutate_config("provider.models_selection_updated", |cfg| {
+    s.mutate_config("provider.models_selection_updated", |cfg| {
         cfg.set_model_selection(&plugin_id, &provider_id, selection.clone());
-        let added = if let Some(router_id) = active_router.as_deref() {
-            let (added, _) = sync_routes_with_router_for_plugins(
-                cfg,
-                Some(router_id),
-                &entries,
-                &active_plugins,
-            );
-            added
-        } else {
-            Vec::new()
-        };
-        Ok(added)
+        if let Some(router_id) = active_router.as_deref() {
+            sync_routes_with_router_for_plugins(cfg, Some(router_id), &active_plugins);
+        }
+        Ok(())
     })?;
-    let mut snap = s.provider_models.snapshot_for_active_plugins(
+    let snap = s.provider_models.snapshot_for_active_plugins(
         now_unix_secs(),
         &s.config(),
         &active_plugins,
     );
-    snap.routes_added = added;
     let enabled_count = snap
         .providers
         .iter()
@@ -723,18 +713,9 @@ async fn update_provider_custom_models(
         }];
         let _ = catalog_plugin::enrich_batch(&s, &mut batch).await;
     }
-    s.provider_models.apply_custom_models(
-        &plugin_id,
-        &provider_id,
-        added_items,
-        &removed_custom,
-        now_unix_secs(),
-    );
-
     let active_plugins = active_provider_plugins(&s);
     let active_router = s.bus.active(Slot::Router).map(|a| a.plugin_id);
-    let entries = s.provider_models.snapshot(now_unix_secs()).providers;
-    let added_routes = s.mutate_config("provider.custom_models_updated", |cfg| {
+    s.mutate_config("provider.custom_models_updated", |cfg| {
         cfg.set_provider_custom_models(&plugin_id, &provider_id, next_custom.clone());
         if !added_custom.is_empty() && cfg.has_model_selection(&plugin_id, &provider_id) {
             let mut sel = cfg.model_selection(&plugin_id, &provider_id);
@@ -748,25 +729,23 @@ async fn update_provider_custom_models(
                 cfg.set_model_selection(&plugin_id, &provider_id, sel.normalized());
             }
         }
-        let added = if let Some(router_id) = active_router.as_deref() {
-            let (added, _) = sync_routes_with_router_for_plugins(
-                cfg,
-                Some(router_id),
-                &entries,
-                &active_plugins,
-            );
-            added
-        } else {
-            Vec::new()
-        };
-        Ok(added)
+        if let Some(router_id) = active_router.as_deref() {
+            sync_routes_with_router_for_plugins(cfg, Some(router_id), &active_plugins);
+        }
+        Ok(())
     })?;
-    let mut snap = s.provider_models.snapshot_for_active_plugins(
+    s.provider_models.apply_custom_models(
+        &plugin_id,
+        &provider_id,
+        added_items,
+        &removed_custom,
+        now_unix_secs(),
+    );
+    let snap = s.provider_models.snapshot_for_active_plugins(
         now_unix_secs(),
         &s.config(),
         &active_plugins,
     );
-    snap.routes_added = added_routes;
     s.emit(
         "provider.models_updated",
         json!({

@@ -1,11 +1,25 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::bus::PluginError;
+
+type TerminalErrSlot = Arc<Mutex<Option<PluginError>>>;
+
+fn take_terminal_err(slot: &TerminalErrSlot) -> Option<PluginError> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+fn store_terminal_err(slot: &TerminalErrSlot, err: PluginError) {
+    let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.is_none() {
+        *guard = Some(err);
+    }
+}
 
 static LIVE_BODY_HANDLES: AtomicUsize = AtomicUsize::new(0);
 
@@ -30,6 +44,7 @@ pub enum Body {
     Channel {
         head: VecDeque<Bytes>,
         rx: mpsc::Receiver<Result<Bytes, PluginError>>,
+        terminal_err: TerminalErrSlot,
     },
 }
 
@@ -48,13 +63,27 @@ impl Body {
     }
 
     pub fn channel(capacity: usize) -> (mpsc::Sender<Result<Bytes, PluginError>>, Body) {
+        let (tx, body, _) = Self::channel_with_error_slot(capacity);
+        (tx, body)
+    }
+
+    fn channel_with_error_slot(
+        capacity: usize,
+    ) -> (
+        mpsc::Sender<Result<Bytes, PluginError>>,
+        Body,
+        TerminalErrSlot,
+    ) {
         let (tx, rx) = mpsc::channel(capacity.max(1));
+        let terminal_err = Arc::new(Mutex::new(None));
         (
             tx,
             Body::Channel {
                 head: VecDeque::new(),
                 rx,
+                terminal_err: Arc::clone(&terminal_err),
             },
+            terminal_err,
         )
     }
 
@@ -68,11 +97,18 @@ impl Body {
     pub async fn next_chunk(&mut self) -> Option<Result<Bytes, PluginError>> {
         match self {
             Body::Bytes(q) => q.pop_front().map(Ok),
-            Body::Channel { head, rx } => {
+            Body::Channel {
+                head,
+                rx,
+                terminal_err,
+            } => {
                 if let Some(chunk) = head.pop_front() {
                     Some(Ok(chunk))
                 } else {
-                    rx.recv().await
+                    match rx.recv().await {
+                        Some(item) => Some(item),
+                        None => take_terminal_err(terminal_err).map(Err),
+                    }
                 }
             }
         }
@@ -84,14 +120,21 @@ impl Body {
                 Some(chunk) => TryNextChunk::Item(Ok(chunk)),
                 None => TryNextChunk::Closed,
             },
-            Body::Channel { head, rx } => {
+            Body::Channel {
+                head,
+                rx,
+                terminal_err,
+            } => {
                 if let Some(chunk) = head.pop_front() {
                     return TryNextChunk::Item(Ok(chunk));
                 }
                 match rx.try_recv() {
                     Ok(item) => TryNextChunk::Item(item),
                     Err(TryRecvError::Empty) => TryNextChunk::Pending,
-                    Err(TryRecvError::Disconnected) => TryNextChunk::Closed,
+                    Err(TryRecvError::Disconnected) => match take_terminal_err(terminal_err) {
+                        Some(err) => TryNextChunk::Item(Err(err)),
+                        None => TryNextChunk::Closed,
+                    },
                 }
             }
         }
@@ -111,10 +154,32 @@ impl Body {
                 q.push_front(rest);
                 Body::Bytes(q)
             }
-            Body::Channel { mut head, rx } => {
+            Body::Channel {
+                mut head,
+                rx,
+                terminal_err,
+            } => {
                 head.push_front(rest);
-                Body::Channel { head, rx }
+                Body::Channel {
+                    head,
+                    rx,
+                    terminal_err,
+                }
             }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct WriterSlot {
+    tx: mpsc::Sender<Result<Bytes, PluginError>>,
+    terminal_err: TerminalErrSlot,
+}
+
+impl WriterSlot {
+    fn deliver_error(self, err: PluginError) {
+        if let Err(mpsc::error::TrySendError::Full(Err(unsent))) = self.tx.try_send(Err(err)) {
+            store_terminal_err(&self.terminal_err, unsent);
         }
     }
 }
@@ -122,7 +187,7 @@ impl Body {
 #[derive(Debug, Default)]
 pub struct BodyTable {
     bodies: Vec<Option<Body>>,
-    writers: Vec<Option<mpsc::Sender<Result<Bytes, PluginError>>>>,
+    writers: Vec<Option<WriterSlot>>,
     body_count: usize,
     writer_count: usize,
 }
@@ -153,17 +218,18 @@ impl BodyTable {
     }
 
     pub fn new_pipe(&mut self) -> Result<(u32, u32), PluginError> {
-        let (tx, body) = Body::channel(PIPE_CAPACITY);
+        let (tx, body, terminal_err) = Body::channel_with_error_slot(PIPE_CAPACITY);
         let r = self.insert(body)?;
         if let Err(e) = self.ensure_capacity() {
             self.drop_body(r);
             return Err(e);
         }
+        let writer = WriterSlot { tx, terminal_err };
         let w = if let Some(idx) = self.writers.iter().position(Option::is_none) {
-            self.writers[idx] = Some(tx);
+            self.writers[idx] = Some(writer);
             (idx as u32) + 1
         } else {
-            self.writers.push(Some(tx));
+            self.writers.push(Some(writer));
             self.writers.len() as u32
         };
         self.writer_count += 1;
@@ -194,7 +260,7 @@ impl BodyTable {
 
     pub(crate) fn writer(&self, handle: u32) -> Option<mpsc::Sender<Result<Bytes, PluginError>>> {
         let idx = handle.checked_sub(1)? as usize;
-        self.writers.get(idx)?.clone()
+        self.writers.get(idx)?.as_ref().map(|w| w.tx.clone())
     }
 
     pub(crate) fn finish(&mut self, handle: u32, err: Option<PluginError>) {
@@ -202,12 +268,12 @@ impl BodyTable {
             return;
         };
         if let Some(slot) = self.writers.get_mut(idx)
-            && let Some(tx) = slot.take()
+            && let Some(writer) = slot.take()
         {
             self.writer_count -= 1;
             LIVE_BODY_HANDLES.fetch_sub(1, Ordering::Relaxed);
             if let Some(err) = err {
-                let _ = tx.try_send(Err(err));
+                writer.deliver_error(err);
             }
         }
     }
@@ -221,7 +287,11 @@ impl BodyTable {
     }
 
     pub(crate) fn active_writers_compact(&self) -> ActiveWriters {
-        let mut iter = self.writers.iter().filter_map(Option::as_ref).cloned();
+        let mut iter = self
+            .writers
+            .iter()
+            .filter_map(Option::as_ref)
+            .map(|w| w.tx.clone());
         let Some(first) = iter.next() else {
             return ActiveWriters::None;
         };
@@ -242,8 +312,8 @@ impl BodyTable {
         let count = self.writer_count;
         self.writer_count = 0;
         LIVE_BODY_HANDLES.fetch_sub(count, Ordering::Relaxed);
-        for tx in self.writers.iter_mut().filter_map(Option::take) {
-            let _ = tx.try_send(Err(err.clone()));
+        for writer in self.writers.iter_mut().filter_map(Option::take) {
+            writer.deliver_error(err.clone());
         }
     }
 
@@ -268,6 +338,14 @@ pub(crate) enum ActiveWriters {
 impl ActiveWriters {
     pub(crate) fn is_empty(&self) -> bool {
         matches!(self, Self::None)
+    }
+
+    pub(crate) fn all_closed(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::One(tx) => tx.is_closed(),
+            Self::Many(list) => list.iter().all(mpsc::Sender::is_closed),
+        }
     }
 
     pub(crate) async fn wait_all_closed(&self) {

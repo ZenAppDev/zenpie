@@ -4,7 +4,6 @@ use crate::ui::components::{
     ModalSize, c, label, modal_header_bar, modal_window, scroll_column, segmented_control,
     status_pill, tonal_section,
 };
-use crate::ui::hub_drawer::HubStream;
 use crate::ui::motion::modal_progress;
 use crate::ui::plugins::decl_action_form::{DeclActionFormState, find_action};
 use cpui::Ui;
@@ -15,7 +14,7 @@ use desktop_model::matrix::paste::{
     decode_skill_import_response,
 };
 use desktop_model::pages::Status;
-use desktop_model::session::Command;
+use desktop_model::session::{Command, HubStream};
 use desktop_model::tokens::{Palette, type_scale};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -290,7 +289,7 @@ impl PasteImportState {
         self.busy = true;
         self.error = None;
         self.pending_kind = kind;
-        match HubStream::send(&props.tx, request) {
+        match props.tx.hub(request) {
             Ok(stream) => self.stream = Some(stream),
             Err(err) => {
                 self.busy = false;

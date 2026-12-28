@@ -403,9 +403,9 @@ impl ShellView {
         let p = *self.palette();
         let mut execute_action = None;
         let mut close_now = false;
+        let filtered = self.effective_palette_items();
         if self.palette_open {
             close_now = ui.take_key(Key::Escape);
-            let filtered = self.effective_palette_items();
             if ui.take_key(Key::Up) {
                 self.palette_selected = self.palette_selected.saturating_sub(1);
             }
@@ -418,7 +418,6 @@ impl ShellView {
             }
         }
         let is_remote = self.is_remote_workspace();
-        let filtered = self.effective_palette_items();
         let selected = self.palette_selected.min(filtered.len().saturating_sub(1));
         let is_pairing = !is_remote && looks_like_pairing_uri(&self.palette_query);
         let (sh_blur, sh_off, sh_col) = overlay_shadow(&p);

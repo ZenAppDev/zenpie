@@ -81,16 +81,25 @@ impl SharedAgentSyncContext {
             let mut kp = Vec::new();
             for (plugin, pools) in &cfg.keypools {
                 for (pool, spec) in pools {
-                    if let Ok(keys) =
-                        crate::gateway::admin::pool_key_statuses(shared, &cfg, plugin, pool)
-                    {
-                        kp.push(PoolStatus {
-                            plugin: plugin.clone(),
-                            pool: pool.clone(),
-                            strategy: spec.strategy.as_str().to_string(),
-                            keys,
-                        });
-                    }
+                    let keys = spec
+                        .keys
+                        .iter()
+                        .map(|k| zenpie_api::PoolKeyStatus {
+                            id: k.id,
+                            label: k.label.clone(),
+                            masked: String::new(),
+                            health: "healthy".into(),
+                            cooldown_secs: None,
+                            weight: k.weight,
+                            priority: k.priority,
+                        })
+                        .collect();
+                    kp.push(PoolStatus {
+                        plugin: plugin.clone(),
+                        pool: pool.clone(),
+                        strategy: spec.strategy.as_str().to_string(),
+                        keys,
+                    });
                 }
             }
             let mp = cfg.model_policy.clone();

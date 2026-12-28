@@ -543,19 +543,21 @@ async fn provider_std_save(
     let base_url = req.base_url.trim().to_string();
     let host = host_from_url(&base_url)
         .ok_or_else(|| bad_req("接口地址必须以 https:// 或 http:// 开头"))?;
+    if !zenpie_host::valid_allow_host(&host) {
+        return Err(bad_req(format!("接口主机名 `{host}` 不合法")));
+    }
     let label = if req.label.trim().is_empty() {
         id.clone()
     } else {
         req.label.trim().to_string()
     };
     let protocol = normalize_std_protocol(&req.protocol);
-    let (target_pid, current, builtins) =
-        load_instance_settings_and_builtins(&s, &req.plugin_id).await?;
-    let (mut next, mut map) = provider_std_instance_map(&current, &builtins);
-    map.insert(id.clone(), std_instance_entry(&label, &protocol, &base_url));
-    next["instances"] = Value::Object(map);
-    let saved = next.clone();
-    s.mutate_config("plugin.settings", |cfg| {
+    let (target_pid, _, builtins) = load_instance_settings_and_builtins(&s, &req.plugin_id).await?;
+    let saved = s.mutate_config("plugin.settings", |cfg| {
+        let current = cfg.settings(&target_pid, "default");
+        let (mut next, mut map) = provider_std_instance_map(&current, &builtins);
+        map.insert(id.clone(), std_instance_entry(&label, &protocol, &base_url));
+        next["instances"] = Value::Object(map);
         let hosts = cfg.granted_hosts.entry(target_pid.clone()).or_default();
         if !hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
             hosts.push(host.clone());
@@ -565,8 +567,8 @@ async fn provider_std_save(
         cfg.plugin_settings
             .entry(target_pid.clone())
             .or_default()
-            .insert("default".into(), next);
-        Ok(())
+            .insert("default".into(), next.clone());
+        Ok(next)
     })?;
     s.emit(
         "plugin.settings_changed",
@@ -582,18 +584,17 @@ async fn provider_std_delete(
     Json(req): Json<HubProviderStdDeleteRequest>,
 ) -> AdminResult<Value> {
     let id = req.id.trim().to_string();
-    let (target_pid, current, builtins) =
-        load_instance_settings_and_builtins(&s, &req.plugin_id).await?;
-    let (mut next, mut map) = provider_std_instance_map(&current, &builtins);
-    map.remove(&id);
-    next["instances"] = Value::Object(map);
-    let saved = next.clone();
-    s.mutate_config("plugin.settings", |cfg| {
+    let (target_pid, _, builtins) = load_instance_settings_and_builtins(&s, &req.plugin_id).await?;
+    let saved = s.mutate_config("plugin.settings", |cfg| {
+        let current = cfg.settings(&target_pid, "default");
+        let (mut next, mut map) = provider_std_instance_map(&current, &builtins);
+        map.remove(&id);
+        next["instances"] = Value::Object(map);
         cfg.plugin_settings
             .entry(target_pid.clone())
             .or_default()
-            .insert("default".into(), next);
-        Ok(())
+            .insert("default".into(), next.clone());
+        Ok(next)
     })?;
     s.emit(
         "plugin.settings_changed",
@@ -629,6 +630,7 @@ async fn router_save(
         json!({"id": target_pid, "module": "default"}),
     );
     s.emit("router.updated", json!({"plugin_id": target_pid}));
+    s.emit("router.changed", json!({"plugin_id": target_pid}));
     Ok(Json(
         json!({"ok": true, "plugin_id": target_pid, "validated": validated, "settings": saved}),
     ))

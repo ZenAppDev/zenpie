@@ -5,6 +5,48 @@ use crate::matrix::canonical_agent_id;
 use crate::session::LiveAgentRow;
 use crate::state::{LiveMatrix, row_key};
 
+fn hash_json_value(v: &zenpie_x::json::Value, h: &mut impl Hasher) {
+    match v {
+        zenpie_x::json::Value::Null => 0u8.hash(h),
+        zenpie_x::json::Value::Bool(b) => {
+            1u8.hash(h);
+            b.hash(h);
+        }
+        zenpie_x::json::Value::Number(n) => {
+            2u8.hash(h);
+            if let Some(i) = n.as_i64() {
+                0u8.hash(h);
+                i.hash(h);
+            } else if let Some(u) = n.as_u64() {
+                1u8.hash(h);
+                u.hash(h);
+            } else if let Some(f) = n.as_f64() {
+                2u8.hash(h);
+                f.to_bits().hash(h);
+            }
+        }
+        zenpie_x::json::Value::String(s) => {
+            3u8.hash(h);
+            s.hash(h);
+        }
+        zenpie_x::json::Value::Array(arr) => {
+            4u8.hash(h);
+            arr.len().hash(h);
+            for item in arr {
+                hash_json_value(item, h);
+            }
+        }
+        zenpie_x::json::Value::Object(map) => {
+            5u8.hash(h);
+            map.len().hash(h);
+            for (k, val) in map {
+                k.hash(h);
+                hash_json_value(val, h);
+            }
+        }
+    }
+}
+
 pub fn agent_sync_fingerprint(live: &LiveMatrix, row: &LiveAgentRow) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let aid = canonical_agent_id(&row.plugin_id);
@@ -93,9 +135,7 @@ pub fn agent_sync_fingerprint(live: &LiveMatrix, row: &LiveAgentRow) -> u64 {
         m.reasoning_efforts.hash(&mut h);
     }
     live.provider_models.updated_at.hash(&mut h);
-    if let Ok(router_json) = zenpie_x::json::to_string(&live.router_settings) {
-        router_json.hash(&mut h);
-    }
+    hash_json_value(&live.router_settings, &mut h);
 
     h.finish()
 }

@@ -256,6 +256,13 @@ impl Instance {
         streaming: bool,
     ) -> Result<CallOutcome, CallError> {
         let mut last_progress = Instant::now();
+        let stream_hard_deadline = streaming.then(|| {
+            Instant::now()
+                + opts
+                    .stream_idle_timeout
+                    .saturating_mul(20)
+                    .max(std::time::Duration::from_secs(1800))
+        });
         loop {
             match rc {
                 Ok(ResumableCall::Finished) => {
@@ -284,8 +291,8 @@ impl Instance {
                             cont: StreamingCont { trap, opts },
                         });
                     }
-                    let limit = if streaming {
-                        Instant::now() + opts.stream_idle_timeout
+                    let limit = if let Some(hard) = stream_hard_deadline {
+                        (Instant::now() + opts.stream_idle_timeout).min(hard)
                     } else {
                         opts.deadline
                     };
@@ -317,13 +324,23 @@ impl Instance {
                 }
                 Ok(ResumableCall::OutOfFuel(more)) => {
                     let now = Instant::now();
-                    let expired = if streaming {
-                        now.duration_since(last_progress) > opts.stream_idle_timeout
+                    let expired = if let Some(hard) = stream_hard_deadline {
+                        now >= hard || now.duration_since(last_progress) > opts.stream_idle_timeout
                     } else {
                         now >= opts.deadline
                     };
                     if expired {
                         return Err(CallError::Timeout);
+                    }
+                    if streaming
+                        && self
+                            .store
+                            .data()
+                            .scope
+                            .as_ref()
+                            .is_some_and(|s| lock(&s.bodies).active_writers_compact().all_closed())
+                    {
+                        return Err(CallError::Cancelled);
                     }
                     tokio::task::yield_now().await;
                     self.store.set_fuel(opts.fuel_slice).map_err(Self::trap)?;

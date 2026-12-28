@@ -137,6 +137,8 @@ pub struct LiveMatrix {
     pub meta_requests_sent: std::sync::Mutex<BTreeSet<String>>,
     pub cli_install_info: CliInstallInfo,
     pub cli_install_busy: bool,
+    pub windows_shortcuts: crate::win_shortcuts::WindowsShortcutsInfo,
+    pub windows_shortcuts_busy: bool,
     pub approval: Option<ApprovalModalState>,
     pub approval_request_seq: u64,
     pub pending_remove: Option<RemoveConfirmModel>,
@@ -302,6 +304,8 @@ impl LiveMatrix {
             meta_requests_sent: std::sync::Mutex::new(BTreeSet::new()),
             cli_install_info: initial_cli_install_info(),
             cli_install_busy: false,
+            windows_shortcuts: crate::win_shortcuts::inspect(),
+            windows_shortcuts_busy: false,
             approval: None,
             approval_request_seq: 0,
             pending_remove: None,
@@ -345,28 +349,21 @@ impl LiveMatrix {
             remote_connect_result,
             models_tab,
             network_config_seq,
-            sse_connected,
-            usage_last_refreshed,
-            pipeline,
-            protocol,
             log_filter,
             autostart,
             ota,
             remote_catalog,
             catalog_syncing,
-            generated_sync_key,
             prefs,
             plugin_section,
             installed_plugin_category,
             marketplace_plugin_category,
             pending_focus_agent,
-            router_enabled,
             cli_install_info,
             cli_install_busy,
+            windows_shortcuts,
+            windows_shortcuts_busy,
             approval_request_seq,
-            global_rules,
-            status,
-            message,
         );
         self.remote_connection = kept_remote_conn;
         self.mcp_enabled = false;
@@ -562,6 +559,12 @@ impl LiveMatrix {
                 status_view,
                 error,
             } => {
+                if let Ok(mut g) = self.meta_requests_sent.lock() {
+                    g.remove(&format!("ui-load:{plugin_id}"));
+                    if error.is_some() {
+                        g.remove(&format!("ui-probe:{plugin_id}"));
+                    }
+                }
                 if let Some(desc) = describe {
                     self.plugin_ui_cache.insert(plugin_id.clone(), desc);
                 }
@@ -620,6 +623,8 @@ impl LiveMatrix {
             }
             Update::CliInstallInfo(info) => self.cli_install_info = info,
             Update::CliInstallBusy(busy) => self.cli_install_busy = busy,
+            Update::WindowsShortcuts(info) => self.windows_shortcuts = info,
+            Update::WindowsShortcutsBusy(busy) => self.windows_shortcuts_busy = busy,
             Update::Peers(peers) => self.peers = peers,
             Update::ApiKeys(keys) => self.api_keys = keys,
             Update::AdminKeys(keys) => self.admin_keys = keys,

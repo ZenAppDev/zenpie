@@ -345,13 +345,12 @@ fn extract_node_shim_script(shim_path: &Path) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn quote_cmd_token(token: &str) -> Result<String, PluginError> {
-    if token.contains(['\r', '\n', '\0']) {
-        return Err(PluginError::invalid_input("批处理参数包含非法控制字符"));
+    if token.contains(['"', '\r', '\n', '\0']) {
+        return Err(PluginError::invalid_input(
+            "批处理参数包含非法引号或控制字符",
+        ));
     }
-    Ok(format!(
-        "\"{}\"",
-        token.replace('"', "\\\"").replace('%', "\"^%\"")
-    ))
+    Ok(format!("\"{}\"", token.replace('%', "\"^%\"")))
 }
 
 #[cfg(windows)]
@@ -709,31 +708,33 @@ async fn call_pooled(req: StdioRequest) -> Result<Value, PluginError> {
     if slot.as_mut().is_some_and(|s| !s.proc.guard.is_alive()) {
         drop_slot(&mut slot, false).await;
     }
-    if let Some(sess) = slot.as_mut() {
+    if let Some(mut sess) = slot.take() {
         let warm_budget = req.timeout_budget(true);
         match timeout(
             warm_budget,
-            run_pooled_tail_steps(sess, init_steps, tail_steps),
+            run_pooled_tail_steps(&mut sess, init_steps, tail_steps),
         )
         .await
         {
             Ok(Ok(val)) => {
                 sess.last_used = Instant::now();
-                if !sess.proc.guard.is_alive() {
-                    drop_slot(&mut slot, true).await;
+                if sess.proc.guard.is_alive() {
+                    *slot = Some(sess);
+                } else {
+                    sess.shutdown(true).await;
                 }
                 return Ok(val);
             }
             Ok(Err((err, retryable))) => {
                 let stderr = sess.proc.stderr.clone();
-                drop_slot(&mut slot, false).await;
+                sess.shutdown(false).await;
                 if !retryable {
                     return Err(stderr.attach(err));
                 }
             }
             Err(_) => {
                 let stderr = sess.proc.stderr.clone();
-                drop_slot(&mut slot, false).await;
+                sess.shutdown(false).await;
                 return Err(timeout_error(warm_budget, &stderr));
             }
         }

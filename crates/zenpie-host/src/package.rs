@@ -47,6 +47,17 @@ fn io(e: impl std::fmt::Display) -> PackageError {
 
 fn collect(dir: &Path, manifest: &Manifest) -> Result<BTreeMap<String, PathBuf>, PackageError> {
     let mut files = BTreeMap::new();
+    let check_regular = |rel: &str, p: &Path| -> Result<bool, PackageError> {
+        let meta = match std::fs::symlink_metadata(p) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io(e)),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(PackageError::UnsafeEntry(rel.to_string()));
+        }
+        Ok(meta.is_file())
+    };
     for name in [
         "plugin.toml",
         "plugin.wasm",
@@ -55,7 +66,7 @@ fn collect(dir: &Path, manifest: &Manifest) -> Result<BTreeMap<String, PathBuf>,
         "LICENSE",
     ] {
         let p = dir.join(name);
-        if p.is_file() {
+        if check_regular(name, &p)? {
             files.insert(name.to_string(), p);
         }
     }
@@ -66,14 +77,20 @@ fn collect(dir: &Path, manifest: &Manifest) -> Result<BTreeMap<String, PathBuf>,
         .filter(|s| crate::is_safe_icon_rel_path(s))
     {
         let p = dir.join(icon_rel);
-        if p.is_file() {
+        if check_regular(icon_rel, &p)? {
             files.insert(icon_rel.to_string(), p);
         }
     }
     for sub in ["assets", "lib"] {
         let root = dir.join(sub);
-        if root.is_dir() {
-            walk(&root, sub, &mut files)?;
+        match std::fs::symlink_metadata(&root) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(PackageError::UnsafeEntry(sub.to_string()));
+            }
+            Ok(meta) if meta.is_dir() => walk(&root, sub, &mut files)?,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(e)),
         }
     }
     Ok(files)

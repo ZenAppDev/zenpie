@@ -136,9 +136,8 @@ impl ShellView {
 
     pub(super) fn render_plugin_sources_drawer(&self, ui: &mut Ui<'_>, tx: &SessionClient) {
         let mut drawer = with_plugins_ui_mut(self, |st| std::mem::take(&mut st.sources));
-        if drawer.open && drawer.poll_inflight(ui) {
-            with_plugins_ui_mut(self, |st| st.sources = drawer);
-            return;
+        if drawer.open {
+            let _ = drawer.poll_inflight(ui);
         }
 
         let is_open = drawer.open;

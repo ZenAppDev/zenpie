@@ -9,7 +9,6 @@ use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, filter_chip, label, pointer_on_hover, segmented_control, state_layer_hover, weight,
 };
-use crate::ui::hub_drawer::format_synced_ago;
 use cpui::Ui;
 use cpui_icons::IconName;
 use desktop_model::hub::find_installed_mcp_server;
@@ -18,6 +17,7 @@ use desktop_model::matrix::catalog::{
 };
 use desktop_model::matrix::paste::looks_like_paste_shortcut;
 use desktop_model::matrix::{Capability, MatrixFilter};
+use desktop_model::state::format_synced_ago;
 use desktop_model::tokens::{Palette, size, type_scale};
 use std::time::{Duration, Instant};
 

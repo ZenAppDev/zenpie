@@ -8,7 +8,6 @@ use zenpie_host::bus::PluginError;
 use zenpie_host::wasm::Body;
 use zenpie_x::json::{Value, json};
 
-use super::auth::pipeline_error_for;
 use super::catalog::is_pure_passthrough_slice;
 use super::dispatch::{
     CandidateStep, DispatchMeta, DispatchState, build_base_req_ctx, build_resp_ctx,
@@ -54,18 +53,16 @@ pub(super) async fn dispatch_peer_candidate(
     guard: Option<&InFlightGuard>,
 ) -> CandidateStep {
     if state.fed.no_peer_forward {
-        return CandidateStep::done(
-            pipeline_error_for(
-                state.protocol,
-                StatusCode::LOOP_DETECTED,
-                "federation_hop_limit",
-                "不支持多级跳转：不能经远程服务器再次转发到另一台服务器",
-            ),
-            DispatchMeta {
-                target_type: "peer",
-                zone: state.local_zone.as_str().to_string(),
-                ..DispatchMeta::default()
+        return state.fail_hop(
+            TraceHop {
+                detail: Some("不支持多级跳转：跳过远程服务器候选".into()),
+                ..hop("peer", "skipped")
             },
+            StatusCode::LOOP_DETECTED,
+            "federation_hop_limit",
+            "不支持多级跳转：不能经远程服务器再次转发到另一台服务器",
+            false,
+            false,
         );
     }
     let Some(peer_id) = candidate.resolved_peer_id() else {
@@ -201,12 +198,15 @@ pub(super) async fn dispatch_peer_candidate(
             ));
             return CandidateStep::Next;
         }
-        if let Some((_, cat)) = state.s.peers.catalogs().get(peer_id)
-            && let Some(entry) = cat.models.iter().find(|m| m.id == eff_model)
-            && is_pure_passthrough_slice(&normalize_protocol_list(
-                entry.protocols.iter().map(String::as_str),
-            ))
-        {
+        let is_pure_pt = state.s.peers.with_peer_catalog(peer_id, |cat| {
+            cat.and_then(|c| c.models.iter().find(|m| m.id == eff_model))
+                .is_some_and(|entry| {
+                    is_pure_passthrough_slice(&normalize_protocol_list(
+                        entry.protocols.iter().map(String::as_str),
+                    ))
+                })
+        });
+        if is_pure_pt {
             state.tb.hop(peer_hop(
                 peer_id,
                 cand_model,
@@ -309,7 +309,7 @@ pub(super) async fn dispatch_peer_candidate(
                         url: state.path,
                         headers: state.forward.clone(),
                         body: state.body.clone(),
-                        timeout_ms: state.fed.budget.as_millis() as u64,
+                        timeout_ms: state.remaining_budget().as_millis() as u64,
                     },
                 )
                 .await
@@ -427,30 +427,31 @@ pub(super) async fn dispatch_peer_candidate(
             )
         };
 
-    let client =
-        match state
-            .s
-            .peers
-            .get_or_build_client(&state.s.dirs, &state.cfg_snapshot.net, &rec)
-        {
-            Ok(c) => c,
-            Err(e) => {
-                return state.fail_hop(
-                    peer_hop(peer_id, cand_model, "failed", Some(e.to_string())),
-                    StatusCode::BAD_GATEWAY,
-                    "peer_client_error",
-                    e.to_string(),
-                    is_private_peer,
-                    true,
-                );
-            }
-        };
+    let net_snap = state.s.network.load();
+    let client = match state
+        .s
+        .peers
+        .get_or_build_client(&net_snap, &state.cfg_snapshot.net, &rec)
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return state.fail_hop(
+                peer_hop(peer_id, cand_model, "failed", Some(e.to_string())),
+                StatusCode::BAD_GATEWAY,
+                "peer_client_error",
+                e.to_string(),
+                is_private_peer,
+                true,
+            );
+        }
+    };
     let via_val = if state.fed.via.is_empty() {
         state.s.instance_id().to_string()
     } else {
         format!("{},{}", state.fed.via.join(","), state.s.instance_id())
     };
     let content_type = resolve_peer_content_type(state.headers, peer_translated_headers.as_deref());
+    let remaining_budget = state.remaining_budget();
     let mut builder = client
         .post(&target_url)
         .header("authorization", format!("Bearer {secret}"))
@@ -460,9 +461,9 @@ pub(super) async fn dispatch_peer_candidate(
         .header(federation_headers::REQUEST_ID, &state.fed.request_id)
         .header(
             federation_headers::DEADLINE_MS,
-            state.fed.budget.as_millis().to_string(),
+            remaining_budget.as_millis().to_string(),
         )
-        .timeout(state.fed.budget);
+        .timeout(remaining_budget);
     for (k, v) in [
         (federation_headers::AGENT, state.effective_agent),
         (
@@ -520,16 +521,10 @@ pub(super) async fn dispatch_peer_candidate(
     } else {
         BillingMode::Payg
     };
-    let extra_auth_headers: Vec<String> = state
-        .s
-        .protocol
-        .cached_table()
-        .map(|t| t.all_auth_headers.clone())
-        .unwrap_or_default();
     for (hn, hv) in resolve_peer_forward_headers(
         state.headers,
         peer_translated_headers.as_deref(),
-        &extra_auth_headers,
+        &state.all_auth_headers,
     ) {
         builder = builder.header(hn, hv);
     }
@@ -719,7 +714,7 @@ pub(super) async fn dispatch_peer_candidate(
             .telemetry_spec(&state.s, &peer_target_protocol)
             .await;
         let (body_stream, upstream_served_model) =
-            tap_upstream_served_model(body_stream, target_telemetry_spec).await;
+            tap_upstream_served_model(body_stream, target_telemetry_spec);
         let mut tr = match state
             .s
             .protocol

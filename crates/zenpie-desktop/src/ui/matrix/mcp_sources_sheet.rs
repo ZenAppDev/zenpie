@@ -4,14 +4,15 @@ use crate::ui::components::{
     c, hairline_h, label, modal_header_bar, modal_window_sized, pointer_on_hover, scroll_column,
     state_layer_hover, status_pill, subtle_pill, weight,
 };
-use crate::ui::hub_drawer::{format_synced_ago, open_external_url};
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
 use cpui_icons::IconName;
 use desktop_model::matrix::Capability;
 use desktop_model::matrix::catalog::{McpSourceMeta, attribution_display_and_url};
 use desktop_model::pages::Status;
+use desktop_model::state::format_synced_ago;
 use desktop_model::tokens::type_scale;
+use desktop_model::util::open_external_url;
 use zenpie_api::mcp_registry as mcp;
 
 pub fn source_summary_text(src: &McpSourceMeta) -> &'static str {

@@ -12,7 +12,6 @@ arc-swap.workspace = true
 bytes.workspace = true
 deser.workspace = true
 tokio.workspace = true
-toml_edit.workspace = true
 tracing.workspace = true
 wasmi.workspace = true
 zenpie-abi.workspace = true

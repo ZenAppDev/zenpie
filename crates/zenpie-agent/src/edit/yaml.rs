@@ -123,10 +123,11 @@ pub fn edit_yaml_batch(
             indent_step,
         };
         let prev_len = lines.len();
-        if edit_mapping_range(&mut lines, &root, keys, replacement)? {
+        let mutated = edit_mapping_range(&mut lines, &root, keys, replacement)?;
+        let delta = lines.len() as isize - prev_len as isize;
+        doc_end = (doc_end as isize + delta).max(doc_start as isize) as usize;
+        if mutated {
             changed = true;
-            let delta = lines.len() as isize - prev_len as isize;
-            doc_end = (doc_end as isize + delta).max(doc_start as isize) as usize;
         }
     }
     if !changed {
@@ -468,6 +469,7 @@ fn edit_flow_parent(
         }
     }
     let new_end = entry.start + expanded.len();
+    let original_slice: Vec<String> = lines[entry.start..entry.end].to_vec();
     lines.splice(entry.start..entry.end, expanded);
     let child_scope = MapScope {
         start: entry.start + 1,
@@ -476,7 +478,11 @@ fn edit_flow_parent(
         indent: child_indent,
         indent_step: scope.indent_step,
     };
-    edit_mapping_range(lines, &child_scope, rest_keys, replacement)
+    let mutated = edit_mapping_range(lines, &child_scope, rest_keys, replacement)?;
+    if !mutated && replacement.is_none() {
+        lines.splice(entry.start..new_end, original_slice);
+    }
+    Ok(mutated)
 }
 
 fn apply_leaf_edit(

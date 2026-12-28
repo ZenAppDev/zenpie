@@ -95,13 +95,8 @@ mod platform {
     pub(super) const DBLCLK_SUPPRESS_WINDOW: Duration = Duration::from_millis(400);
     const UOI_FLAGS: i32 = 1;
     const WSF_VISIBLE: u32 = 1;
-    const HKEY_CURRENT_USER: *mut c_void = (-2_147_483_647_i32 as isize) as *mut c_void;
-    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
     const TASKBAR: PCWSTR = w!("Shell_TrayWnd");
     const CLASS: PCWSTR = w!("ZenPieTrayWindow");
-    const PERSONALIZE_SUBKEY: PCWSTR =
-        w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-    const SYSTEM_LIGHT_THEME_VALUE: PCWSTR = w!("SystemUsesLightTheme");
 
     #[repr(C)]
     #[derive(Default)]
@@ -109,19 +104,6 @@ mod platform {
         inherit: i32,
         reserved: i32,
         flags: u32,
-    }
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn RegGetValueW(
-            hkey: *mut c_void,
-            sub_key: *const u16,
-            value: *const u16,
-            flags: u32,
-            reg_type: *mut u32,
-            data: *mut c_void,
-            data_len: *mut u32,
-        ) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -632,20 +614,13 @@ mod platform {
     }
 
     fn is_taskbar_light() -> bool {
-        let mut value = 0u32;
-        let mut len = std::mem::size_of::<u32>() as u32;
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                PERSONALIZE_SUBKEY.as_ptr(),
-                SYSTEM_LIGHT_THEME_VALUE.as_ptr(),
-                RRF_RT_REG_DWORD,
-                std::ptr::null_mut(),
-                (&raw mut value).cast::<c_void>(),
-                &raw mut len,
-            )
-        };
-        status == 0 && value != 0
+        zenpie_x::win_reg::read_hkcu_dword(
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "SystemUsesLightTheme",
+        )
+        .ok()
+        .flatten()
+        .is_some_and(|v| v != 0)
     }
 
     fn build_tray_hicon(icon: &Bitmap, light_taskbar: bool) -> HICON {
@@ -692,7 +667,15 @@ mod platform {
             {
                 to.copy_from_slice(&[from[2], from[1], from[0], from[3]]);
             }
-            let mask = CreateBitmap(size as i32, size as i32, 1, 1, None);
+            let mask_stride = ((size as usize).div_ceil(16)) * 2;
+            let mask_bits = vec![0u8; mask_stride * size as usize];
+            let mask = CreateBitmap(
+                size as i32,
+                size as i32,
+                1,
+                1,
+                Some(mask_bits.as_ptr().cast()),
+            );
             let icon_info = ICONINFO {
                 fIcon: true.into(),
                 xHotspot: 0,

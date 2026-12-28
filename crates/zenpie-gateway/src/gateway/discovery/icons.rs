@@ -161,6 +161,7 @@ pub(crate) async fn sync_missing_catalog_icons(
     if tasks.is_empty() {
         return None;
     }
+    let (mut changed, mut icons) = (false, load_cached_catalog_icons(cache_dir, catalog));
     let client = Arc::new(client);
     let sem = Arc::new(Semaphore::new(ICON_FETCH_CONCURRENCY));
     let handles: Vec<_> = tasks
@@ -176,7 +177,6 @@ pub(crate) async fn sync_missing_catalog_icons(
             })
         })
         .collect();
-    let (mut changed, mut icons) = (false, load_cached_catalog_icons(cache_dir, catalog));
     for h in handles {
         if let Ok(Some((id, svg))) = h.await {
             changed |= icons.get(&id).map(String::as_str) != Some(svg.as_str());

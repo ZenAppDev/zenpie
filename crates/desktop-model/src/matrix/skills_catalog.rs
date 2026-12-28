@@ -250,7 +250,8 @@ pub fn enrich_skill_hit(
         topic_code,
         summary_zh,
         is_curated: known.is_some(),
-        installed: installed_ids.iter().any(|e| e.eq_ignore_ascii_case(id)),
+        installed: installed_ids.contains(id)
+            || installed_ids.iter().any(|e| e.eq_ignore_ascii_case(id)),
     }
 }
 

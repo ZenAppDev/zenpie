@@ -8,7 +8,6 @@ use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     empty_state_card, info_pill, label, scroll_column, status_pill, subtle_pill,
 };
-use crate::ui::hub_drawer::HubStream;
 use crate::ui::motion::mount_gated_skeleton_cards;
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -19,6 +18,7 @@ use desktop_model::matrix::catalog::{
     resolve_mcp_category,
 };
 use desktop_model::pages::Status;
+use desktop_model::session::HubStream;
 use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -78,8 +78,7 @@ pub struct GuidedSetupState {
     pub selected_agents: BTreeSet<String>,
 }
 
-pub enum McpHubOp {
-    Search { append: bool },
+pub enum McpActionOp {
     Preview,
     Confirm,
 }
@@ -102,10 +101,15 @@ pub struct McpDirectoryState {
     pub oauth_launch_server: Option<zenpie_api::McpServerInfo>,
     pub notice: Option<String>,
     pub error: Option<String>,
-    pub active_stream: Option<(McpHubOp, HubStream)>,
+    pub search_stream: Option<(bool, HubStream)>,
+    pub action_stream: Option<(McpActionOp, HubStream)>,
 }
 
 impl McpDirectoryState {
+    pub fn has_pending_stream(&self) -> bool {
+        self.search_stream.is_some() || self.action_stream.is_some()
+    }
+
     pub fn start_search(
         &mut self,
         _ui: &mut Ui<'_>,
@@ -130,9 +134,9 @@ impl McpDirectoryState {
         });
         self.loading = true;
         self.error = None;
-        match HubStream::send(&props.tx, req) {
+        match props.tx.hub(req) {
             Ok(stream) => {
-                self.active_stream = Some((McpHubOp::Search { append }, stream));
+                self.search_stream = Some((append, stream));
             }
             Err(err) => {
                 self.loading = false;
@@ -168,9 +172,9 @@ impl McpDirectoryState {
         self.quick_add_target = prefer_quick_one_click.then(|| preview_req.clone());
         self.error = None;
         self.notice = None;
-        match HubStream::send(&props.tx, Request::McpPreview(preview_req)) {
+        match props.tx.hub(Request::McpPreview(preview_req)) {
             Ok(stream) => {
-                self.active_stream = Some((McpHubOp::Preview, stream));
+                self.action_stream = Some((McpActionOp::Preview, stream));
             }
             Err(err) => {
                 self.action_busy_name = None;
@@ -205,7 +209,53 @@ impl McpDirectoryState {
             }
         }
 
-        let Some((op, stream)) = self.active_stream.take() else {
+        if let Some((append, stream)) = self.search_stream.take() {
+            let (events, disconnected) = stream.drain();
+            let mut finished = false;
+            for (done, res) in events {
+                if done {
+                    finished = true;
+                }
+                self.loading = !done;
+                match res {
+                    Ok(Response::McpPage(mut next_page)) => {
+                        if append {
+                            for item in next_page.items {
+                                if !self.page.items.iter().any(|x| x.name == item.name) {
+                                    self.page.items.push(item);
+                                }
+                            }
+                            self.page.next_cursor = next_page.next_cursor;
+                            self.page.fetched_at = next_page.fetched_at;
+                            self.page.offline = next_page.offline;
+                        } else if next_page.fetched_at.is_some()
+                            || !next_page.items.is_empty()
+                            || done
+                        {
+                            if next_page.items.is_empty()
+                                && self.query.trim().is_empty()
+                                && can_seed_curated
+                                && !props.mcp_curated_meta.entries.is_empty()
+                            {
+                                next_page.items =
+                                    default_curated_mcp_listings(&props.mcp_curated_meta);
+                            }
+                            std::mem::swap(&mut self.page, &mut next_page);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => self.error = Some(err),
+                }
+            }
+            if !finished && !disconnected {
+                self.search_stream = Some((append, stream));
+            } else if disconnected && !finished {
+                self.loading = false;
+                self.error = Some("本地服务连接已断开，请稍后重试".into());
+            }
+        }
+
+        let Some((op, stream)) = self.action_stream.take() else {
             return;
         };
         let (events, disconnected) = stream.drain();
@@ -217,39 +267,7 @@ impl McpDirectoryState {
                 finished = true;
             }
             match &op {
-                McpHubOp::Search { append } => {
-                    self.loading = !done;
-                    match res {
-                        Ok(Response::McpPage(mut next_page)) => {
-                            if *append {
-                                for item in next_page.items {
-                                    if !self.page.items.iter().any(|x| x.name == item.name) {
-                                        self.page.items.push(item);
-                                    }
-                                }
-                                self.page.next_cursor = next_page.next_cursor;
-                                self.page.fetched_at = next_page.fetched_at;
-                                self.page.offline = next_page.offline;
-                            } else if next_page.fetched_at.is_some()
-                                || !next_page.items.is_empty()
-                                || done
-                            {
-                                if next_page.items.is_empty()
-                                    && self.query.trim().is_empty()
-                                    && can_seed_curated
-                                    && !props.mcp_curated_meta.entries.is_empty()
-                                {
-                                    next_page.items =
-                                        default_curated_mcp_listings(&props.mcp_curated_meta);
-                                }
-                                std::mem::swap(&mut self.page, &mut next_page);
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(err) => self.error = Some(err),
-                    }
-                }
-                McpHubOp::Preview => {
+                McpActionOp::Preview => {
                     if done {
                         self.action_busy_name = None;
                     }
@@ -265,7 +283,7 @@ impl McpDirectoryState {
                         }
                     }
                 }
-                McpHubOp::Confirm => {
+                McpActionOp::Confirm => {
                     if done {
                         self.action_busy_name = None;
                     }
@@ -294,13 +312,9 @@ impl McpDirectoryState {
         }
 
         if !finished && !disconnected {
-            self.active_stream = Some((op, stream));
+            self.action_stream = Some((op, stream));
         } else if disconnected && !finished {
-            self.loading = false;
             self.action_busy_name = None;
-            if matches!(op, McpHubOp::Search { .. }) {
-                self.error = Some("本地服务连接已断开，请稍后重试".into());
-            }
         }
 
         if let Some(preview) = loaded_preview {

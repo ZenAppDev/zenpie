@@ -44,10 +44,13 @@ impl Dirs {
     }
 
     pub fn root_dir(&self) -> PathBuf {
-        self.data
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| self.data.clone())
+        if self.data.file_name().and_then(|n| n.to_str()) == Some("data")
+            && let Some(parent) = self.data.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            return parent.to_path_buf();
+        }
+        self.data.clone()
     }
 
     pub fn resolve(instance: Option<&str>) -> io::Result<Self> {

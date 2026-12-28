@@ -74,6 +74,15 @@ pub(super) fn has_active_trace_filter(q: &UsageTracesQuery) -> bool {
         || non_empty(&q.search)
 }
 
+pub(super) fn reset_active_usage_queries() {
+    *active_usage_summary_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = default_usage_summary_query();
+    *active_usage_traces_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 pub(super) fn set_active_usage_traces_query(query: Option<UsageTracesQuery>) {
     *active_usage_traces_slot()
         .lock()
@@ -209,13 +218,16 @@ pub fn build_live_overview(
 }
 
 pub async fn push_runtime_views(admin: &AdminClient, tx: &UnboundedSender<Update>) {
-    let summary_query = active_usage_summary_query();
-    if let Ok(dto) = admin
-        .workspace_bootstrap(summary_query.range.as_deref(), summary_query.tz_offset_mins)
-        .await
-    {
-        let _ = apply_bootstrap_dto(admin, dto, tx).await;
-    }
+    Box::pin(async move {
+        let summary_query = active_usage_summary_query();
+        if let Ok(dto) = admin
+            .workspace_bootstrap(summary_query.range.as_deref(), summary_query.tz_offset_mins)
+            .await
+        {
+            let _ = Box::pin(apply_bootstrap_dto(admin, dto, tx)).await;
+        }
+    })
+    .await
 }
 
 pub async fn push_monitor_views(

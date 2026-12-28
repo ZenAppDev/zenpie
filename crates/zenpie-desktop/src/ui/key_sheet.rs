@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::fmt::Display;
 use zenpie_api::{KeyPoolSpec, UpdateProviderModelsSelectionRequest};
 
-pub use super::hub_drawer::open_external_url;
+pub use desktop_model::util::open_external_url;
 
 pub struct PendingHubCall {
     stream: Option<HubStream>,
@@ -64,7 +64,8 @@ impl PendingHubCall {
     }
 }
 
-pub fn field_label(ui: &mut Ui<'_>, p: &Palette, title: impl Display, hint: Option<&str>) {
+#[inline(never)]
+fn field_label_dyn(ui: &mut Ui<'_>, p: &Palette, title: &dyn Display, hint: Option<&str>) {
     ui.row()
         .w_fill()
         .flex_wrap()
@@ -77,6 +78,10 @@ pub fn field_label(ui: &mut Ui<'_>, p: &Palette, title: impl Display, hint: Opti
                 label(ui, type_scale::CAPTION, p.text_secondary, h);
             }
         });
+}
+
+pub fn field_label(ui: &mut Ui<'_>, p: &Palette, title: impl Display, hint: Option<&str>) {
+    field_label_dyn(ui, p, &title, hint);
 }
 
 #[inline(never)]
@@ -120,10 +125,30 @@ pub fn labeled_input(
 }
 
 pub fn sheet_cancel_save(ui: &mut Ui<'_>, busy: bool, save_label: &str) -> (bool, bool) {
+    sheet_cancel_save_ex(ui, busy, busy, busy, save_label)
+}
+
+#[inline(never)]
+pub fn sheet_cancel_save_ex(
+    ui: &mut Ui<'_>,
+    cancel_disabled: bool,
+    save_disabled: bool,
+    save_loading: bool,
+    save_label: &str,
+) -> (bool, bool) {
     let (mut cancel, mut save) = (false, false);
     ui.row().items_center().gap(8.0).show(|ui| {
-        cancel = ui.button("取消").ghost().disabled(busy).clicked();
-        save = ui.button(save_label).primary().loading(busy).clicked();
+        cancel = ui
+            .button("取消")
+            .ghost()
+            .disabled(cancel_disabled)
+            .clicked();
+        save = ui
+            .button(save_label)
+            .primary()
+            .disabled(save_disabled)
+            .loading(save_loading)
+            .clicked();
     });
     (cancel, save)
 }

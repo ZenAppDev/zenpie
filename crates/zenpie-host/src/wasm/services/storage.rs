@@ -96,6 +96,9 @@ pub struct DirStorage {
     persistent: Arc<Mutex<PersistentMap>>,
 }
 
+const MAX_PERSISTENT_CACHE_PAYLOAD: usize = 64 * 1024;
+const MAX_PERSISTENT_SLOTS: usize = 256;
+
 impl DirStorage {
     pub fn new(plugins_dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -103,6 +106,17 @@ impl DirStorage {
             volatile: Arc::new(Mutex::new(BTreeMap::new())),
             persistent: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    pub fn clear_plugin(&self, plugin_id: &str) {
+        self.volatile
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(plugin_id);
+        self.persistent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(pid, _), _| pid != plugin_id);
     }
 
     fn path(&self, plugin_id: &str, key: &str) -> PathBuf {
@@ -221,6 +235,16 @@ impl DirStorage {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let map_key = (plugin_id.to_string(), key.to_string());
+        if let Some(slot) = map.get(&map_key) {
+            return Arc::clone(slot);
+        }
+        if map.len() >= MAX_PERSISTENT_SLOTS {
+            for slot in map.values() {
+                if let Ok(mut e) = slot.try_lock() {
+                    e.cached = None;
+                }
+            }
+        }
         Arc::clone(
             map.entry(map_key)
                 .or_insert_with(|| Arc::new(Mutex::new(PersistentEntry::default()))),
@@ -253,13 +277,23 @@ impl DirStorage {
         } else {
             payload.to_vec()
         };
-        let out = if entry.cas_framed {
-            frame_cas(entry.version, &payload_vec)
+        if payload_vec.len() <= MAX_PERSISTENT_CACHE_PAYLOAD {
+            let out = if entry.cas_framed {
+                frame_cas(entry.version, &payload_vec)
+            } else {
+                payload_vec.clone()
+            };
+            entry.cached = Some(Some(payload_vec));
+            Ok(Some(out))
         } else {
-            payload_vec.clone()
-        };
-        entry.cached = Some(Some(payload_vec));
-        Ok(Some(out))
+            entry.cached = None;
+            let out = if entry.cas_framed {
+                frame_cas(entry.version, &payload_vec)
+            } else {
+                payload_vec
+            };
+            Ok(Some(out))
+        }
     }
 
     fn write_persistent(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
@@ -277,7 +311,8 @@ impl DirStorage {
         zenpie_x::atomic_write(&self.path(plugin_id, key), payload).map_err(|e| io_err(&e))?;
         entry.version = entry.version.wrapping_add(1).max(1);
         entry.cas_framed = cas_framed;
-        entry.cached = Some(Some(payload.to_vec()));
+        entry.cached =
+            (payload.len() <= MAX_PERSISTENT_CACHE_PAYLOAD).then(|| Some(payload.to_vec()));
         Ok(())
     }
 

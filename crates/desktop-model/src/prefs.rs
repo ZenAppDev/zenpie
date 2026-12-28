@@ -241,24 +241,35 @@ impl DesktopPrefs {
         &self,
         items: Vec<T>,
         include_hidden: bool,
-        key_of: impl Fn(&T) -> (&str, &str),
+        key_of: fn(&T) -> (&str, &str),
     ) -> Vec<T> {
         let mut indexed: Vec<(usize, usize, T)> = items
             .into_iter()
             .enumerate()
             .filter_map(|(orig_idx, item)| {
                 let (plugin_id, provider_id) = key_of(&item);
-                if !include_hidden && self.is_quota_provider_hidden(plugin_id, provider_id) {
-                    return None;
-                }
-                let rank = self
-                    .quota_order_index(plugin_id, provider_id)
-                    .unwrap_or(usize::MAX);
+                let rank = self.quota_item_rank(include_hidden, plugin_id, provider_id)?;
                 Some((rank, orig_idx, item))
             })
             .collect();
         indexed.sort_by_key(|(rank, orig_idx, _)| (*rank, *orig_idx));
         indexed.into_iter().map(|(_, _, item)| item).collect()
+    }
+
+    #[inline(never)]
+    fn quota_item_rank(
+        &self,
+        include_hidden: bool,
+        plugin_id: &str,
+        provider_id: &str,
+    ) -> Option<usize> {
+        if !include_hidden && self.is_quota_provider_hidden(plugin_id, provider_id) {
+            return None;
+        }
+        Some(
+            self.quota_order_index(plugin_id, provider_id)
+                .unwrap_or(usize::MAX),
+        )
     }
 
     fn quota_order_index(&self, plugin_id: &str, provider_id: &str) -> Option<usize> {

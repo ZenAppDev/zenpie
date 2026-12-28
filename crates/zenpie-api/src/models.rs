@@ -306,19 +306,26 @@ impl ProviderModelItem {
     }
 
     pub fn supports_media_generation(&self) -> bool {
-        self.is_media_only_model()
-            || self.supports_output_modality("image")
-            || self.supports_output_modality("video")
+        let mods = self.output_modalities();
+        if mods.iter().any(|m| m == "image" || m == "video") {
+            return true;
+        }
+        (!self.protocols.is_empty() && self.protocols.iter().all(|p| is_media_tag(p)))
+            || (!self.supported_apis.is_empty()
+                && self.supported_apis.iter().all(|a| is_media_tag(a)))
     }
 
     pub fn media_kinds(&self) -> Vec<&'static str> {
+        let mods = self.output_modalities();
         let mut kinds = Vec::new();
         for (kind, alias) in [("image", "images"), ("video", "videos")] {
             let hit = |s: &str| {
-                let low = s.trim().to_ascii_lowercase();
-                low == kind || low == alias || low.contains(kind)
+                let t = s.trim();
+                t.eq_ignore_ascii_case(kind)
+                    || t.eq_ignore_ascii_case(alias)
+                    || contains_ascii_ci(t, kind)
             };
-            if self.supports_output_modality(kind)
+            if mods.iter().any(|m| m == kind)
                 || self.protocols.iter().any(|p| hit(p))
                 || self.supported_apis.iter().any(|a| hit(a))
             {
@@ -504,6 +511,9 @@ pub fn canonical_agent_policy_key(raw: &str) -> String {
 }
 
 fn lookup_by_agent<'a, V>(map: &'a BTreeMap<String, V>, agent: Option<&str>) -> Option<&'a V> {
+    if map.is_empty() {
+        return None;
+    }
     let raw = agent.map(str::trim).filter(|s| !s.is_empty())?;
     if let Some(v) = map.get(raw) {
         return Some(v);
@@ -518,6 +528,12 @@ fn lookup_by_agent<'a, V>(map: &'a BTreeMap<String, V>, agent: Option<&str>) -> 
     map.iter()
         .find(|(k, _)| canonical_agent_policy_key(k) == target)
         .map(|(_, v)| v)
+}
+
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    n.is_empty() || (h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n)))
 }
 
 fn normalize_agent_map<V: Clone>(
@@ -762,6 +778,26 @@ fn parse_tier_json(v: &Value) -> Option<ModelPricingTier> {
     (!tier.is_empty()).then_some(tier)
 }
 
+fn merge_opt_tier(
+    dst: &mut Option<Box<ModelPricingTier>>,
+    fallback: &Option<Box<ModelPricingTier>>,
+) {
+    let Some(fb) = fallback.as_deref() else {
+        return;
+    };
+    match dst.as_deref_mut() {
+        Some(t) => {
+            fill_opt(&mut t.input, &fb.input);
+            fill_opt(&mut t.output, &fb.output);
+            fill_opt(&mut t.cache_read, &fb.cache_read);
+            fill_opt(&mut t.cache_write, &fb.cache_write);
+            fill_opt(&mut t.cache_write_1h, &fb.cache_write_1h);
+            fill_opt(&mut t.reasoning, &fb.reasoning);
+        }
+        None => *dst = Some(Box::new(fb.clone())),
+    }
+}
+
 fn sanitize_opt_tier(t: &Option<Box<ModelPricingTier>>) -> Option<Box<ModelPricingTier>> {
     t.as_deref()
         .map(ModelPricingTier::sanitized)
@@ -822,8 +858,8 @@ impl ModelPricing {
         fill_opt(&mut self.cache_write, &fallback.cache_write);
         fill_opt(&mut self.cache_write_1h, &fallback.cache_write_1h);
         fill_opt(&mut self.reasoning, &fallback.reasoning);
-        fill_opt(&mut self.over_200k, &fallback.over_200k);
-        fill_opt(&mut self.over_272k, &fallback.over_272k);
+        merge_opt_tier(&mut self.over_200k, &fallback.over_200k);
+        merge_opt_tier(&mut self.over_272k, &fallback.over_272k);
         fill_opt(&mut self.currency, &fallback.currency);
         fill_opt(&mut self.source, &fallback.source);
     }
@@ -927,7 +963,7 @@ pub fn calculate_usage_cost(
     };
 
     let rate = |f: fn(&ModelPricingTier) -> Option<f64>, base: Option<f64>| {
-        sanitize_rate(tier.and_then(f).or(base))
+        sanitize_rate(tier.and_then(f)).or_else(|| sanitize_rate(base))
     };
     let r_in = rate(|t| t.input, pricing.input).unwrap_or(0.0);
     let r_out = rate(|t| t.output, pricing.output).unwrap_or(0.0);

@@ -333,15 +333,32 @@ fn insert_prop(src: &str, obj: &ObjSpan, key: &str, value: &Value) -> String {
         }
         out.push_str(&src[obj.close_brace..]);
     } else {
+        let inner = &src[obj.open_brace + 1..obj.close_brace];
         out.push_str(&src[..obj.open_brace + 1]);
-        if src[obj.open_brace..obj.close_brace].contains('\n') {
-            out.push_str(eol);
+        if inner.contains('\n') {
+            let inner_trimmed = inner.trim_end_matches([' ', '\t']);
+            let has_comment = inner.contains("//") || inner.contains("/*");
+            if has_comment {
+                out.push_str(inner_trimmed);
+                if !inner_trimmed.ends_with('\n') {
+                    out.push_str(eol);
+                }
+            } else {
+                out.push_str(eol);
+            }
             out.push_str(&item_indent);
             out.push_str(&key_json);
             out.push_str(": ");
             out.push_str(&val_str);
             out.push_str(eol);
             out.push_str(&close_indent);
+        } else if inner.contains("/*") {
+            out.push_str(inner);
+            out.push(' ');
+            out.push_str(&key_json);
+            out.push_str(": ");
+            out.push_str(&val_str);
+            out.push(' ');
         } else {
             out.push(' ');
             out.push_str(&key_json);

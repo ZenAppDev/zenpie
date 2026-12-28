@@ -394,7 +394,7 @@ pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
             .or_insert_with(|| display.clone());
         if !desc.plugin_id.trim().is_empty() {
             descriptor_plugins
-                .entry(key.clone())
+                .entry(key)
                 .or_insert_with(|| desc.plugin_id.clone());
             descriptor_plugins
                 .entry(plugin_key)

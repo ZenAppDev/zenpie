@@ -651,6 +651,38 @@ fn json_err_is_data(err: &zenpie_x::json::JsonError) -> bool {
     )
 }
 
+async fn extract_json_bytes(
+    req: axum::extract::Request,
+) -> Result<axum::body::Bytes, axum::response::Response> {
+    use axum::body::Bytes;
+    use axum::extract::FromRequest;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    if !has_json_content_type(req.headers()) {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Expected request with `Content-Type: application/json`",
+        )
+            .into_response());
+    }
+    Bytes::from_request(req, &())
+        .await
+        .map_err(IntoResponse::into_response)
+}
+
+fn json_decode_rejection(err: zenpie_x::json::JsonError) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let status = if json_err_is_data(&err) {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (status, err.to_string()).into_response()
+}
+
 impl<T, S> axum::extract::FromRequest<S> for Json<T>
 where
     T: for<'de> deser::Deserialize<'de>,
@@ -658,30 +690,14 @@ where
 {
     type Rejection = axum::response::Response;
 
-    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
-        use axum::body::Bytes;
-        use axum::http::StatusCode;
-        use axum::response::IntoResponse;
-
-        if !has_json_content_type(req.headers()) {
-            return Err((
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Expected request with `Content-Type: application/json`",
-            )
-                .into_response());
-        }
-        let bytes = Bytes::from_request(req, state)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        let value = zenpie_x::json::from_slice(&bytes).map_err(|err| {
-            let status = if json_err_is_data(&err) {
-                StatusCode::UNPROCESSABLE_ENTITY
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            (status, err.to_string()).into_response()
-        })?;
-        Ok(Self(value))
+    async fn from_request(
+        req: axum::extract::Request,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let bytes = extract_json_bytes(req).await?;
+        zenpie_x::json::from_slice(&bytes)
+            .map(Self)
+            .map_err(json_decode_rejection)
     }
 }
 
@@ -711,6 +727,22 @@ where
 
 pub(crate) struct Query<T>(pub(crate) T);
 
+fn parse_query_pairs(raw: &str) -> Vec<(String, String)> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    form_urlencoded::parse(raw.as_bytes())
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
+fn query_rejection(msg: String) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    (StatusCode::BAD_REQUEST, msg).into_response()
+}
+
 impl<T, S> axum::extract::FromRequestParts<S> for Query<T>
 where
     T: for<'de> deser::Deserialize<'de>,
@@ -722,10 +754,7 @@ where
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> Result<Self, Self::Rejection> {
-        use axum::http::StatusCode;
-        use axum::response::IntoResponse;
-
-        let raw = parts.uri.query().unwrap_or("");
+        let pairs = parse_query_pairs(parts.uri.query().unwrap_or(""));
         let mut out: Option<T> = None;
         let result = (|| -> Result<(), deser::Error> {
             let mut driver = deser::de::DeserializeDriver::new(&mut out);
@@ -733,24 +762,18 @@ where
             let mut shape = deser::ContainerShape::new();
             shape.set_multimap(true);
             driver.emit(deser::Event::MapStart(shape))?;
-            if !raw.is_empty() {
-                for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
-                    driver.emit(deser::Event::Atom(deser::Atom::Str(deser::Text::owned(
-                        k.into_owned(),
-                    ))))?;
-                    driver.emit(deser::Event::Atom(deser::Atom::Lexical(
-                        deser::Text::owned(v.into_owned()),
-                    )))?;
-                }
+            for (k, v) in pairs {
+                driver.emit(deser::Event::Atom(deser::Atom::Str(deser::Text::owned(k))))?;
+                driver.emit(deser::Event::Atom(deser::Atom::Lexical(
+                    deser::Text::owned(v),
+                )))?;
             }
             driver.emit(deser::Event::MapEnd)
         })();
         match (result, out) {
             (Ok(()), Some(value)) => Ok(Self(value)),
-            (Err(err), _) => Err((StatusCode::BAD_REQUEST, err.to_string()).into_response()),
-            (Ok(()), None) => {
-                Err((StatusCode::BAD_REQUEST, "invalid query string").into_response())
-            }
+            (Err(err), _) => Err(query_rejection(err.to_string())),
+            (Ok(()), None) => Err(query_rejection("invalid query string".into())),
         }
     }
 }

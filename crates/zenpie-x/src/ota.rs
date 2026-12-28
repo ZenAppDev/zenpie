@@ -468,6 +468,9 @@ pub enum UpdateState {
     Downloading {
         version: String,
     },
+    Applying {
+        version: String,
+    },
     Ready(PreparedUpdate),
     Failed(String),
 }

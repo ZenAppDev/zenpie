@@ -259,9 +259,9 @@ impl LocalHost {
         confirmed_sha256: &str,
     ) -> Result<LocalApplyOutcome, HostError> {
         let staged = lock(&self.staged)
-            .remove(id)
+            .get(id)
+            .cloned()
             .ok_or_else(|| HostError::InvalidPlan(format!("没有 {id} 的暂存预览，请先查看更新")))?;
-        discovery::remove_staged_meta(&self.dirs.state, id);
         let old_trust: Option<TrustRecord> = lock(&self.ledger).get(id).cloned();
         let rollback_root = self.plugins_dir().join(".rollback").join(id);
         let was_installed = discovery::find_installed_plugin_dir(&self.plugins_dir(), id).is_some();
@@ -276,6 +276,8 @@ impl LocalHost {
             discovery::DiscoveryError::ConfirmMismatch { .. } => HostError::ConfirmMismatch,
             other => io(other),
         })?;
+        lock(&self.staged).remove(id);
+        discovery::remove_staged_meta(&self.dirs.state, id);
 
         if let Some(t) = &old_trust
             && was_installed

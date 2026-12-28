@@ -12,7 +12,8 @@ pub(crate) const PHASE_THROTTLE_MS: u64 = 150;
 const LOCAL_PHASE_SKIP_MS: u64 = 100;
 const MAX_INFLIGHT_ENTRIES: usize = 4_096;
 const MAX_INFLIGHT_AGE_MS: u64 = 15 * 60 * 1000;
-const PHASE_MS_MASK: u64 = (1u64 << 56) - 1;
+const PHASE_TTFT_BIT: u64 = 1u64 << 55;
+const PHASE_MS_MASK: u64 = (1u64 << 55) - 1;
 
 const fn phase_tag(phase: RequestPhase) -> u64 {
     match phase {
@@ -27,8 +28,10 @@ const fn phase_tag(phase: RequestPhase) -> u64 {
     }
 }
 
-const fn pack_phase(phase: RequestPhase, now_ms: u64) -> u64 {
-    (phase_tag(phase) << 56) | (now_ms & PHASE_MS_MASK)
+const fn pack_phase(phase: RequestPhase, ttft_recorded: bool, now_ms: u64) -> u64 {
+    (phase_tag(phase) << 56)
+        | if ttft_recorded { PHASE_TTFT_BIT } else { 0 }
+        | (now_ms & PHASE_MS_MASK)
 }
 
 struct InFlightEntry {
@@ -107,7 +110,7 @@ impl InFlightRegistry {
         });
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let request_id = req.request_id.clone();
-        let initial_packed = pack_phase(req.phase, now_ms);
+        let initial_packed = pack_phase(req.phase, req.ttft_ms.is_some(), now_ms);
         let payload = self
             .should_emit()
             .then(|| build_phase_payload(&req, None, None, now_ms));
@@ -365,8 +368,10 @@ impl InFlightGuard {
         output_tokens_est: Option<u64>,
         now_ms: u64,
     ) {
-        if active_tool.is_none() && ttft_ms.is_none() && !phase.is_terminal() {
-            let prev = self.last_phase_packed.load(Ordering::Relaxed);
+        let prev = self.last_phase_packed.load(Ordering::Relaxed);
+        let ttft_recorded = (prev & PHASE_TTFT_BIT) != 0;
+        let newly_has_ttft = ttft_ms.is_some() && !ttft_recorded;
+        if active_tool.is_none() && !newly_has_ttft && !phase.is_terminal() {
             let prev_tag = prev >> 56;
             let prev_ms = prev & PHASE_MS_MASK;
             if prev_tag == phase_tag(phase)
@@ -375,8 +380,10 @@ impl InFlightGuard {
                 return;
             }
         }
-        self.last_phase_packed
-            .store(pack_phase(phase, now_ms), Ordering::Relaxed);
+        self.last_phase_packed.store(
+            pack_phase(phase, ttft_recorded || ttft_ms.is_some(), now_ms),
+            Ordering::Relaxed,
+        );
         self.registry.update_phase(
             &self.request_id,
             self.seq,
@@ -482,7 +489,6 @@ pub(crate) struct TraceTelemetry {
     pub(crate) reasoning_observed: bool,
     pub(crate) stop_reason: Option<String>,
     pub(crate) web_search_requests: Option<u32>,
-    pub(crate) web_search_mode: Option<String>,
     pub(crate) tool_calls: Vec<TraceToolCall>,
 }
 
@@ -564,9 +570,6 @@ pub(crate) fn apply_telemetry_to_trace(trace: &mut RequestTrace, tel: TraceTelem
         && ws > 0
     {
         trace.web_search_requests = Some(trace.web_search_requests.map_or(ws, |prev| prev.max(ws)));
-    }
-    if let Some(mode) = tel.web_search_mode {
-        trace.web_search_mode = Some(mode);
     }
     if !tel.tool_calls.is_empty() {
         trace.tool_calls = tel.tool_calls;

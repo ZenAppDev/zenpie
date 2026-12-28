@@ -244,7 +244,7 @@ impl ShellView {
             plugin_ui,
             plugin_ui_loading,
             plugin_ui_error,
-            tx: tx.clone(),
+            tx,
             rows: effective_rows,
             agent_columns,
             mcp_servers: live.mcp_servers.clone(),

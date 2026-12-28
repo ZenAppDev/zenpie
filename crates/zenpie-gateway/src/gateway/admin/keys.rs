@@ -64,6 +64,33 @@ pub(super) async fn add_admin_key(
     Ok(Json(create_admin_key(&s, &req.label)?))
 }
 
+pub(crate) fn rotate_admin_key(s: &Shared, id: &str) -> Result<NewKeyResponse, GatewayError> {
+    let secret = generate_secret("zpa").map_err(|e| GatewayError::Config(e.to_string()))?;
+    let new_id_val = new_id("adm")?;
+    let hash = hash_secret(&secret);
+    let now = zenpie_x::now_unix_secs();
+    s.mutate_config("admin_key.rotated", |cfg| {
+        let idx = cfg
+            .admin_keys
+            .iter()
+            .position(|k| k.id == id)
+            .ok_or_else(|| GatewayError::NotFound(format!("管理密钥 {id}")))?;
+        let label = cfg.admin_keys[idx].label.clone();
+        cfg.admin_keys.remove(idx);
+        cfg.admin_keys.push(AdminKeyRecord {
+            id: new_id_val.clone(),
+            label,
+            sha256: hash,
+            created_at: now,
+        });
+        Ok(())
+    })?;
+    Ok(NewKeyResponse {
+        id: new_id_val,
+        secret,
+    })
+}
+
 pub(crate) fn delete_admin_key(s: &Shared, id: &str, allow_last: bool) -> Result<(), GatewayError> {
     s.mutate_config("admin_key.removed", |cfg| {
         let before = cfg.admin_keys.len();
@@ -153,6 +180,90 @@ pub(crate) fn create_api_key(s: &Shared, spec: ApiKeySpec) -> Result<NewKeyRespo
         Ok(())
     })?;
     Ok(NewKeyResponse { id, secret })
+}
+
+pub(crate) fn rotate_api_key(s: &Shared, id: &str) -> Result<NewKeyResponse, GatewayError> {
+    let secret = generate_secret("zpk").map_err(|e| GatewayError::Config(e.to_string()))?;
+    let new_id_val = new_id("key")?;
+    let hash = hash_secret(&secret);
+    let now = zenpie_x::now_unix_secs();
+    s.mutate_config("api_key.rotated", |cfg| {
+        let idx = cfg
+            .api_keys
+            .iter()
+            .position(|k| k.id == id)
+            .ok_or_else(|| GatewayError::NotFound(format!("AI 调用密钥 {id}")))?;
+        let old = cfg.api_keys.remove(idx);
+        cfg.api_keys.push(ApiKeyRecord {
+            id: new_id_val.clone(),
+            label: old.label,
+            sha256: hash,
+            agent: old.agent,
+            purpose: old.purpose,
+            models: old.models,
+            allowed_zones: old.allowed_zones,
+            allowed_envs: old.allowed_envs,
+            profile: old.profile,
+            created_at: now,
+        });
+        Ok(())
+    })?;
+    Ok(NewKeyResponse {
+        id: new_id_val,
+        secret,
+    })
+}
+
+pub(crate) type BootstrapKeysBundle = (NewKeyResponse, NewKeyResponse, String, Option<String>);
+
+pub(crate) fn bootstrap_initial_key_records(
+    s: &Shared,
+) -> Result<Option<BootstrapKeysBundle>, GatewayError> {
+    if !s.config().admin_keys.is_empty() || !s.config().api_keys.is_empty() {
+        return Ok(None);
+    }
+    let adm_secret = generate_secret("zpa").map_err(|e| GatewayError::Config(e.to_string()))?;
+    let adm_id = new_id("adm")?;
+    let api_secret = generate_secret("zpk").map_err(|e| GatewayError::Config(e.to_string()))?;
+    let api_id = new_id("key")?;
+    let adm_hash = hash_secret(&adm_secret);
+    let api_hash = hash_secret(&api_secret);
+    let now = zenpie_x::now_unix_secs();
+    s.try_mutate_config("keys.bootstrap", |cfg| {
+        if !cfg.admin_keys.is_empty() || !cfg.api_keys.is_empty() {
+            return Ok(None);
+        }
+        cfg.admin_keys.push(AdminKeyRecord {
+            id: adm_id.clone(),
+            label: "initial-admin".to_string(),
+            sha256: adm_hash,
+            created_at: now,
+        });
+        cfg.api_keys.push(ApiKeyRecord {
+            id: api_id.clone(),
+            label: "initial-api".to_string(),
+            sha256: api_hash,
+            agent: None,
+            purpose: None,
+            models: Vec::new(),
+            allowed_zones: Vec::new(),
+            allowed_envs: Vec::new(),
+            profile: None,
+            created_at: now,
+        });
+        Ok(Some((
+            NewKeyResponse {
+                id: adm_id,
+                secret: adm_secret,
+            },
+            NewKeyResponse {
+                id: api_id,
+                secret: api_secret,
+            },
+            cfg.zone.clone(),
+            cfg.env.clone(),
+        )))
+    })
 }
 
 pub(crate) fn delete_api_key(s: &Shared, id: &str) -> Result<(), GatewayError> {

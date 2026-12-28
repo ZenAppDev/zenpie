@@ -235,14 +235,100 @@ fn set_draft_value(draft: &mut Value, key: &str, val: Value) {
     }
 }
 
-fn schema_field_row(
+pub fn validate_field_texts(
+    draft: &Value,
+    field_texts: &std::collections::BTreeMap<String, String>,
+    fields: &[FieldSpec],
+) -> Result<(), String> {
+    for field in fields {
+        if matches!(field.kind, FieldKind::AllowHosts | FieldKind::Secret { .. })
+            || !field_is_visible(draft, field)
+        {
+            continue;
+        }
+        let lbl = option_display_label(&field.key, &field.label);
+        let raw = field_texts
+            .get(&field.key)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let trimmed = raw.trim();
+        match &field.kind {
+            FieldKind::Integer { min, max } => {
+                if trimmed.is_empty() {
+                    if field.required {
+                        return Err(format!("「{lbl}」不能为空"));
+                    }
+                } else {
+                    let n = trimmed
+                        .parse::<i64>()
+                        .map_err(|_| format!("「{lbl}」必须是整数"))?;
+                    if let Some(lo) = min
+                        && n < *lo
+                    {
+                        return Err(format!("「{lbl}」不能小于 {lo}"));
+                    }
+                    if let Some(hi) = max
+                        && n > *hi
+                    {
+                        return Err(format!("「{lbl}」不能大于 {hi}"));
+                    }
+                }
+            }
+            FieldKind::Number { min, max } => {
+                if trimmed.is_empty() {
+                    if field.required {
+                        return Err(format!("「{lbl}」不能为空"));
+                    }
+                } else {
+                    let n = trimmed
+                        .parse::<f64>()
+                        .map_err(|_| format!("「{lbl}」必须是有效数字"))?;
+                    if !n.is_finite() {
+                        return Err(format!("「{lbl}」必须是有效数字"));
+                    }
+                    if let Some(lo) = min
+                        && n < *lo
+                    {
+                        return Err(format!("「{lbl}」不能小于 {lo}"));
+                    }
+                    if let Some(hi) = max
+                        && n > *hi
+                    {
+                        return Err(format!("「{lbl}」不能大于 {hi}"));
+                    }
+                }
+            }
+            FieldKind::JsonObject => {
+                if trimmed.is_empty() {
+                    if field.required {
+                        return Err(format!("「{lbl}」不能为空"));
+                    }
+                } else {
+                    let parsed = zenpie_api::json::from_str::<Value>(trimmed)
+                        .map_err(|_| format!("「{lbl}」不是合法的 JSON 格式"))?;
+                    if !parsed.is_object() {
+                        return Err(format!("「{lbl}」必须是 JSON 对象"));
+                    }
+                }
+            }
+            FieldKind::Text | FieldKind::MultilineText if field.required && trimmed.is_empty() => {
+                return Err(format!("「{lbl}」不能为空"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn schema_field_row_dyn(
     ui: &mut Ui<'_>,
     p: &Palette,
     lbl: &str,
     desc: Option<&str>,
     label_pt: f32,
     center: bool,
-    body: impl FnOnce(&mut Ui<'_>),
+    body: &mut dyn FnMut(&mut Ui<'_>),
 ) {
     let row = ui.row().w_fill();
     let row = if center {
@@ -261,6 +347,18 @@ fn schema_field_row(
             }
         });
     });
+}
+
+fn schema_field_row(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    lbl: &str,
+    desc: Option<&str>,
+    label_pt: f32,
+    center: bool,
+    mut body: impl FnMut(&mut Ui<'_>),
+) {
+    schema_field_row_dyn(ui, p, lbl, desc, label_pt, center, &mut body);
 }
 
 fn option_display_label<'a>(value: &'a str, lbl: &'a str) -> &'a str {

@@ -63,21 +63,12 @@ pub const SIG_PTR_LEN_UNIT: CoreSig = CoreSig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CoreFn {
     pub name: &'static str,
-    pub convention: Convention,
     pub sig: CoreSig,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Convention {
-    Json,
-    RawBytes,
-    Runtime,
 }
 
 const fn json(name: &'static str) -> CoreFn {
     CoreFn {
         name,
-        convention: Convention::Json,
         sig: SIG_JSON,
     }
 }
@@ -89,7 +80,6 @@ const fn raw(
 ) -> CoreFn {
     CoreFn {
         name,
-        convention: Convention::RawBytes,
         sig: CoreSig { params, results },
     }
 }
@@ -123,15 +113,13 @@ pub const LOCAL_PROBE_IMPORTS: &[CoreFn] = &[
     json("probe-binary"),
 ];
 
-pub const ABI_IMPORTS: &[CoreFn] = &[
+const ABI_IMPORTS: &[CoreFn] = &[
     CoreFn {
         name: "take",
-        convention: Convention::Runtime,
         sig: SIG_PTR_LEN_UNIT,
     },
     CoreFn {
         name: "return",
-        convention: Convention::Runtime,
         sig: SIG_PTR_LEN_UNIT,
     },
 ];
@@ -256,10 +244,6 @@ pub const WORLDS: &[World] = &[
     },
 ];
 
-pub fn world(name: &str) -> Option<&'static World> {
-    WORLDS.iter().find(|w| w.name == name)
-}
-
 pub fn world_for_slot(slot: &str) -> Option<&'static World> {
     WORLDS.iter().find(|w| w.slot == slot)
 }
@@ -285,11 +269,12 @@ pub fn import(module: &str, name: &str) -> Option<&'static CoreFn> {
     table.iter().find(|f| f.name == name)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, deser::Deserialize)]
 pub struct AbiSection {
     pub abi: String,
     pub wit: String,
     pub worlds: Vec<String>,
+    #[deser(default)]
     pub sdk: String,
 }
 

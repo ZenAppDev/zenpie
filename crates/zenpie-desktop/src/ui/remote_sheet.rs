@@ -458,7 +458,7 @@ impl ShellView {
         {
             let _ = sender.send(cmd);
         }
-        if close_clicked || (modal.should_close() && !connect_busy) {
+        if !connect_busy && (close_clicked || modal.should_close()) {
             self.close_remote_pairing_sheet();
         }
     }

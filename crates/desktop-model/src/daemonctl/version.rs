@@ -194,14 +194,14 @@ pub async fn evaluate_version_alignment(
 async fn drain_stale_outcome(
     ep: &Endpoint,
     status: &Value,
-    data_dir: &Path,
+    dirs: &Dirs,
     bin: &Path,
     deadline: Duration,
     from_version: String,
     to_version: String,
 ) -> Result<AlignOutcome, DaemonError> {
     mark_upgrade_attempted(ep, &to_version);
-    drain_stale_daemon_for_upgrade(ep, status, data_dir, bin, deadline).await?;
+    drain_stale_daemon_for_upgrade(ep, status, &dirs.runtime, &dirs.data, bin, deadline).await?;
     Ok(AlignOutcome::DrainedStale {
         from_version,
         to_version,
@@ -263,19 +263,14 @@ pub async fn align_running_daemon_version(
         }
         VersionAlignmentDecision::RestartToUpgrade { running, expected } => {
             tracing::info!(running_version = %running, expected_version = %expected, legacy_ipc = is_legacy, bin = %bin.display(), "detected stale local zenpie on startup; draining so desktop spawns updated version");
-            drain_stale_outcome(
-                &probed, &status, &dirs.data, bin, deadline, running, expected,
-            )
-            .await
+            drain_stale_outcome(&probed, &status, dirs, bin, deadline, running, expected).await
         }
         VersionAlignmentDecision::SkipCheck | VersionAlignmentDecision::AttachMatches => {
             let exp_norm = norm_or(expected_version);
             if !has_attempted_upgrade(&probed, &exp_norm) && bin.is_file() {
                 let from = status_ver(&status).unwrap_or("legacy").to_string();
-                return drain_stale_outcome(
-                    &probed, &status, &dirs.data, bin, deadline, from, exp_norm,
-                )
-                .await;
+                return drain_stale_outcome(&probed, &status, dirs, bin, deadline, from, exp_norm)
+                    .await;
             }
             Ok(AlignOutcome::Skipped(decision))
         }

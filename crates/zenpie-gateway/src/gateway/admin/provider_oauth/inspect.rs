@@ -71,15 +71,7 @@ pub(crate) fn decode_jwt_times(token: &str) -> (Option<u64>, Option<u64>) {
     else {
         return (None, None);
     };
-    let decoded = zenpie_x::base64::decode_url_no_pad(payload).or_else(|_| {
-        let padded = match payload.len() % 4 {
-            2 => format!("{payload}=="),
-            3 => format!("{payload}="),
-            _ => payload.to_string(),
-        };
-        zenpie_x::base64::decode_url_no_pad(padded.trim_end_matches('='))
-    });
-    let Ok(bytes) = decoded else {
+    let Ok(bytes) = zenpie_x::base64::decode_url_no_pad(payload.trim_end_matches('=')) else {
         return (None, None);
     };
     let Ok(Value::Object(claims)) = zenpie_x::json::from_slice::<Value>(&bytes) else {

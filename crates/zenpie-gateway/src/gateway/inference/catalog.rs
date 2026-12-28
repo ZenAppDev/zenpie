@@ -59,10 +59,6 @@ fn default_protocols() -> Vec<String> {
         .collect()
 }
 
-fn is_model_allowed(caller: &Caller, qualified: &str, bare: &str) -> bool {
-    caller.models.is_empty() || caller.models.iter().any(|a| a == qualified || a == bare)
-}
-
 fn merge_meta(
     dst_limit: &mut Option<ProviderModelLimit>,
     dst_efforts: &mut Vec<String>,
@@ -99,7 +95,7 @@ fn push_unique_origin(
 fn is_unconfigured_provider_candidate(
     cfg: &GatewayConfig,
     active_plugins: &BTreeSet<String>,
-    pm_snap: &zenpie_api::ProviderModelsResponse,
+    pm_by_key: &std::collections::HashMap<(&str, &str), &zenpie_api::ProviderModelsEntry>,
     target: (&str, &str, &str),
     auto_discovered: bool,
     route_name: &str,
@@ -112,11 +108,8 @@ fn is_unconfigured_provider_candidate(
     if has_configured_key(cfg, plugin, non_empty_or(pool, provider)) {
         return false;
     }
-    if pm_snap.providers.iter().any(|e| {
-        e.plugin_id == plugin
-            && e.provider_id == provider
-            && crate::gateway::provider_models::entry_has_usable_models(e)
-    }) {
+    let pm_entry = pm_by_key.get(&(plugin, provider)).copied();
+    if pm_entry.is_some_and(crate::gateway::provider_models::entry_has_usable_models) {
         return false;
     }
     if auto_discovered
@@ -128,11 +121,7 @@ fn is_unconfigured_provider_candidate(
     {
         return true;
     }
-    pm_snap.providers.iter().any(|e| {
-        e.plugin_id == plugin
-            && e.provider_id == provider
-            && e.status == ProviderModelFetchStatus::Unconfigured
-    })
+    pm_entry.is_some_and(|e| e.status == ProviderModelFetchStatus::Unconfigured)
 }
 
 fn extract_raw_origins(
@@ -240,10 +229,19 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
     let mut provider_labels: BTreeMap<(&str, &str), &str> = BTreeMap::new();
     let mut provider_only_labels: BTreeMap<&str, &str> = BTreeMap::new();
     let mut provider_only_plugins: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut pm_by_key: std::collections::HashMap<(&str, &str), &zenpie_api::ProviderModelsEntry> =
+        std::collections::HashMap::with_capacity(pm_snap.providers.len());
+    let disabled_routes: std::collections::HashSet<&str> = router_cfg
+        .routes
+        .iter()
+        .filter(|r| !r.enabled)
+        .map(|r| r.name.as_str())
+        .collect();
     let mut model_meta: BTreeMap<(&str, &str, &str), &ProviderModelItem> = BTreeMap::new();
     let mut model_id_index: BTreeMap<&str, Vec<(&str, &str, &str, &ProviderModelItem)>> =
         BTreeMap::new();
     for entry in &pm_snap.providers {
+        pm_by_key.insert((&entry.plugin_id, &entry.provider_id), entry);
         if entry.status == ProviderModelFetchStatus::Unconfigured {
             continue;
         }
@@ -276,9 +274,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             let Some(id) = m.get("id").and_then(Value::as_str).or_else(|| m.as_str()) else {
                 continue;
             };
-            if router_cfg.routes.iter().any(|r| r.name == id && !r.enabled)
-                || !is_model_allowed(caller, id, id)
-            {
+            if disabled_routes.contains(id) || !caller.allows_model(id, id) {
                 continue;
             }
             let protocols = m
@@ -295,7 +291,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             let exact_route = router_cfg.resolve_route_exact(id);
             let route_auto = exact_route.as_ref().is_some_and(|r| r.auto_discovered);
             let (raw_origins, has_peer_candidates) =
-                extract_raw_origins(m, exact_route.as_ref(), id);
+                extract_raw_origins(m, exact_route.as_deref(), id);
 
             let mut enabled_providers = Vec::new();
             let mut merged_limit = None;
@@ -321,7 +317,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                             && is_unconfigured_provider_candidate(
                                 &cfg,
                                 &active_plugins,
-                                &pm_snap,
+                                &pm_by_key,
                                 (eff_plugin, &o.provider, &o.pool),
                                 route_auto,
                                 id,
@@ -378,12 +374,13 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 }
             }
 
+            let mut has_visible_peer = false;
             if let Some(route) = &exact_route {
                 for c in route.candidates.iter().filter(|c| c.enabled && c.is_peer()) {
                     let Some(peer_id) = c.resolved_peer_id() else {
                         continue;
                     };
-                    let allowed = cfg.peers.iter().find(|p| p.id == peer_id).is_none_or(|p| {
+                    let allowed = cfg.peers.iter().find(|p| p.id == peer_id).is_some_and(|p| {
                         p.enabled
                             && caller.allows_zone_env(
                                 NetworkZone::parse_lossy(&p.zone),
@@ -393,6 +390,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     if !allowed {
                         continue;
                     }
+                    has_visible_peer = true;
                     let up_model = non_empty_or(&c.model, id);
                     if let Some((health, cat)) = peer_catalogs.get(peer_id)
                         && *health != PeerHealth::Unreachable
@@ -408,6 +406,13 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                         );
                     }
                 }
+            }
+            if enabled_providers.is_empty()
+                && has_peer_candidates
+                && exact_route.is_some()
+                && !has_visible_peer
+            {
+                continue;
             }
 
             let reasoning_efforts = if pure_passthrough {
@@ -461,7 +466,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
         {
             let qualified = format!("{}/{}", entry.provider_id, item.id);
             if router_cfg.is_direct_model_disabled(&qualified)
-                || !is_model_allowed(caller, &qualified, &item.id)
+                || !caller.allows_model(&qualified, &item.id)
                 || !seen_ids.insert(qualified.clone())
             {
                 continue;
@@ -540,18 +545,20 @@ fn proto_reach(
     (native, translated)
 }
 
+type PeerModelVisitor<'a> = &'a mut dyn FnMut(
+    NetworkZone,
+    &zenpie_core::config::PeerRecord,
+    &FederationModel,
+    String,
+    Vec<String>,
+);
+
 fn for_each_visible_peer_model(
     s: &Shared,
     cfg: &GatewayConfig,
     caller: &Caller,
     fed: &FederationContext,
-    mut f: impl FnMut(
-        NetworkZone,
-        &zenpie_core::config::PeerRecord,
-        &FederationModel,
-        String,
-        Vec<String>,
-    ),
+    f: PeerModelVisitor<'_>,
 ) {
     if fed.no_peer_forward {
         return;
@@ -576,7 +583,7 @@ fn for_each_visible_peer_model(
                 format!("{prefix}{}", m.id)
             };
             if cfg.router.is_direct_model_disabled(&qualified)
-                || !is_model_allowed(caller, &qualified, &m.id)
+                || !caller.allows_model(&qualified, &m.id)
             {
                 continue;
             }
@@ -848,7 +855,7 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
         &cfg,
         &caller,
         &fed,
-        |pzone, peer, m, qualified, protos| {
+        &mut |pzone, peer, m, qualified, protos| {
             let (_, translated) = proto_reach(&protos, true, openai_native, &openai_targets, true);
             let mut item = json!({
                 "id": qualified,
@@ -957,12 +964,19 @@ pub(super) async fn gemini_models(
             }
         }
     }
-    for_each_visible_peer_model(&s, &cfg, &caller, &fed, |_, _, _, qualified, protos| {
-        let (native, translated) = proto_reach(&protos, true, gemini_native, &gemini_targets, true);
-        if native || translated {
-            model_ids.push(qualified);
-        }
-    });
+    for_each_visible_peer_model(
+        &s,
+        &cfg,
+        &caller,
+        &fed,
+        &mut |_, _, _, qualified, protos| {
+            let (native, translated) =
+                proto_reach(&protos, true, gemini_native, &gemini_targets, true);
+            if native || translated {
+                model_ids.push(qualified);
+            }
+        },
+    );
     let payload = match s
         .protocol
         .format_models_catalog(&s, "gemini", &model_ids)

@@ -36,9 +36,9 @@ impl OtaLock {
 
     pub fn acquire_blocking(update_dir: &Path, timeout: Duration) -> Result<Self, OtaError> {
         let path = update_dir.join(UPDATE_LOCK_FILE);
+        let file = open_lock_file(&path).map_err(|e| io_path(&path, e))?;
         let started = Instant::now();
         loop {
-            let file = open_lock_file(&path).map_err(|e| io_path(&path, e))?;
             if file.try_lock().is_ok() {
                 return Ok(Self { _file: file });
             }

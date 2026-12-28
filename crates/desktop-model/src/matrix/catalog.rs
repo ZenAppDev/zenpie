@@ -31,8 +31,18 @@ pub(super) fn has_all_tokens(hay: &str, tokens: &[String]) -> bool {
 }
 
 fn any_kw(hay: &str, kws: &[String]) -> bool {
-    kws.iter()
-        .any(|k| !k.is_empty() && hay.contains(&k.to_ascii_lowercase()))
+    let hb = hay.as_bytes();
+    kws.iter().any(|k| {
+        if k.is_empty() {
+            return false;
+        }
+        if k.is_ascii() {
+            let kb = k.as_bytes();
+            hb.len() >= kb.len() && hb.windows(kb.len()).any(|w| w.eq_ignore_ascii_case(kb))
+        } else {
+            hay.contains(&k.to_lowercase())
+        }
+    })
 }
 
 fn listing_hay(item: &mcp::Listing) -> String {

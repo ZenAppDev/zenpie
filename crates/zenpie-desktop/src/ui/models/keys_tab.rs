@@ -16,7 +16,6 @@ use crate::ui::state::LiveMatrix;
 use cpui::Ui;
 use cpui_icons::IconName;
 use desktop_model::hub::{Request, Response};
-use desktop_model::pages::Status;
 use desktop_model::session::Command;
 use desktop_model::session::SessionClient;
 use desktop_model::tokens::{Palette, type_scale};
@@ -37,12 +36,10 @@ pub struct KeysTabSnapshot {
     pub group_key: String,
     pub plugin_id: String,
     pub active_provider_id: String,
-    pub variants: Vec<(String, String, Option<String>, Status, usize)>,
     pub active_name: String,
-    pub active_protocols: Vec<String>,
+    pub active_plan_title: Option<String>,
     pub active_auth: Vec<String>,
     pub active_auth_labels: BTreeMap<String, String>,
-    pub default_base_url: Option<String>,
     pub primary_pool: Option<PoolStatus>,
     pub extra_specs: Vec<KeyPoolSpec>,
     pub extra_pools: Vec<PoolStatus>,
@@ -440,32 +437,7 @@ pub fn build_keys_tab_snapshot(
         .iter()
         .find(|v| v.cap.provider_id == active_provider_id)
         .or_else(|| group.variants.first());
-    let variants = group
-        .variants
-        .iter()
-        .map(|v| {
-            let keys = live
-                .keypools
-                .iter()
-                .find(|kp| kp.plugin == v.cap.plugin_id && kp.pool == v.cap.provider_id)
-                .map_or(&[][..], |kp| kp.keys.as_slice());
-            (
-                v.cap.provider_id.clone(),
-                v.plan_title.clone(),
-                v.region_badge.clone(),
-                pool_health_status(keys).0,
-                keys.len(),
-            )
-        })
-        .collect();
-    let (
-        active_pid,
-        active_name,
-        active_protocols,
-        active_auth,
-        active_auth_labels,
-        default_base_url,
-    ) = match active_var {
+    let (active_pid, active_name, active_auth, active_auth_labels) = match active_var {
         Some(v) => {
             let labels = v
                 .cap
@@ -479,22 +451,13 @@ pub fn build_keys_tab_snapshot(
             } else {
                 v.cap.name.clone()
             };
-            (
-                v.cap.provider_id.clone(),
-                name,
-                v.cap.protocols.clone(),
-                v.cap.auth.clone(),
-                labels,
-                v.cap.default_base_url.clone(),
-            )
+            (v.cap.provider_id.clone(), name, v.cap.auth.clone(), labels)
         }
         None => (
             active_provider_id.into(),
             group.title.clone(),
-            Vec::new(),
             vec!["api_key".into()],
             BTreeMap::new(),
-            None,
         ),
     };
     let primary_pool = live
@@ -516,16 +479,22 @@ pub fn build_keys_tab_snapshot(
         .iter()
         .find(|e| e.plugin_id == group.plugin_id && e.provider_id == active_pid);
 
+    let active_plan_title = (group.variants.len() > 1)
+        .then(|| {
+            active_var
+                .map(|v| v.plan_title.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .flatten();
     KeysTabSnapshot {
         group_key: group.key.clone(),
         plugin_id: group.plugin_id.clone(),
         active_provider_id: active_pid,
-        variants,
         active_name,
-        active_protocols,
+        active_plan_title,
         active_auth,
         active_auth_labels,
-        default_base_url,
         primary_pool,
         extra_specs: group.extra_pools.clone(),
         extra_pools,

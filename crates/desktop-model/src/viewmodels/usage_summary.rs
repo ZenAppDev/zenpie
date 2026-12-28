@@ -95,7 +95,8 @@ impl UsageTelemetrySummary {
         for t in traces {
             s.today_requests +=
                 usize::from(t.started_at_ms == 0 || t.started_at_ms >= day_start_ms);
-            s.error_requests += usize::from(t.status >= 400 || t.error_summary.is_some());
+            s.error_requests +=
+                usize::from(t.status != 499 && (t.status >= 400 || t.error_summary.is_some()));
             if let Some(inp) = t.input_tokens {
                 s.has_token_data = true;
                 s.input_tokens = s.input_tokens.saturating_add(inp);
@@ -145,9 +146,14 @@ impl UsageTelemetrySummary {
                 s.has_cache_data = true;
                 s.cache_write_tokens = s.cache_write_tokens.saturating_add(cw);
             }
+            if let Some(cw1h) = t.cache_write_1h_tokens {
+                s.has_cache_data = true;
+                s.cache_write_1h_tokens = s.cache_write_1h_tokens.saturating_add(cw1h);
+            }
             if t.input_tokens.is_some()
                 || t.cache_read_tokens.is_some()
                 || t.cache_write_tokens.is_some()
+                || t.cache_write_1h_tokens.is_some()
             {
                 eff_in_sum = eff_in_sum.saturating_add(normalized_trace_input_tokens(t));
             }
@@ -188,7 +194,8 @@ pub fn normalized_trace_input_tokens(t: &TraceRow) -> u64 {
     let cache_sum = t
         .cache_read_tokens
         .unwrap_or(0)
-        .saturating_add(t.cache_write_tokens.unwrap_or(0));
+        .saturating_add(t.cache_write_tokens.unwrap_or(0))
+        .saturating_add(t.cache_write_1h_tokens.unwrap_or(0));
     if inp < cache_sum {
         inp.saturating_add(cache_sum)
     } else {

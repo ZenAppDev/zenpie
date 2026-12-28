@@ -147,6 +147,17 @@ impl PathEnv {
                 candidate.display()
             ));
         }
+        if !declared_path.contains('{') {
+            let expected = self
+                .expand_virtual_path(declared_path)?
+                .ok_or_else(|| format!("声明路径 `{declared_path}` 在当前系统不可用"))?;
+            if target != canon(&expected) {
+                return Err(format!(
+                    "路径 `{}` 与清单声明路径 `{declared_path}` 不一致",
+                    candidate.display()
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -332,19 +343,23 @@ fn probe_local_import_with_env(spec: &Value, env: &PathEnv) -> Result<ProbedLoca
     })
 }
 
-pub fn read_local_import_source(source: &ProbedLocalSource) -> Result<String, String> {
-    read_local_import_source_with_env(source, &PathEnv::for_current_user()?)
+pub fn read_local_import_source(
+    source: &ProbedLocalSource,
+    allowed_paths: &[String],
+) -> Result<String, String> {
+    read_local_import_source_with_env(source, allowed_paths, &PathEnv::for_current_user()?)
 }
 
 fn read_local_import_source_with_env(
     source: &ProbedLocalSource,
+    allowed_paths: &[String],
     env: &PathEnv,
 ) -> Result<String, String> {
     let path = source
         .detected_path
         .as_ref()
         .ok_or_else(|| format!("本机未找到「{}」对应的凭据文件", source.label))?;
-    env.check_allowed_path(path, &source.declared_path, &source.allowed_paths)?;
+    env.check_allowed_path(path, &source.declared_path, allowed_paths)?;
     let payload = match &source.kind {
         LocalSourceKind::JsonFile {
             companion_from_field,
@@ -365,7 +380,7 @@ fn read_local_import_source_with_env(
                 && let Some(token) =
                     non_empty_trimmed(&parsed, &spec.field).filter(|s| is_safe_filename_token(s))
             {
-                read_same_dir_companion(path, token, spec, &source.allowed_paths, env)?
+                read_same_dir_companion(path, token, spec, allowed_paths, env)?
             } else {
                 None
             };
@@ -436,6 +451,16 @@ fn read_same_dir_companion(
         return Err("安全策略拒绝跨目录符号链接伴随文件".into());
     }
     env.check_allowed_path(&comp_canon, &spec.manifest_path, allowed_paths)?;
+    let expanded_manifest = spec
+        .manifest_path
+        .replace(&format!("{{{}}}", spec.field), token);
+    let expected = env
+        .expand_virtual_path(&expanded_manifest)?
+        .ok_or_else(|| format!("伴随声明路径 `{}` 在当前系统不可用", spec.manifest_path))?;
+    let expected_canon = fs::canonicalize(&expected).unwrap_or(expected);
+    if comp_canon != expected_canon {
+        return Err("伴随文件路径与插件清单声明路径不一致".into());
+    }
     let content =
         fs::read_to_string(&comp_canon).map_err(|e| format!("读取伴随注册文件失败：{e}"))?;
     if !zenpie_x::json::from_str::<Value>(&content).is_ok_and(|v| v.is_object()) {
@@ -473,10 +498,18 @@ async fn finish_local_import_route(
     Json(mut body): Json<ProviderFinishLocalImportRequest>,
 ) -> AdminResult<Value> {
     s.require_local_host()?;
-    let code = tokio::task::spawn_blocking(move || read_local_import_source(&body.source))
-        .await
-        .map_err(|e| AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string()))?
-        .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "local_import_error", e))?;
+    let allowed_paths = s
+        .loader
+        .capabilities(&plugin)
+        .map(|caps| caps.local_import_paths)
+        .unwrap_or_default();
+    let code =
+        tokio::task::spawn_blocking(move || read_local_import_source(&body.source, &allowed_paths))
+            .await
+            .map_err(|e| {
+                AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string())
+            })?
+            .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "local_import_error", e))?;
     body.req.input = code;
     super::admin::finish_provider_inner(&s, &plugin, &provider, body.req).await
 }

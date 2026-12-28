@@ -615,10 +615,10 @@ fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Vec<TrayReque
 
 fn resolve_usage_totals(
     traces: &[RequestTrace],
-    usage_summary: &zenpie_x::json::Value,
-    usage_status: &zenpie_x::json::Value,
+    usage_summary: zenpie_x::json::Value,
+    usage_status: zenpie_x::json::Value,
 ) -> (u64, u64, Option<u64>, Option<bool>) {
-    let summary = zenpie_x::json::from_value::<UsageSummaryDto>(usage_summary.clone()).ok();
+    let summary = zenpie_x::json::from_value::<UsageSummaryDto>(usage_summary).ok();
     let (reqs, tokens, avg_lat) = match summary {
         Some(sum) if sum.available => (
             sum.today_requests,
@@ -627,7 +627,7 @@ fn resolve_usage_totals(
         ),
         _ => aggregate_today_usage(traces, zenpie_x::now_unix_ms()),
     };
-    let avail = zenpie_x::json::from_value::<UsageStatusDto>(usage_status.clone())
+    let avail = zenpie_x::json::from_value::<UsageStatusDto>(usage_status)
         .ok()
         .map(|s| s.available);
     (reqs, tokens, avg_lat, avail)
@@ -692,7 +692,7 @@ pub(super) async fn pull_live_snapshot(
             return false;
         };
         let (today_requests, today_tokens, avg_latency_ms, _) =
-            resolve_usage_totals(&mon.traces, &mon.usage_summary, &mon.usage_status);
+            resolve_usage_totals(&mon.traces, mon.usage_summary, mon.usage_status);
         let traffic_agents = collect_traffic_agents(&mon.traces, &mon.inflight);
         let idle_agents = if store.read(|s| s.agents.is_empty())
             && (!mon.agents.is_empty() || !traffic_agents.is_empty())
@@ -737,7 +737,7 @@ pub(super) async fn pull_live_snapshot(
         crate::agent_labels::sync_from_api_entries(&boot.agent_labels);
     }
     let (today_requests, today_tokens, avg_latency_ms, usage_available) =
-        resolve_usage_totals(&boot.traces, &boot.usage_summary, &boot.usage_status);
+        resolve_usage_totals(&boot.traces, boot.usage_summary, boot.usage_status);
     let traffic_agents = collect_traffic_agents(&boot.traces, &boot.inflight);
     let in_flight: Vec<TrayInFlightItem> = boot
         .inflight

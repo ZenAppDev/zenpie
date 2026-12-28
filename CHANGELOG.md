@@ -9,16 +9,19 @@
 
 ### Changed
 
-- 移除 Windows 启动时自动复制到 `~/.zenpie/bin` 的自安装机制与设置页快捷方式修复卡片，直接运行即原地启动。
+- 移除 Windows 启动时自动复制到 `~/.zenpie/bin` 的自安装机制，直接运行即原地启动；设置页保留按当前程序路径重新创建桌面与开始菜单快捷方式入口。
 - Windows 卸载版本同步、开机自启与用户 `PATH` 读写统一改为原生 Win32 Registry API（`advapi32` / `user32`），不再拉起 `reg.exe`。
 - 全仓移除 `serde`、`serde_json`、`reqwest` 与 `tokio-tungstenite`，迁移至 `deser`、`hyper` + `tokio-rustls` 原生 HTTP/WebSocket 客户端。
 - 客户端与托盘点击「检查更新」自动串行检查、下载并重启应用；默认开启 `auto_download`，解耦自动检查、自动下载与空闲自动应用偏好。
+- 精简全仓死代码、重复封装与泛型单态化膨胀（`zenpie-core`、`zenpie-x`、`zenpie-host`、`zenpie-agent`、`zenpie-gateway`、`desktop-model`、`zenpie-desktop`），优化流式遥测锁竞争、SVG 样式解析、模型/路由目录索引与桌面界面每帧内存克隆。
 
 ### Fixed
 
 - 修复外部技能扫描、纳管、清理与私密技能巡检误报按需路由目录 `zenpie-skills` 的问题，统一将其作为保留目录名排除并回收空目录骨架。
 - 修复托盘右键快捷菜单底部出现多余空白的问题，按实际行高、分割线与内外同心圆角精确计算菜单高度。
 - 修复外部技能扫描因孤立 `.zenpie-managed.json` 跳过未登记技能、下载更新缺少进度条及 `auto_update_plugins` 关闭后仍轮询插件索引的问题。
+- 修复网关本地导入路径校验、流式响应模式探测与租约生命周期、MCP OAuth 令牌失效判定、管理密钥轮换原子性及推理超时预算透传问题。
+- 修复桌面端 GitHub 同步配置表单漏读 `owner`、全局规则延迟覆盖草稿、弹窗提交期间取消/关闭与异步流状态串扰、用量统计漏计 1 小时缓存写入及工作区切换状态残留问题。
 
 ## [0.2.8] - 2026-12-27
 

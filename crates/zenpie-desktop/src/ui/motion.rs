@@ -3,7 +3,14 @@ use super::components::{label, surface_card};
 use crate::ui::components::ContainerDynExt;
 use cpui::{Color, Motion, Ui};
 use desktop_model::tokens::{Palette, grid_columns, size, type_scale};
-use std::hash::Hash;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+fn hash_key(key: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    key.hash(&mut h);
+    h.finish()
+}
 
 #[inline]
 pub fn motion_for(reduce_motion: bool, seconds: f32) -> Motion {
@@ -14,17 +21,18 @@ pub fn motion_for(reduce_motion: bool, seconds: f32) -> Motion {
     }
 }
 
-pub fn entrance(ui: &mut Ui<'_>, key: impl Hash, reduce_motion: bool, seconds: f32) -> f32 {
+#[inline(never)]
+fn entrance_u64(ui: &mut Ui<'_>, key: u64, reduce_motion: bool, seconds: f32) -> f32 {
     if reduce_motion {
         return 1.0;
     }
     let first = ui.local_mut(
-        ("entrance-local", &key),
+        ("entrance-local", key),
         || true,
         |pending| std::mem::replace(pending, false),
     );
     let shown = ui.animate_with(
-        ("entrance", &key),
+        ("entrance", key),
         if first { 0.0 } else { 1.0 },
         motion_for(reduce_motion, seconds),
     );
@@ -34,12 +42,21 @@ pub fn entrance(ui: &mut Ui<'_>, key: impl Hash, reduce_motion: bool, seconds: f
     shown
 }
 
-pub fn modal_progress(ui: &mut Ui<'_>, key: impl Hash, open: bool, reduce_motion: bool) -> f32 {
+pub fn entrance(ui: &mut Ui<'_>, key: impl Hash, reduce_motion: bool, seconds: f32) -> f32 {
+    entrance_u64(ui, hash_key(key), reduce_motion, seconds)
+}
+
+#[inline(never)]
+fn modal_progress_u64(ui: &mut Ui<'_>, key: u64, open: bool, reduce_motion: bool) -> f32 {
     ui.animate_with(
         key,
         if open { 1.0 } else { 0.0 },
         motion_for(reduce_motion, 0.18),
     )
+}
+
+pub fn modal_progress(ui: &mut Ui<'_>, key: impl Hash, open: bool, reduce_motion: bool) -> f32 {
+    modal_progress_u64(ui, hash_key(key), open, reduce_motion)
 }
 
 #[inline]

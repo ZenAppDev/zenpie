@@ -439,6 +439,9 @@ fn extract_tar_gz_with_dyn(
             .unwrap_or_else(|| tar_header_path(&block));
         let entry_size = pax_size.take().or(global_pax_size).unwrap_or(header_size);
         let pad = tar_pad(entry_size);
+        let entry_padded_size = entry_size
+            .checked_add(pad)
+            .ok_or_else(|| ArchiveError::Corrupt("tar 条目尺寸溢出".into()))?;
         let raw_display = String::from_utf8_lossy(&raw_bytes).into_owned();
         if matches!(typeflag, b'1' | b'2') {
             return Err(ArchiveError::UnsafeEntryType {
@@ -454,7 +457,7 @@ fn extract_tar_gz_with_dyn(
             .map_err(|_| unsafe_path(&raw_display, "tar 条目路径不是合法 UTF-8"))?;
         if typeflag == b'5' {
             validate_dir_path(raw)?;
-            skip_tar_bytes(&mut decoder, entry_size + pad)?;
+            skip_tar_bytes(&mut decoder, entry_padded_size)?;
             continue;
         }
         if typeflag != b'0' && typeflag != 0 {
@@ -465,7 +468,7 @@ fn extract_tar_gz_with_dyn(
         }
         let rel_path = validate_relative_path(raw)?;
         let ExtractTarget::Write(dest_path) = select(&rel_path)? else {
-            skip_tar_bytes(&mut decoder, entry_size + pad)?;
+            skip_tar_bytes(&mut decoder, entry_padded_size)?;
             continue;
         };
         if let Some(limit) = options.max_files
@@ -498,6 +501,10 @@ fn extract_tar_gz_with_dyn(
             }
             other => other,
         })?;
+        if bytes != entry_size {
+            let _ = fs::remove_file(&dest_path);
+            return Err(ArchiveError::Corrupt("tar 条目数据截断".into()));
+        }
         skip_tar_bytes(&mut decoder, pad)?;
         summary.total_bytes = summary.total_bytes.saturating_add(bytes);
         summary.files.push(ExtractedFile {

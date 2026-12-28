@@ -83,6 +83,7 @@ pub(crate) fn filter_model_entry_indices(
         .collect()
 }
 
+#[inline(never)]
 pub(crate) fn sheet_choice_row(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -90,7 +91,7 @@ pub(crate) fn sheet_choice_row(
     disabled: bool,
     title: &str,
     subtitle: Option<&str>,
-    trailing: impl FnOnce(&mut Ui<'_>),
+    show_check: bool,
 ) -> bool {
     let hover = state_layer_hover(p, selected);
     let fg = if selected {
@@ -123,7 +124,11 @@ pub(crate) fn sheet_choice_row(
                     label(ui, type_scale::CAPTION, sub_fg, sub).w_fill();
                 }
             });
-            trailing(ui);
+            if show_check && selected {
+                ui.icon(IconName::Check)
+                    .size(14.0)
+                    .text_color(c(p.on_primary_container()));
+            }
         });
     if !disabled {
         pointer_on_hover(ui, &resp);
@@ -198,7 +203,7 @@ pub fn render_agent_model_sheet(
     if !is_open || progress <= 0.0 {
         return false;
     }
-    let Some(mut state) = with_agents_ui(|s| s.model_sheet.clone()) else {
+    let Some(mut state) = with_agents_ui(|s| s.model_sheet.take()) else {
         return false;
     };
 
@@ -263,9 +268,7 @@ pub fn render_agent_model_sheet(
         });
     }
 
-    if close_sheet {
-        with_agents_ui(|s| s.model_sheet = None);
-    } else {
+    if !close_sheet {
         with_agents_ui(|s| s.model_sheet = Some(state));
     }
     true
@@ -342,33 +345,14 @@ fn render_agent_model_picker_body(
                         false,
                         &keep_existing_label,
                         Some("不同步模型配置，保留 AI 工具本地模型设置"),
-                        |ui| {
-                            if keep_existing_selected {
-                                ui.icon(IconName::Check)
-                                    .size(14.0)
-                                    .text_color(c(p.on_primary_container()));
-                            }
-                        },
+                        true,
                     ) {
                         picked = Some(AgentModelChoice::KeepExisting);
                     }
                     if let Some(follow_text) = &follow_label {
                         hairline_h(ui, p);
-                        if sheet_choice_row(
-                            ui,
-                            p,
-                            follow_selected,
-                            false,
-                            follow_text,
-                            None,
-                            |ui| {
-                                if follow_selected {
-                                    ui.icon(IconName::Check)
-                                        .size(14.0)
-                                        .text_color(c(p.on_primary_container()));
-                                }
-                            },
-                        ) {
+                        if sheet_choice_row(ui, p, follow_selected, false, follow_text, None, true)
+                        {
                             picked = Some(AgentModelChoice::FollowGatewayDefault);
                         }
                     }
@@ -397,13 +381,7 @@ fn render_agent_model_picker_body(
                                     false,
                                     &entry.display_model,
                                     Some(&meta_line),
-                                    |ui| {
-                                        if is_selected {
-                                            ui.icon(IconName::Check)
-                                                .size(14.0)
-                                                .text_color(c(p.on_primary_container()));
-                                        }
-                                    },
+                                    true,
                                 )
                             });
                             if clicked {

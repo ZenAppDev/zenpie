@@ -126,7 +126,13 @@ impl SyncConfig {
             )));
         }
         let url = self.remote_url.trim();
-        if (url.starts_with("http://") || url.starts_with("https://"))
+        let is_http = url
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+            || url
+                .get(..8)
+                .is_some_and(|s| s.eq_ignore_ascii_case("https://"));
+        if is_http
             && let Some((_, rest)) = url.split_once("://")
             && rest.split('/').next().is_some_and(|a| a.contains('@'))
         {

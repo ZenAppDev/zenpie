@@ -13,8 +13,8 @@ use super::inspector::{
 use super::{friendly_plugin_status, plugin_icon_tile, plugin_inspector_scroll_id};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    ContainerDynExt, c, dot, hairline_h, label, mono_text, pointer_on_hover, scroll_column,
-    status_pill, tonal_section,
+    ContainerDynExt, c, dot, hairline_h, label, mono_text, once_ui, pointer_on_hover,
+    scroll_column, status_pill, tonal_section,
 };
 use crate::ui::key_sheet::{sheet_error_box, sheet_ok_box};
 use crate::ui::settings::GatewayTab;
@@ -39,13 +39,14 @@ pub(super) enum InspectorHostAction {
     RequestRemove(RemoveConfirmModel),
 }
 
-fn banner_strip(
+#[inline(never)]
+fn banner_strip_dyn(
     ui: &mut Ui<'_>,
     p: &Palette,
     bg: Option<u32>,
     fg: u32,
     msg: &str,
-    action: impl FnOnce(&mut Ui<'_>),
+    action: &mut dyn FnMut(&mut Ui<'_>),
 ) {
     let body = |ui: &mut Ui<'_>| {
         ui.column().w_fill().min_w(180.0).show(|ui| {
@@ -74,6 +75,17 @@ fn banner_strip(
             .gap(10.0)
             .show(body);
     }
+}
+
+fn banner_strip(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    bg: Option<u32>,
+    fg: u32,
+    msg: &str,
+    action: impl FnOnce(&mut Ui<'_>),
+) {
+    banner_strip_dyn(ui, p, bg, fg, msg, &mut once_ui(action));
 }
 
 impl PluginInspectorState {

@@ -2,7 +2,6 @@ use crate::ui::components::{
     ContainerDynExt, c, c_alpha, filter_chip, hairline_h, info_pill, label, once_ui,
     pointer_on_hover, status_pill, subtle_pill, surface_card, weight,
 };
-use crate::ui::hub_drawer::open_external_url;
 use crate::ui::motion::card_hover_shadow;
 use cpui::{Response, Ui};
 use cpui_icons::IconName;
@@ -12,6 +11,7 @@ use desktop_model::matrix::catalog::{
 };
 use desktop_model::pages::Status;
 use desktop_model::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
+use desktop_model::util::open_external_url;
 use zenpie_api::mcp_registry as mcp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

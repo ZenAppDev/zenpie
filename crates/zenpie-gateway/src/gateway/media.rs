@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::gateway::Query;
 use axum::Router;
@@ -82,24 +82,6 @@ fn oldest_key<V>(map: &BTreeMap<String, V>, meta: fn(&V) -> &EntryMeta) -> Optio
     map.iter()
         .min_by_key(|(_, e)| meta(e).last_access_seq)
         .map(|(k, _)| k.clone())
-}
-
-fn touch_or_expire<V: Clone>(
-    map: &mut BTreeMap<String, V>,
-    seq: u64,
-    meta: fn(&mut V) -> &mut EntryMeta,
-    id: &str,
-    now: u64,
-) -> Result<Option<V>, V> {
-    if map.get_mut(id).is_some_and(|e| meta(e).expires_at <= now)
-        && let Some(removed) = map.remove(id)
-    {
-        return Err(removed);
-    }
-    Ok(map.get_mut(id).map(|e| {
-        meta(e).last_access_seq = seq;
-        e.clone()
-    }))
 }
 
 #[derive(Debug)]
@@ -234,9 +216,9 @@ impl MediaStore {
             )
     }
 
-    fn store_blob(
+    async fn store_blob(
         &self,
-        data: &[u8],
+        data: Vec<u8>,
         mime_type: &str,
         caller_key_id: &str,
         now: u64,
@@ -249,10 +231,17 @@ impl MediaStore {
         }
         let mime = sanitize_mime_type(mime_type, "application/octet-stream");
         let id = random_hex_16();
-        let path = self.root.join(format!("{id}.bin"));
-        std::fs::create_dir_all(&self.root)
-            .map_err(|e| format!("failed to prepare media cache dir: {e}"))?;
-        std::fs::write(&path, data).map_err(|e| format!("failed to persist media blob: {e}"))?;
+        let root = self.root.clone();
+        let path = root.join(format!("{id}.bin"));
+        let write_path = path.clone();
+        tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&root)
+                .map_err(|e| format!("failed to prepare media cache dir: {e}"))?;
+            std::fs::write(&write_path, &data)
+                .map_err(|e| format!("failed to persist media blob: {e}"))
+        })
+        .await
+        .map_err(|e| format!("failed to persist media blob: {e}"))??;
         let exp = now.saturating_add(MEDIA_TTL_SECS);
         let evicted = {
             let mut idx = crate::gateway::lock(&self.index);
@@ -286,8 +275,12 @@ impl MediaStore {
             idx.blobs.insert(id.clone(), BlobEntry { meta, path, size });
             removed
         };
-        for p in evicted {
-            let _ = std::fs::remove_file(p);
+        if !evicted.is_empty() {
+            tokio::task::spawn_blocking(move || {
+                for p in evicted {
+                    let _ = std::fs::remove_file(p);
+                }
+            });
         }
         Ok((
             id.clone(),
@@ -354,31 +347,93 @@ impl MediaStore {
         ))
     }
 
-    fn lookup_blob(&self, id: &str, now: u64) -> Option<BlobEntry> {
-        let res = {
-            let mut idx = crate::gateway::lock(&self.index);
-            let seq = idx.next_seq();
-            let res = touch_or_expire(&mut idx.blobs, seq, |e| &mut e.meta, id, now);
-            if let Err(ref removed) = res {
-                idx.total_bytes = idx.total_bytes.saturating_sub(removed.size);
-            }
-            res
+    fn verify_and_lookup_blob(
+        &self,
+        s: &Shared,
+        id: &str,
+        tok: &str,
+        now: u64,
+    ) -> Result<BlobEntry, StatusCode> {
+        let Some((exp_s, sig)) = tok.trim().split_once('.') else {
+            return Err(StatusCode::FORBIDDEN);
         };
-        match res {
-            Ok(found) => found,
-            Err(removed) => {
-                let _ = std::fs::remove_file(removed.path);
-                None
-            }
+        let Ok(exp) = exp_s.parse::<u64>() else {
+            return Err(StatusCode::FORBIDDEN);
+        };
+        if now > exp || sig.len() != 64 {
+            return Err(StatusCode::FORBIDDEN);
         }
+        let cfg = s.config();
+        let (result, expired_path) = {
+            let mut idx = crate::gateway::lock(&self.index);
+            if idx.blobs.get(id).is_some_and(|e| e.meta.expires_at <= now) {
+                let removed = idx.blobs.remove(id);
+                let path = removed.map(|r| {
+                    idx.total_bytes = idx.total_bytes.saturating_sub(r.size);
+                    r.path
+                });
+                (Err(StatusCode::FORBIDDEN), path)
+            } else if let Some(entry) = idx.blobs.get(id)
+                && !entry.meta.caller_key_id.is_empty()
+                && self.verify("media", id, &entry.meta.caller_key_id, tok, now)
+                && cfg
+                    .api_keys
+                    .iter()
+                    .any(|k| k.id == entry.meta.caller_key_id)
+            {
+                let seq = idx.next_seq();
+                let entry = idx.blobs.get_mut(id).expect("checked");
+                entry.meta.last_access_seq = seq;
+                (Ok(entry.clone()), None)
+            } else {
+                (Err(StatusCode::FORBIDDEN), None)
+            }
+        };
+        if let Some(path) = expired_path {
+            tokio::task::spawn_blocking(move || {
+                let _ = std::fs::remove_file(path);
+            });
+        }
+        result
     }
 
-    fn lookup_video(&self, id: &str, now: u64) -> Option<VideoRouteEntry> {
+    fn verify_and_lookup_video(
+        &self,
+        s: &Shared,
+        id: &str,
+        tok: &str,
+        now: u64,
+    ) -> Result<VideoRouteEntry, StatusCode> {
+        let Some((exp_s, sig)) = tok.trim().split_once('.') else {
+            return Err(StatusCode::FORBIDDEN);
+        };
+        let Ok(exp) = exp_s.parse::<u64>() else {
+            return Err(StatusCode::FORBIDDEN);
+        };
+        if now > exp || sig.len() != 64 {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let cfg = s.config();
         let mut idx = crate::gateway::lock(&self.index);
-        let seq = idx.next_seq();
-        touch_or_expire(&mut idx.videos, seq, |e| &mut e.meta, id, now)
-            .ok()
-            .flatten()
+        if idx.videos.get(id).is_some_and(|e| e.meta.expires_at <= now) {
+            idx.videos.remove(id);
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if let Some(entry) = idx.videos.get(id)
+            && !entry.meta.caller_key_id.is_empty()
+            && self.verify("video", id, &entry.meta.caller_key_id, tok, now)
+            && cfg
+                .api_keys
+                .iter()
+                .any(|k| k.id == entry.meta.caller_key_id)
+        {
+            let seq = idx.next_seq();
+            let entry = idx.videos.get_mut(id).expect("checked");
+            entry.meta.last_access_seq = seq;
+            Ok(entry.clone())
+        } else {
+            Err(StatusCode::FORBIDDEN)
+        }
     }
 }
 
@@ -393,7 +448,7 @@ fn ensure_array_field<'a>(obj: &'a mut Map<String, Value>, key: &str) -> &'a mut
     }
 }
 
-pub(crate) fn rewrite_tool_media_result(
+pub(crate) async fn rewrite_tool_media_result(
     s: &Shared,
     caller_key_id: &str,
     base_url: &str,
@@ -438,11 +493,16 @@ pub(crate) fn rewrite_tool_media_result(
                 last_error = Some("failed to decode returned image base64 data".into());
                 continue;
             };
-            match s.media.store_blob(&decoded, mime_raw, caller_key_id, now) {
+            let decoded_len = decoded.len();
+            match s
+                .media
+                .store_blob(decoded, mime_raw, caller_key_id, now)
+                .await
+            {
                 Ok((id, token, mime)) => {
                     let url = format!("{base}/v1/media/{id}?t={token}");
                     let inline = want_inline
-                        && decoded.len() <= INLINE_IMAGE_MAX_BYTES
+                        && decoded_len <= INLINE_IMAGE_MAX_BYTES
                         && is_inline_image_mime(&mime);
                     if inline {
                         inline_blocks
@@ -634,32 +694,14 @@ fn is_allowed_video_header(name: &str) -> bool {
         .any(|a| a.eq_ignore_ascii_case(name))
 }
 
-fn auth_entry<V>(
-    s: &Shared,
-    kind: &str,
-    id: &str,
-    query: &MediaTokenQuery,
-    now: u64,
-    entry: Option<V>,
-    meta: fn(&V) -> &EntryMeta,
-) -> Result<V, Response> {
+fn validate_media_request<'a>(id: &str, query: &'a MediaTokenQuery) -> Result<&'a str, Response> {
     if !is_safe_segment(id) {
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
-    let tok = query
+    query
         .t
         .as_deref()
-        .ok_or_else(|| StatusCode::FORBIDDEN.into_response())?;
-    let entry = entry.ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
-    let m = meta(&entry);
-    if s.media.verify(kind, id, &m.caller_key_id, tok, now)
-        && !m.caller_key_id.is_empty()
-        && s.config().api_keys.iter().any(|k| k.id == m.caller_key_id)
-    {
-        Ok(entry)
-    } else {
-        Err(StatusCode::FORBIDDEN.into_response())
-    }
+        .ok_or_else(|| StatusCode::FORBIDDEN.into_response())
 }
 
 fn video_response(
@@ -723,11 +765,14 @@ async fn get_media(
     Query(query): Query<MediaTokenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let now = s.now_ms() / 1000;
-    let blob = s.media.lookup_blob(&id, now);
-    let entry = match auth_entry(&s, "media", &id, &query, now, blob, |e| &e.meta) {
-        Ok(e) => e,
+    let tok = match validate_media_request(&id, &query) {
+        Ok(t) => t,
         Err(r) => return r,
+    };
+    let now = s.now_ms() / 1000;
+    let entry = match s.media.verify_and_lookup_blob(&s, &id, tok, now) {
+        Ok(e) => e,
+        Err(st) => return st.into_response(),
     };
     let (path, fallback_size, range_hdr) = (entry.path.clone(), entry.size, range_header(&headers));
     let Ok(Ok((file, total, range))) = tokio::task::spawn_blocking(move || {
@@ -800,7 +845,6 @@ async fn follow_video_redirects(
         let t = n.select_target(video_scope(entry));
         (!t.is_inherit()).then(|| n.resolve_target(&t))
     });
-    let is_default_proxy = resolved_proxy.is_none();
     let net_cfg = zenpie_core::net::NetConfig {
         proxy: cfg.net.proxy.clone(),
         network: nc,
@@ -809,14 +853,7 @@ async fn follow_video_redirects(
         max_redirects: 0,
         ..zenpie_core::net::NetConfig::default()
     };
-    let client = if is_default_proxy {
-        static DEFAULT_REDIRECT_CLIENT: OnceLock<Option<zenpie_x::http::Client>> = OnceLock::new();
-        DEFAULT_REDIRECT_CLIENT
-            .get_or_init(|| zenpie_core::net::plugin_http_client(&net_cfg, true).ok())
-            .clone()?
-    } else {
-        zenpie_core::net::plugin_http_client(&net_cfg, true).ok()?
-    };
+    let client = zenpie_core::net::plugin_http_client(&net_cfg, true).ok()?;
     let accept = format!("{}, */*", entry.meta.mime_type);
     for _ in 0..3 {
         if !validate_redirect_url(&current) {
@@ -862,11 +899,14 @@ async fn get_video_content(
     Query(query): Query<MediaTokenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let now = s.now_ms() / 1000;
-    let video = s.media.lookup_video(&id, now);
-    let entry = match auth_entry(&s, "video", &id, &query, now, video, |e| &e.meta) {
-        Ok(e) => e,
+    let tok = match validate_media_request(&id, &query) {
+        Ok(t) => t,
         Err(r) => return r,
+    };
+    let now = s.now_ms() / 1000;
+    let entry = match s.media.verify_and_lookup_video(&s, &id, tok, now) {
+        Ok(e) => e,
+        Err(st) => return st.into_response(),
     };
     if !s.loader.has_slot(&entry.provider_plugin_id, Slot::Provider) {
         return StatusCode::BAD_GATEWAY.into_response();
@@ -914,7 +954,7 @@ async fn get_video_content(
     let upstream_body = out.take_body(handle).unwrap_or_else(Body::empty);
     if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
         let loc_map =
-            decode_wire_headers_where(resp.get("headers"), |n| n.eq_ignore_ascii_case("location"));
+            decode_wire_headers_where(resp.get("headers"), &|n| n.eq_ignore_ascii_case("location"));
         let Some(loc) = loc_map.get("location").and_then(|v| v.to_str().ok()) else {
             return StatusCode::BAD_GATEWAY.into_response();
         };
@@ -923,7 +963,7 @@ async fn get_video_content(
             .await
             .unwrap_or_else(|| StatusCode::BAD_GATEWAY.into_response());
     }
-    let resp_headers = decode_wire_headers_where(resp.get("headers"), is_allowed_video_header);
+    let resp_headers = decode_wire_headers_where(resp.get("headers"), &is_allowed_video_header);
     let body = AxumBody::from_stream(stream::unfold(
         (upstream_body, out),
         |(mut body, hold)| async move {

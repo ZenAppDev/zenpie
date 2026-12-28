@@ -686,12 +686,16 @@ impl LocalProbe for FsLocalProbe {
             )));
         }
         let exts: Vec<String> = if cfg!(windows) {
-            std::env::var("PATHEXT")
-                .unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string())
-                .split(';')
-                .map(str::to_ascii_lowercase)
-                .filter(|s| !s.is_empty())
-                .collect()
+            if Path::new(binary).extension().is_some() {
+                vec![String::new()]
+            } else {
+                std::env::var("PATHEXT")
+                    .unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string())
+                    .split(';')
+                    .map(str::to_ascii_lowercase)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            }
         } else {
             vec![String::new()]
         };

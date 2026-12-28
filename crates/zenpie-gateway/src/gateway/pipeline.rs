@@ -32,6 +32,8 @@ pub(crate) const PROTECTED_HEADERS: &[&str] = &[
     federation_headers::REQUEST_ID,
     federation_headers::DEADLINE_MS,
     federation_headers::AGENT,
+    federation_headers::SEARCHING,
+    federation_headers::EXHAUSTED,
 ];
 
 const SENSITIVE_REQUEST_HEADERS: &[&str] = &["authorization", "x-api-key", "x-zenpie-admin-key"];
@@ -84,7 +86,7 @@ pub(crate) fn iter_wire_headers(list: &[Value]) -> impl Iterator<Item = (&str, V
 
 pub(crate) fn decode_wire_headers_where(
     raw: Option<&Value>,
-    keep: impl Fn(&str) -> bool,
+    keep: &dyn Fn(&str) -> bool,
 ) -> HeaderMap {
     let mut out = HeaderMap::new();
     let Some(list) = raw.and_then(Value::as_array) else {
@@ -108,7 +110,7 @@ pub(crate) fn decode_wire_headers_filtered(
     raw: Option<&Value>,
     drop_headers: &[&str],
 ) -> HeaderMap {
-    decode_wire_headers_where(raw, |name| {
+    decode_wire_headers_where(raw, &|name| {
         !drop_headers.iter().any(|d| d.eq_ignore_ascii_case(name))
     })
 }
@@ -201,12 +203,7 @@ fn redact_observer_cow<'a>(
     text: &'a str,
 ) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
-    let kp_redacted = keypools.redact(text);
-    let mut cur: Cow<'a, str> = if kp_redacted == text {
-        Cow::Borrowed(text)
-    } else {
-        Cow::Owned(kp_redacted)
-    };
+    let mut cur: Cow<'a, str> = keypools.redact_cow(text);
     for secret in extra_secrets {
         if secret.len() >= 4 && cur.contains(*secret) {
             cur = Cow::Owned(cur.replace(*secret, "••••"));

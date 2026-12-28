@@ -116,14 +116,7 @@ impl LoadError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, deser::Deserialize)]
-pub struct AbiSection {
-    pub abi: String,
-    pub wit: String,
-    pub worlds: Vec<String>,
-    #[deser(default)]
-    pub sdk: String,
-}
+pub use zenpie_abi::core::AbiSection;
 
 fn core_val_type(t: &CoreType) -> ValType {
     match t {

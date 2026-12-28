@@ -1,17 +1,15 @@
 use super::model_picker::ModelPickerEntry;
-use super::sheets::model_option_meta_line;
+use super::sheets::{filter_model_entry_indices, model_option_meta_line, sheet_choice_row};
 use super::{AgentUiAction, with_agents_ui};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    bounded_scroll_box, c, hairline_h, label, modal_footer_bar, modal_header_bar,
-    modal_window_sized, pointer_on_hover, scroll_column, segmented_control, state_layer_hover,
-    weight,
+    bounded_scroll_box, c, hairline_h, modal_footer_bar, modal_header_bar, modal_window_sized,
+    scroll_column, segmented_control,
 };
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
-use cpui_icons::IconName;
 use desktop_model::agent_sync::AgentSyncPolicy;
-use desktop_model::tokens::{Palette, type_scale};
+use desktop_model::tokens::Palette;
 use std::collections::BTreeMap;
 
 pub const TIER_MODELS: [(&str, &str); 4] = [
@@ -70,33 +68,6 @@ pub fn open_agent_tier_sheet_state(
     });
 }
 
-fn filtered_entries(state: &AgentTierSheetState) -> Vec<usize> {
-    let terms: Vec<String> = state
-        .filter
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .filter(|s| !s.is_empty())
-        .collect();
-    state
-        .entries
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, entry)| {
-            if terms.is_empty() {
-                return Some(idx);
-            }
-            let hay = format!(
-                "{} {} {} {}",
-                entry.id.to_lowercase(),
-                entry.display_model.to_lowercase(),
-                entry.provider_id.to_lowercase(),
-                entry.provider_label.to_lowercase(),
-            );
-            terms.iter().all(|t| hay.contains(t)).then_some(idx)
-        })
-        .collect()
-}
-
 pub fn render_agent_tier_sheet(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -109,7 +80,7 @@ pub fn render_agent_tier_sheet(
     if !is_open || progress <= 0.0 {
         return false;
     }
-    let Some(mut state) = with_agents_ui(|s| s.tier_sheet.clone()) else {
+    let Some(mut state) = with_agents_ui(|s| s.tier_sheet.take()) else {
         return false;
     };
 
@@ -142,7 +113,7 @@ pub fn render_agent_tier_sheet(
                 ui.text_input(&mut state.filter)
                     .placeholder("搜索模型名称、ID 或供应商…");
 
-                let indices = filtered_entries(&state);
+                let indices = filter_model_entry_indices(&state.entries, &state.filter, |_| true);
                 ui.column()
                     .w_fill()
                     .max_h(360.0)
@@ -151,41 +122,15 @@ pub fn render_agent_tier_sheet(
                     .overflow_hidden()
                     .show(|ui| {
                         bounded_scroll_box(ui, 360.0).show(|ui| {
-                            let auto_selected = current.is_none();
-                            let auto_hover = state_layer_hover(p, auto_selected);
-                            let (_, auto_resp) = ui
-                                .row()
-                                .w_fill()
-                                .px(14.0)
-                                .py(11.0)
-                                .when(auto_selected, |r| r.bg(c(p.primary_container())))
-                                .hover(|s| s.bg(auto_hover))
-                                .items_center()
-                                .justify_between()
-                                .gap(10.0)
-                                .show_with_response(|ui| {
-                                    ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            if auto_selected {
-                                                p.on_primary_container()
-                                            } else {
-                                                p.text_primary
-                                            },
-                                            "自动（跟随主模型）".to_string(),
-                                        )
-                                        .w_fill()
-                                        .font_weight(weight(if auto_selected { 600 } else { 500 }));
-                                    });
-                                    if auto_selected {
-                                        ui.icon(IconName::Check)
-                                            .size(14.0)
-                                            .text_color(c(p.on_primary_container()));
-                                    }
-                                });
-                            pointer_on_hover(ui, &auto_resp);
-                            if auto_resp.clicked() {
+                            if sheet_choice_row(
+                                ui,
+                                p,
+                                current.is_none(),
+                                false,
+                                "自动（跟随主模型）",
+                                None,
+                                true,
+                            ) {
                                 state.selected.remove(tier_key);
                             }
 
@@ -195,59 +140,19 @@ pub fn render_agent_tier_sheet(
                                     entry.matches_model_id(id) || id == &entry.id
                                 });
                                 hairline_h(ui, p);
-                                let hover = state_layer_hover(p, selected);
-                                let mut clicked = false;
-                                ui.key(("tier-model", tier_key, entry.id.as_str()), |ui| {
-                                    let (_, resp) = ui
-                                        .row()
-                                        .w_fill()
-                                        .px(14.0)
-                                        .py(11.0)
-                                        .when(selected, |r| r.bg(c(p.primary_container())))
-                                        .hover(|s| s.bg(hover))
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(10.0)
-                                        .show_with_response(|ui| {
-                                            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
-                                                label(
-                                                    ui,
-                                                    type_scale::SUB,
-                                                    if selected {
-                                                        p.on_primary_container()
-                                                    } else {
-                                                        p.text_primary
-                                                    },
-                                                    entry.display_model.as_str(),
-                                                )
-                                                .w_fill()
-                                                .font_weight(weight(if selected {
-                                                    600
-                                                } else {
-                                                    500
-                                                }));
-                                                let meta = model_option_meta_line(entry);
-                                                label(
-                                                    ui,
-                                                    type_scale::CAPTION,
-                                                    if selected {
-                                                        p.on_primary_container()
-                                                    } else {
-                                                        p.text_secondary
-                                                    },
-                                                    meta,
-                                                )
-                                                .w_fill();
-                                            });
-                                            if selected {
-                                                ui.icon(IconName::Check)
-                                                    .size(14.0)
-                                                    .text_color(c(p.on_primary_container()));
-                                            }
-                                        });
-                                    pointer_on_hover(ui, &resp);
-                                    clicked = resp.clicked();
-                                });
+                                let meta = model_option_meta_line(entry);
+                                let clicked =
+                                    ui.key(("tier-model", tier_key, entry.id.as_str()), |ui| {
+                                        sheet_choice_row(
+                                            ui,
+                                            p,
+                                            selected,
+                                            false,
+                                            &entry.display_model,
+                                            Some(&meta),
+                                            true,
+                                        )
+                                    });
                                 if clicked {
                                     state
                                         .selected
@@ -286,9 +191,7 @@ pub fn render_agent_tier_sheet(
         });
     }
 
-    if close_sheet {
-        with_agents_ui(|s| s.tier_sheet = None);
-    } else {
+    if !close_sheet {
         with_agents_ui(|s| s.tier_sheet = Some(state));
     }
     true
