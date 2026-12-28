@@ -2,8 +2,8 @@
   <h1>
     <img alt="ZenPie" src="assets/banner/zenpie-banner-dotmatrix.png" width="1440">
   </h1>
-  <p><strong>Desktop workspace and local gateway for AI coding tools</strong></p>
-  <p>Centralizes model providers, encrypted API keys, MCP servers, skills, and global rules, with format-preserving config sync for AI coding tools.</p>
+  <p><strong>A lightweight desktop workspace for all your AI tools</strong></p>
+  <p>ZenPie keeps your model providers, API keys, MCP servers, skills, and global rules in one place, and safely writes the config files your AI coding tools read.</p>
   <p>
     <a href="https://zenappdev.com/"><img alt="Official Website" src="https://img.shields.io/badge/Website-zenappdev.com-1C1C21?style=for-the-badge"></a>
     <a href="https://github.com/ZenAppDev/zenpie/releases"><img alt="Download ZenPie" src="https://img.shields.io/badge/Download%20ZenPie-2563EB?style=for-the-badge"></a>
@@ -11,26 +11,38 @@
   </p>
   <p>
     <a href="https://zenappdev.com/">Website</a> ·
-    <a href="#downloads">Downloads</a> ·
-    <a href="#remote-server">Remote server</a> ·
-    <a href="#capabilities">Capabilities</a> ·
+    <a href="#get-started">Get started</a> ·
+    <a href="#remote-docker-server">Remote server</a> ·
     <a href="#architecture">Architecture</a> ·
-    <a href="https://github.com/ZenAppDev/zenpie-plugins">Plugins</a> ·
-    <a href="README-ZH.md">简体中文</a>
+    <a href="https://github.com/ZenAppDev/zenpie-plugins">Plugin catalog</a> ·
+    <a href="README-ZH.md">Chinese (Simplified)</a>
   </p>
 </div>
 
-## Downloads
+## Get started
 
-[Website](https://zenappdev.com/) · [GitHub Releases](https://github.com/ZenAppDev/zenpie/releases)
+### Install ZenPie
 
-| Platform | Artifacts | Format |
+**Windows** and **macOS** ship as a single `zenpie` binary split into independent process modes: `zenpie serve` runs the pure headless gateway and plugins, `zenpie --tray` runs the resident system tray icon and on-demand popover (macOS: menu bar only, no Dock icon), and `zenpie --gui` runs the main window connected to the local gateway (closing the window saves the current page and window position and exits the GUI process, releasing its memory and GPU memory while the tray and gateway stay running).
+
+**Linux** ships both as static musl headless binaries (`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, CLI + `zenpie serve` with no X11, Wayland, or glibc version dependencies) and as the official multi-arch Docker image `ghcr.io/zenappdev/zenpie` for `linux/amd64` and `linux/arm64`.
+
+[Official website](https://zenappdev.com/) · [GitHub Releases](https://github.com/ZenAppDev/zenpie/releases)
+
+| Platform | Package / Image | How to launch |
 | --- | --- | --- |
-| **macOS** (Apple Silicon) | `zenpie-desktop-v<ver>-aarch64-apple-darwin.dmg`<br>`zenpie-gui-v<ver>-aarch64-apple-darwin.dmg`<br>`zenpie-gui-v<ver>-aarch64-apple-darwin.tar.gz`<br>`zenpie-gateway-v<ver>-aarch64-apple-darwin.tar.gz` | Signed & notarized one-shot `ZenPie.app` bundle (`zenpie-gui` + `ZenPieTray.app` + `zenpie` gateway seed), standalone GUI DMG/archive, and standalone `zenpie` gateway binary. |
-| **Windows** (x64, ARM64) | `zenpie-desktop-v<ver>-*-pc-windows-msvc-setup.exe`<br>`zenpie-gui-v<ver>-*-pc-windows-msvc.zip`<br>`zenpie-gateway-v<ver>-*-pc-windows-msvc.zip` | Per-user NSIS installer (`%USERPROFILE%\.zenpie\bin`, `zenpie-gui.exe` + optional `zenpie.exe`, shortcuts, optional user `PATH`, `Uninstall.exe`), standalone GUI ZIP, and standalone `zenpie.exe` gateway ZIP. |
-| **Linux** (x64, ARM64) | `zenpie-gateway-v<ver>-*-unknown-linux-musl.tar.gz`<br>`zenpie-gui-v<ver>-*-unknown-linux-gnu.tar.gz`<br>`ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | Static musl headless `zenpie` gateway binary, glibc `zenpie-gui` desktop binary, and multi-arch Docker gateway image (`linux/amd64`, `linux/arm64`). |
+| **macOS** (Apple Silicon) | `zenpie-v<ver>-aarch64-apple-darwin.dmg`<br>`zenpie-v<ver>-aarch64-apple-darwin.tar.gz` | **Desktop app and CLI.** Drag `ZenPie.app` into Applications and open it (sets `ZENPIE_GUI=1` automatically). In a terminal, run `./zenpie --gui` or `./zenpie serve`. |
+| **Windows** (x64 or ARM64) | `zenpie-v<ver>-*-pc-windows-msvc.zip` | **Desktop app and CLI.** Extract the ZIP and double-click `zenpie.exe`, or run `.\zenpie.exe --gui`. On first launch, a release build installs itself to `%USERPROFILE%\.zenpie\bin\zenpie.exe` and creates Desktop and Start Menu shortcuts. Set `ZENPIE_NO_INSTALL=1` for portable mode. |
+| **Linux** (x64 or ARM64) | `zenpie-v<ver>-*-unknown-linux-musl.tar.gz`<br>`ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | **Headless server and CLI.** Extract the static musl archive and run `./zenpie serve --headless` (supports `./zenpie update apply --yes` and idle auto-updates), or run the Docker image without X11 or Wayland. Pair it with the desktop app on Windows or macOS using a `zenpie://connect?...` pairing URI. |
 
-## Remote server
+### Connect your first AI coding tool
+
+1. **Add a model provider.** Open **Vendors** (`供应商`), install a provider plugin from the official index (reviewing its requested permissions first) or add a custom relay endpoint, and save your API key.
+2. **Turn on takeover.** Open **Agents** (`Agent`), pick the model for any detected AI coding tool, and flip its takeover switch on. Before writing on first takeover, ZenPie previews the exact config diff, backs up your original files while preserving comments and formatting, and restores them losslessly when you switch takeover off. Tools whose switch stays off are never modified.
+
+## Remote Docker server
+
+Run ZenPie on a home NAS, a LAN GPU workstation, or a cloud Linux server:
 
 ```bash
 docker run -d --name zenpie \
@@ -39,50 +51,53 @@ docker run -d --name zenpie \
   ghcr.io/zenappdev/zenpie:latest
 ```
 
-- First boot without `ZENPIE_MASTER_KEY` generates `/data/master.key`, issues an admin key and an API key, and prints a one-time `zenpie://connect?url=...&token=...` pairing URI.
-- `zenpie-gui` switches between local and paired remote `zenpie` gateway instances over `/api/v1/ws`.
-- Key management & autostart CLI:
+- **One-time pairing URI.** On first start, if `ZENPIE_MASTER_KEY` is not set, `zenpie serve` creates `/data/master.key`, issues a **Management Key** and an **AI Access Key**, and prints a single connection box in `docker logs zenpie` containing a `zenpie://connect?url=...&key=...` URI.
+- **Manage the server from your desktop.** Open **Settings → Remote Workspaces** (`设置`), paste the `zenpie://connect?...` pairing URI, and switch between **Local** and remote workspaces to manage providers, keys, routes, plugins, MCPs, and logs while routing local AI calls through the server.
+- **Manage and rotate keys from the CLI.** Run inside the container or against any local gateway:
 
 ```bash
 zenpie key pair --url https://ai.example.com:3626
 zenpie key list
 zenpie key add --api --label laptop
 zenpie key rotate <key-id>
-zenpie autostart enable
-zenpie autostart status
-zenpie autostart disable
 ```
 
-## Capabilities
+## What you can do
 
-- **Unified inference endpoints & KeyPool**: Serves OpenAI Chat (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), Anthropic Messages (`/v1/messages`), Gemini (`/v1beta/models/...`), and same-protocol passthrough (`/v1/embeddings`, `/v1/rerank`, `/v1/images/generations`, `/v1/videos`). Supports multi-key rotation, rate-limit cooldown, `enc:v1:` encryption, browser OAuth 2.1 PKCE, local credential import, and `auto/<model>` cross-provider model grouping.
-- **AI tool takeover**: Adapter plugins write native tool configs with format preservation, diff previews, pre-write backups, rollback history, and full baseline restore on unbind. Untoggled tools are not modified.
-- **MCPs, skills & global rules**: Per-tool assignment matrix for HTTP/SSE/stdio MCP servers (with OAuth 2.1 discovery/PKCE), reflected tool plugins, commit-pinned remote skills, local skills, and `AGENTS.md` global rules. Supports always-on (`static`) and on-demand (`dynamic`) progressive loading (`zenpie_find_tools` / `zenpie_call_tool` and `zenpie-skills`) plus safe automatic skill updates.
-- **Observability, proxy & independent OTA**: Live request phases, usage/cost/quota analytics, trace inspection with context breakdown, named multi-proxy scope routing, and SHA-256 verified idle auto-updates with startup health check and rollback independently for `zenpie` (gateway) and `zenpie-gui` (`ZENPIE_NO_UPDATE=1` disables updates).
-- **Encrypted Git sync**: Full-workspace three-way merge sync via private GitHub repositories (`tools-git-sync` Wasm plugin, direct HTTPS without local `git`). Optional secret sync encrypts provider and remote keys with an isolated 256-bit `SyncKey` (`AES-256-GCM` + `HKDF-SHA256`, `enc:sync:v1:`); machine-local keys, network proxy config, plugin binaries, caches, logs, and native tool configs stay local.
+### Share model providers, rotate keys, and serve unified endpoints
+
+- **Grouped providers, multi-key pools, OAuth, and local credential import.** Providers are grouped by brand with per-provider enable/disable switches and preferred upstream protocol selection. Add multiple API keys for round-robin or priority rotation with automatic rate-limit cooldown, sign in via browser OAuth 2.1 PKCE with local loopback callback, or import existing local client credentials after explicit path confirmation. The `tools-model-catalog` plugin enriches model metadata on demand, and subscription or balance quotas appear in **Usage & Quota** and the system tray.
+- **One set of endpoints for every tool.** The host serves OpenAI Chat (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), Anthropic Messages (`/v1/messages`), Gemini (`/v1beta/models/...`), and same-protocol passthrough baselines (`/v1/embeddings`, `/v1/rerank`, `/v1/images/generations`, `/v1/videos`), while protocol and provider plugins can register additional endpoints. When the inbound format matches upstream, the host forwards request and response bytes unchanged. Smart routing, fallback chains (**Vendors → Fallback Routing**), and cross-protocol translation are handled by `router` and `protocol` plugins, and direct `{provider}/{model}` calls still work without them.
+
+### Control MCPs, skills, and global rules per AI tool
+
+- **One assignment matrix across all tools.** With the `mcp` and `skills` core plugins installed, manage every remote HTTP or local stdio MCP server, reflected `tools` plugin, and `SKILL.md` skill in a full-width matrix. Each column is an installed AI tool; click a cell to toggle a single item, or click a column header to toggle the entire tool. MCP server tool lists stay neatly collapsed behind a disclosure toggle until needed, and hubs deduplicate servers by canonical slugs.
+- **OAuth 2.1 for MCP and progressive loading.** Remote MCP servers support OAuth 2.1 discovery (RFC 9728 / RFC 8414), dynamic client registration (RFC 7591), browser PKCE login, and encrypted token auto-refresh stored in the host KeyPool. Set any item to always-on or load-on-demand so AI tools receive compact tool summaries and fetch full definitions only when needed (`zenpie_find_tools` / `zenpie_call_tool` and `zenpie-skills`).
+- **Curated directories, paste import, and global rules.** Browse plugin-declared MCP and skill catalogs or multi-skill Git repositories on the same page, or paste `mcpServers` JSON, an MCP URL, or an `owner/repo` link. Pasted secrets are masked, remote skills are commit-pinned and reviewed before install, and global `AGENTS.md` instructions are edited in **Global Rules** and synced automatically to every AI tool you have taken over.
+
+### Quiet workbench, live observability, multi-proxy routing, and encrypted sync
+
+- **C2 hybrid desktop ("The Quiet Workbench"), live telemetry, and native menu bar.** Built on a calm neutral OKLCH Light/Dark workspace (Tauri 2 + React 19 + Tailwind CSS 4) anchored by 12-column pixel Agent companions and 4×4 Bayer ordered-dither transitions at 0% idle CPU. Daily glance-and-switch use stays in the zero-WebView native macOS AppKit menu bar popover (`~25 MiB` idle, live routing phases with input/cache telemetry, unified multi-window provider quotas, and a 1-click `Today / 7d / 30d` footer). Inside the 6-page management window (**Agents**, **Vendors**, **Tools**, **Live**, **Usage**, **Settings**), **Live** tracks in-flight request phases (`Routing`, `Thinking`, `ToolCalling`, `Answering`), TPS, TTFT, cache rate, context fill, and inline routing-hop waterfalls; **Usage** renders a 4-cell KPI strip, fixed-slot `24h / 7d / 30d` trends, and Agent/Model/Provider breakdowns. **Settings** manages plugins, multi-proxy routing profiles, encrypted Git sync, and idle auto-updates (disabled in Docker images via `ZENPIE_NO_UPDATE=1`).
+- **Full-workspace sync through your own private GitHub repository.** Sync your complete ZenPie configuration across macOS and Windows: routes, aliases, model and context policies, web search modes, providers, KeyPool layouts, model visibility, MCP servers, middleware/observer pipelines, protocol settings, desired plugin lists, profiles, `AGENTS.md` rules, skill manifests, user-authored local skills, agent sync policies, desktop preferences, and optional remote server lists. When secret sync is enabled, provider API keys (and optional remote server keys) are uploaded inside `secrets/secrets.enc.json` end-to-end encrypted with an isolated 256-bit `SyncKey` (`AES-256-GCM` + `HKDF-SHA256`, `enc:sync:v1:`) and re-sealed with each device's local `MasterKey` on import. Machine-local keys (`master.key`, `sync.key`, `sync-git.token`, local gateway keys, per-agent `Desktop Sync` keys, trust ledgers), `config/network.toml`, plugin binaries, caches, logs, window geometry, and native AI tool config files never leave the device. The `tools-git-sync` Wasm plugin talks HTTPS directly to `api.github.com` and runs three-way merge planning with conflict previews — no local `git` CLI and no third-party sync account needed.
 
 ## Architecture
 
-Workspace layout: `crates/shared/` (`zenpie-abi`, `zenpie-decl`, `zenpie-plugin`, `zenpie-api`, `zenpie-x`, `zenpie-client`), `crates/gateway/` (`zenpie-core`, `zenpie-host`, `zenpie-agent`, `zenpie-gateway`), and `crates/gui/zenpie-gui`.
+| Runtime mode | Responsibilities |
+| --- | --- |
+| **`zenpie --tray`** (`zenpie-desktop`) | Standalone resident tray process: hosts only the native tray icon and on-demand popover/quick-menu views, ensures and supervises the local `zenpie serve` gateway, registers login autostart as `--tray`, and launches or focuses a separate `zenpie --gui` process on demand. On macOS it runs as Accessory (menu bar only, no Dock icon). |
+| **`zenpie --gui`** (`zenpie-desktop`) | Standalone Tauri 2 main-window process (macOS Regular with Dock icon): hosts `AppActor` + `UiSnapshot` (keeping business state, 8s undo timers, and key redaction in Rust) over `zenpie-agent` for local `skills` and `agent` plugins, renders the 6 management pages (**Agents**, **Vendors**, **Tools**, **Live**, **Usage**, **Settings**), applies format-preserving config diffs with backups, and attaches to the local `zenpie serve` gateway (starting it if needed). Closing the main window flushes pending deletions and exits the process so all WebKit XPC helpers are fully reclaimed while the tray and gateway stay running. |
+| **`zenpie serve`** (`zenpie-gateway`) | Serves AI inference APIs and `/mcp` on `:3625` and the key-authenticated management API on `:3626`. The host keeps only foundational primitives: a dynamic protocol table, direct `{provider}/{model}` calls, an `enc:v1:` encrypted KeyPool per provider, and zero-copy passthrough when formats match. Routing, protocol translation, model catalog enrichment, usage recording, and sync merge planning all run in plugins. |
 
-| Component | Package | Responsibilities |
-| --- | --- | --- |
-| `zenpie` | `zenpie-gateway` | Headless gateway daemon and CLI: inference (`:3625`), `/mcp`, key-authenticated WebSocket admin (`/api/v1/ws` on `:3626`), Wasm plugin host (`zenpie-host`), local `skills`/`agent` runtime (`zenpie-agent`), KeyPool, and independent gateway OTA. Zero GUI/tray dependencies. |
-| `zenpie-gui` | `zenpie-gui` | Standalone `cpui` desktop window and resident system tray (`--tray`; embedded `ZenPieTray.app` on macOS). Connects to local or remote `zenpie` gateway over `/api/v1/ws`, renders declarative plugin UIs (`zenpie-decl`), manages local gateway discovery/seeding, and runs independent GUI OTA. Zero gateway runtime dependencies. |
-| `zenpie-client` | `zenpie-client` | Typed external client SDK (`AdminClient`, event stream, `zenpie://connect?...` pairing URI) for connecting custom or third-party GUIs to `zenpie` gateway. |
+## Plugin ecosystem
 
-## Plugins
+- **Installed, Marketplace, and permission diffs.** Switch between **Installed** and **Plugin Marketplace** across seven categories: **All**, **Core Components**, **Model Providers**, **AI Tools**, **Utilities**, **Request Processing**, and **Usage & Analytics**. Every installation and every newly added permission must be explicitly confirmed against a source-bound SHA-256 digest. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins)
+- **Wasm sandbox with a declarative UI contract.** Runnable plugins compile to Core Wasm (`.wasm`) and execute inside a `wasmi` sandbox. Instead of shipping custom GUI code, plugins declare their settings fields, actions, and status views through the `zenpie-decl` contract ([`crates/zenpie-decl/src/lib.rs`](crates/zenpie-decl/src/lib.rs)) so the desktop app renders them natively. [Changelog](CHANGELOG.md)
 
-- Runnable plugins compile to Core Wasm (`.wasm`) under `wasmi` with SHA-256 verification and explicit permission approval.
-- Plugin settings, status views, and actions are declared via [`crates/shared/zenpie-decl/src/lib.rs`](crates/shared/zenpie-decl/src/lib.rs).
-- Official catalog: [ZenAppDev/zenpie-plugins](https://github.com/ZenAppDev/zenpie-plugins) · [Changelog](CHANGELOG.md)
+## Development guide
 
-## Development
+Install Rust `stable` (`1.100.1+`) via `rustup` and Node.js `22+` (for `apps/desktop-ui`). Run `./scripts/dev.sh check` locally (UI wording guard, `oxlint`, `tsc -b`, `vite build`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo nextest run --workspace --locked`); PR CI additionally runs `cargo fmt --all --check`, Linux/Windows workspace tests, and a macOS cross-check.
 
-- Toolchain: Rust `stable`
-- Checks: `cargo fmt --all --check`, `cargo check --workspace`, `cargo clippy --workspace --all-targets`
-- Gateway: `cargo run --locked -p zenpie-gateway --bin zenpie -- --home target/dev-gateway serve`
-- GUI: `cargo run --locked -p zenpie-gui --bin zenpie-gui`
+Build the desktop frontend once (`cd apps/desktop-ui && npm ci && npm run build`), then launch the desktop app with `cargo run --locked -p zenpie -- --gui`, or run the pure-Rust headless gateway without Node/WebView dependencies via `cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve`.
 
 ## License
 

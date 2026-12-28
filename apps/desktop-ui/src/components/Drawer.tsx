@@ -1,0 +1,1738 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ExternalLinkIcon,
+  GlobeIcon,
+  PlusIcon,
+  SearchIcon,
+  Trash2Icon,
+  Undo2Icon,
+  XIcon,
+} from 'lucide-react';
+import { Button } from '@/components/panelui/button';
+import { Checkbox } from '@/components/panelui/checkbox';
+import { Input } from '@/components/panelui/input';
+import { Sheet } from '@/components/panelui/sheet';
+import { Switch } from '@/components/panelui/switch';
+import { AgentPic, BrandLogo } from '../art';
+import { bridge } from '../bridge';
+import { useChanges, useIndexOnce } from '../hooks';
+import { AddToolDrawer } from './AddToolDrawer';
+import { Changes, FileChange } from './Changes';
+import { Waiting } from './Dither';
+import { KitDrawer } from './KitDrawer';
+import { NewAgentDrawer } from './NewAgentDrawer';
+import { Frame, IndexState, Opt, PluginGate } from './PluginGate';
+import { AgentModelPicker, Line, Notice, OfferModelsPicker, Pick, QuotaBar, Seg, Sub } from './shared';
+import { RulesDrawer, ToolDrawer } from './ToolDrawer';
+import { ConfigFieldsList, DeclarativeSettingsForm, ProviderLoginPanel } from './VendorExtras';
+import {
+  buildSettingsPayload,
+  defaultSettingsValuesOf,
+  loginMethodsOf,
+  onboardingFieldsOf,
+  parseHostList,
+  suggestMissingHosts,
+  supportsApiKey,
+} from './vendor-helpers';
+import type { Apply } from './tools-meta';
+import type {
+  AddAddressResult,
+  DrawerState,
+  UiAddable,
+  UiAgent,
+  UiPluginSettings,
+  UiSnapshot,
+  UiVendorRow,
+} from '../types';
+
+const PROTOCOLS: [string, string][] = [
+  ['openai', 'OpenAI'],
+  ['openai_responses', 'Responses'],
+  ['anthropic', 'Anthropic'],
+  ['gemini', 'Gemini'],
+];
+
+const STRATEGIES: [string, string][] = [
+  ['round_robin', '轮询'],
+  ['failover', '故障转移'],
+  ['random', '随机'],
+];
+
+function detectProtocol(address: string): string | null {
+  const lower = address.toLowerCase();
+  if (lower.includes('anthropic')) return 'anthropic';
+  if (lower.includes('googleapis')) return 'gemini';
+  return null;
+}
+
+function backupNote(agent: UiAgent): string {
+  if (agent.takeover !== 'on') return '启用前会备份原始配置，停用后自动还原';
+  return agent.backedUp ? '原始配置已备份，停用后自动还原' : '已启用，停用后自动还原原有配置';
+}
+
+function AgentDrawer({
+  agent,
+  confirming,
+  snapshot,
+  favorites,
+  onFavoritesChange,
+  onChooseModel,
+  onSetEffort,
+  onUpdatePolicy,
+  onTurn,
+  onGoAddVendor,
+  onGoTools,
+}: {
+  agent: UiAgent;
+  confirming?: boolean;
+  snapshot: UiSnapshot;
+  favorites: string[];
+  onFavoritesChange: (favs: string[]) => void;
+  onChooseModel: (modelId: string) => void;
+  onSetEffort: (effort: string | null) => void;
+  onUpdatePolicy: (patch: {
+    yoloMode?: boolean;
+    syncModels?: boolean;
+    syncMcp?: boolean;
+    syncSkills?: boolean;
+    syncRules?: boolean;
+  }) => void;
+  onTurn: (on: boolean) => void;
+  onGoAddVendor: () => void;
+  onGoTools: () => void;
+}) {
+  const vendorQuota = agent.vendorId
+    ? snapshot.vendors.find((v) => v.id === agent.vendorId)?.quota
+    : null;
+
+  const changes = useChanges(agent);
+  const [opened, setOpened] = useState<{ agent: string; path: string } | null>(null);
+  const file = opened?.agent === agent.id ? changes.answer?.find((c) => c.path === opened.path) : undefined;
+  if (file) {
+    return (
+      <Frame
+        title={
+          <span className="flex items-center gap-2">
+            <Button variant="ghost" size="icon-sm" aria-label="返回" className="-ml-2" onClick={() => setOpened(null)}>
+              <ChevronLeftIcon />
+            </Button>
+            <span className="truncate">{file.path.split('/').pop()}</span>
+          </span>
+        }
+        sub={<span className="font-mono text-[12px]">{file.path}</span>}
+      >
+        <FileChange key={file.path} change={file} />
+      </Frame>
+    );
+  }
+
+  const scopeLine = (
+    <Line n="接管范围" tall>
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-y-1.5">
+          {(
+            [
+              ['模型', agent.syncModels, 'syncModels'],
+              ['MCP', agent.syncMcp, 'syncMcp'],
+              ['技能', agent.syncSkills, 'syncSkills'],
+              ['规则', agent.syncRules, 'syncRules'],
+            ] as const
+          ).map(([label, checked, field]) => (
+            <label key={field} className="mr-3 flex items-center gap-1.5 text-[14px]">
+              <Checkbox
+                checked={checked}
+                label={label}
+                onCheckedChange={(val) => onUpdatePolicy({ [field]: Boolean(val) })}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        {agent.on ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            data-t="agent-go-tools"
+            className="-ml-2.5 w-fit text-muted-foreground"
+            onClick={onGoTools}
+          >
+            管理规则与工具
+            <ChevronRightIcon className="size-3.5 opacity-60" />
+          </Button>
+        ) : null}
+      </div>
+    </Line>
+  );
+
+  const hasAnyScope = agent.syncModels || agent.syncMcp || agent.syncSkills || agent.syncRules;
+  const needsVendorForModel = !agent.on && agent.syncModels && snapshot.choices.length === 0;
+
+  const settings = (
+    <>
+      <Line n="模型">
+        <AgentModelPicker
+          agent={agent}
+          snapshot={snapshot}
+          outline
+          favorites={favorites}
+          onFavoritesChange={onFavoritesChange}
+          onChooseModel={onChooseModel}
+          onSetEffort={onSetEffort}
+          onAddVendor={onGoAddVendor}
+        />
+      </Line>
+      {agent.efforts.length > 0 ? (
+        <Line n="思考强度">
+          <Seg
+            label="思考强度"
+            t="eff"
+            v={agent.effort ?? agent.efforts[0]?.value ?? ''}
+            opts={agent.efforts.map((e) => [e.value, e.label])}
+            on={(val) => onSetEffort(val)}
+          />
+        </Line>
+      ) : null}
+      {vendorQuota ? (
+        <Line n="额度">
+          <div className="w-48">
+            <QuotaBar quota={vendorQuota} />
+          </div>
+        </Line>
+      ) : null}
+      <Line n="自动批准">
+        <Switch
+          data-t="yolo"
+          checked={agent.yoloMode}
+          aria-label="自动批准"
+          onCheckedChange={(checked) => onUpdatePolicy({ yoloMode: checked })}
+        />
+        <span className={`text-[13px] ${agent.yoloMode ? 'text-warning' : 'text-muted-foreground'}`}>
+          编辑文件、运行命令时不再询问
+        </span>
+      </Line>
+      {scopeLine}
+    </>
+  );
+
+  const replacedEndpoints =
+    !agent.on && changes.answer
+      ? Array.from(
+          new Set(
+            changes.answer
+              .map((c) => c.replacedEndpoint)
+              .filter((ep): ep is string => Boolean(ep)),
+          ),
+        )
+      : [];
+
+  return (
+    <Frame
+      pic={
+        <span className="mr-1">
+          <AgentPic id={agent.canonicalId} icon={agent.icon} w={28} s={agent.on ? agent.phase : 'off'} stage />
+        </span>
+      }
+      title={agent.name}
+      sub={agent.on ? agent.statusText : confirming ? '核对以下变更后启用' : '未启用'}
+      foot={
+        agent.on ? (
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              data-t="turn-off"
+              loading={agent.takeover === 'restoring'}
+              className="-ml-2 text-muted-foreground hover:text-destructive"
+              onClick={() => onTurn(false)}
+            >
+              停用并还原
+            </Button>
+            <span className="truncate text-[12px] text-muted-foreground">{backupNote(agent)}</span>
+          </>
+        ) : (
+          <>
+            <span className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
+              <Undo2Icon className="size-3.5 shrink-0" />
+              <span className="truncate">{backupNote(agent)}</span>
+            </span>
+            <Button
+              className="ml-auto shrink-0"
+              data-t="turn-on"
+              disabled={!agent.detected || !hasAnyScope}
+              loading={agent.takeover === 'applying'}
+              onClick={() => onTurn(true)}
+            >
+              启用
+            </Button>
+          </>
+        )
+      }
+    >
+      {agent.on ? settings : scopeLine}
+      {needsVendorForModel ? (
+        <Notice
+          tone="muted"
+          action={
+            <Button size="sm" variant="secondary" className="-my-1.5" onClick={onGoAddVendor}>
+              添加供应商
+            </Button>
+          }
+        >
+          尚未配置供应商，可添加供应商，或取消勾选模型以仅同步工具与规则
+        </Notice>
+      ) : replacedEndpoints.length > 0 ? (
+        <Notice tone="warn">
+          检测到当前配置已指向外部网关（{replacedEndpoints.join('、')}），启用后将备份并切换至 ZenPie，停用时自动还原
+        </Notice>
+      ) : null}
+      <Sub>{agent.on ? '配置文件变更' : '启用后的配置文件变更'}</Sub>
+      <Changes asked={changes} onOpen={(path) => setOpened({ agent: agent.id, path })} />
+    </Frame>
+  );
+}
+
+function VendorDrawer({
+  row,
+  marks,
+  isLocalWorkspace,
+  hideAccounts,
+  onOfferModels,
+  onAddKey,
+  onSetStrategy,
+  onSaveAddress,
+  onScheduleRemove,
+  onSnapshot,
+  onOpenExternalUrl,
+  onClose,
+}: {
+  row: UiVendorRow;
+  marks: Record<string, string>;
+  isLocalWorkspace: boolean;
+  hideAccounts: boolean;
+  onOfferModels: (models: string[], on: boolean) => void;
+  onAddKey: (key: string) => Promise<void>;
+  onSetStrategy: (strategy: string) => void;
+  onSaveAddress: (name: string, address: string, protocol: string) => Promise<void>;
+  onScheduleRemove: (keyId: number | null, label: string) => void;
+  onSnapshot: (snap: UiSnapshot) => void;
+  onOpenExternalUrl: (url: string) => void;
+  onClose: () => void;
+}) {
+  const addrLabel = row.address?.label ?? '';
+  const addrUrl = row.address?.baseUrl ?? '';
+  const addrProto = row.address?.protocol ?? 'openai';
+  const addrSig = `${row.plugin}|${row.id}|${addrLabel}|${addrUrl}|${addrProto}`;
+
+  const loginMethods = useMemo(
+    () => loginMethodsOf(row.authMethods, isLocalWorkspace),
+    [row.authMethods, isLocalWorkspace],
+  );
+  const canApiKey = useMemo(() => supportsApiKey(row.authMethods), [row.authMethods]);
+  const hasLogin = loginMethods.length > 0;
+  const isKeylessPlugin = row.keyless && !row.address;
+  const showOptionalKey = isKeylessPlugin && canApiKey;
+
+  const [typingKey, setTypingKey] = useState(
+    row.keys.length === 0 && !row.address && !isKeylessPlugin && canApiKey && !hasLogin,
+  );
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [loadedSettings, setLoadedSettings] = useState<{
+    plugin: string;
+    data: UiPluginSettings | null;
+  } | null>(null);
+  const pluginSettings =
+    !row.address && loadedSettings?.plugin === row.plugin && loadedSettings.data?.fields.length
+      ? loadedSettings.data
+      : null;
+  const [keyInput, setKeyInput] = useState('');
+  const [fromSig, setFromSig] = useState(addrSig);
+  const [name, setName] = useState(addrLabel);
+  const [address, setAddress] = useState(addrUrl);
+  const [protocol, setProtocol] = useState(addrProto);
+  const [sending, setSending] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const savedTimerRef = useRef<number | null>(null);
+
+  if (fromSig !== addrSig) {
+    setFromSig(addrSig);
+    setName(addrLabel);
+    setAddress(addrUrl);
+    setProtocol(addrProto);
+    setSavedNotice(false);
+    setProblem(null);
+    setLoggingIn(false);
+  }
+
+  useEffect(() => {
+    if (row.address) return;
+    let cancelled = false;
+    void bridge
+      .vendorLoadSettings(row.plugin)
+      .then((data) => {
+        if (!cancelled) setLoadedSettings({ plugin: row.plugin, data });
+      })
+      .catch(() => {
+        if (!cancelled) setLoadedSettings({ plugin: row.plugin, data: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [row.plugin, row.address]);
+
+  useEffect(
+    () => () => {
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    },
+    [],
+  );
+
+  const submitKey = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!keyInput.trim() || sending) return;
+    setSending(true);
+    setProblem(null);
+    try {
+      await onAddKey(keyInput.trim());
+      setKeyInput('');
+      setTypingKey(false);
+    } catch (err) {
+      setProblem(String(err));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const commitAddress = async (nextName = name, nextAddr = address, nextProto = protocol) => {
+    if (!row.address) return;
+    const tName = nextName.trim();
+    const tAddr = nextAddr.trim();
+    if (!tName || !tAddr) {
+      setProblem('名称与地址不能为空');
+      return;
+    }
+    if (
+      tName === row.address.label &&
+      tAddr === row.address.baseUrl &&
+      nextProto === row.address.protocol
+    ) {
+      setProblem(null);
+      return;
+    }
+    try {
+      setProblem(null);
+      await onSaveAddress(tName, tAddr, nextProto);
+      setSavedNotice(true);
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = window.setTimeout(() => {
+        savedTimerRef.current = null;
+        setSavedNotice(false);
+      }, 2000);
+    } catch (err) {
+      setProblem(String(err));
+    }
+  };
+
+  return (
+    <Frame
+      pic={<BrandLogo hint={row.name} w={26} marks={marks} />}
+      title={row.name}
+      sub={[row.plan, row.fetchState === 'waiting' ? '正在获取模型' : ''].filter(Boolean).join(' · ')}
+      foot={
+        <>
+          <Button
+            variant="ghost"
+            size="sm"
+            data-t="remove-vendor"
+            className="-ml-2 text-destructive hover:text-destructive"
+            onClick={() => {
+              onScheduleRemove(null, row.title);
+              onClose();
+            }}
+          >
+            <Trash2Icon className="size-4" />
+            删除
+          </Button>
+          {row.usedByAgentIds.length > 0 ? (
+            <span className="truncate text-[12px] text-muted-foreground">
+              {row.usedByAgentIds.length} 个 Agent 正在使用
+            </span>
+          ) : null}
+        </>
+      }
+    >
+      {row.fetchState === 'failed' ? (
+        <Notice
+          tone="danger"
+          action={
+            <Button
+              size="sm"
+              variant="secondary"
+              data-t="vendor-retry-models"
+              className="-my-1.5"
+              onClick={() => void bridge.vendorRefreshModels(row.plugin, row.id).then(onSnapshot)}
+            >
+              重试
+            </Button>
+          }
+        >
+          {row.fetchError || '无法获取模型'}
+        </Notice>
+      ) : null}
+      {row.models.length > 0 ? (
+        <Line n="模型">
+          <OfferModelsPicker vendor={row} marks={marks} outline onChange={onOfferModels} />
+        </Line>
+      ) : null}
+      {row.quota ? (
+        <Line n="额度">
+          <div className="w-48">
+            <QuotaBar quota={row.quota} />
+          </div>
+        </Line>
+      ) : null}
+
+      {(!isKeylessPlugin || row.keys.length > 0 || typingKey) ? (
+        <>
+          <Sub>{hasLogin && !canApiKey ? '已登录账号' : showOptionalKey ? '可选 API 密钥' : 'API 密钥'}</Sub>
+          {row.keys.map((k, idx) => {
+            const rawName = k.label.trim() || k.masked;
+            const displayName = hideAccounts
+              ? `${hasLogin && !canApiKey ? '已隐藏账号' : '已隐藏密钥'} #${idx + 1}`
+              : rawName;
+            const badState =
+              k.cooldownSecs && k.cooldownSecs > 0
+                ? `${k.cooldownSecs} 秒后重试`
+                : k.health === 'invalid'
+                  ? '无效'
+                  : null;
+            return (
+              <div key={k.id} className="flex min-h-11 items-center gap-2 border-b">
+                <span className="min-w-0 flex-1 truncate" title={hideAccounts ? undefined : displayName}>
+                  {displayName}
+                </span>
+                {k.label.trim() ? (
+                  <span className="text-[13px] text-muted-foreground tabular-nums">
+                    {hideAccounts ? '••••' : k.masked}
+                  </span>
+                ) : null}
+                {badState ? <span className="text-[13px] text-destructive">{badState}</span> : null}
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`删除密钥 ${displayName}`}
+                  className="text-muted-foreground hover:text-destructive"
+                  onClick={() => onScheduleRemove(k.id, displayName)}
+                >
+                  <Trash2Icon className="size-3.5" />
+                </Button>
+              </div>
+            );
+          })}
+
+          {hasLogin ? (
+            loggingIn ? (
+              <div className="pt-1">
+                <ProviderLoginPanel
+                  plugin={row.plugin}
+                  provider={row.id}
+                  methods={row.authMethods}
+                  isLocalWorkspace={isLocalWorkspace}
+                  onOpenExternalUrl={onOpenExternalUrl}
+                  onSuccess={(snap) => {
+                    onSnapshot(snap);
+                    setLoggingIn(false);
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="-ml-2 text-muted-foreground"
+                  onClick={() => setLoggingIn(false)}
+                >
+                  取消登录
+                </Button>
+              </div>
+            ) : (
+              <Opt t="add-login-account" icon={<PlusIcon className="size-4" />} onClick={() => setLoggingIn(true)}>
+                登录新账号
+              </Opt>
+            )
+          ) : null}
+
+          {canApiKey ? (
+            typingKey ? (
+              <form className="flex items-center gap-2 py-2.5" onSubmit={submitKey}>
+                <Input
+                  autoFocus
+                  data-t="key"
+                  type="password"
+                  placeholder="sk-…"
+                  aria-label="新密钥"
+                  autoComplete="off"
+                  value={keyInput}
+                  onChange={(e) => setKeyInput(e.target.value)}
+                />
+                <Button type="submit" data-t="save-key" disabled={!keyInput.trim()} loading={sending}>
+                  添加
+                </Button>
+              </form>
+            ) : (
+              <Opt t="type-key" icon={<PlusIcon className="size-4" />} onClick={() => setTypingKey(true)}>
+                {showOptionalKey ? '添加可选密钥' : '添加密钥'}
+              </Opt>
+            )
+          ) : null}
+        </>
+      ) : null}
+
+      {row.keys.length > 1 ? (
+        <Line n="调度策略">
+          <Seg
+            label="调度策略"
+            t="strategy"
+            v={row.strategy || 'failover'}
+            opts={STRATEGIES}
+            on={onSetStrategy}
+          />
+        </Line>
+      ) : null}
+
+      {pluginSettings && !row.address ? (
+        <DeclarativeSettingsForm
+          plugin={row.plugin}
+          provider={row.id}
+          settings={pluginSettings}
+          onSaved={(snap) => {
+            onSnapshot(snap);
+            void bridge
+              .vendorLoadSettings(row.plugin)
+              .then((data) => setLoadedSettings({ plugin: row.plugin, data }))
+              .catch(() => {});
+          }}
+        />
+      ) : null}
+
+      {showOptionalKey && row.keys.length === 0 && !typingKey ? (
+        <div className="pt-2">
+          <Opt t="type-key" icon={<PlusIcon className="size-4" />} onClick={() => setTypingKey(true)}>
+            添加可选 API 密钥
+          </Opt>
+        </div>
+      ) : null}
+
+      {row.address ? (
+        <>
+          <div className="flex items-baseline justify-between">
+            <Sub>连接设置 · 自动保存</Sub>
+            {savedNotice ? <span className="text-[12px] text-success">已保存</span> : null}
+          </div>
+          <Line n="名称">
+            <Input
+              aria-label="名称"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onBlur={() => void commitAddress()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) void commitAddress();
+              }}
+            />
+          </Line>
+          <Line n="地址">
+            <Input
+              aria-label="地址"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              onBlur={() => void commitAddress()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) void commitAddress();
+              }}
+            />
+          </Line>
+          <Line n="协议">
+            <Pick
+              label="协议"
+              t="protocol"
+              v={protocol}
+              opts={PROTOCOLS}
+              on={(val) => {
+                setProtocol(val);
+                void commitAddress(name, address, val);
+              }}
+            />
+          </Line>
+        </>
+      ) : null}
+
+      {problem ? <Notice tone="danger">{problem}</Notice> : null}
+    </Frame>
+  );
+}
+
+function NewVendorDrawer({
+  snapshot,
+  forAgent,
+  onSyncIndex,
+  onLookInto,
+  onConfirmInstall,
+  onClearGetting,
+  onAddKey,
+  onAddAddress,
+  onSnapshot,
+  onOpenVendor,
+  onOpenExternalUrl,
+}: {
+  snapshot: UiSnapshot;
+  forAgent?: string;
+  onSyncIndex: () => void;
+  onLookInto: (id: string) => void;
+  onConfirmInstall: () => void;
+  onClearGetting: () => void;
+  onAddKey: (plugin: string, id: string, key: string) => Promise<void>;
+  onAddAddress: (
+    template: string,
+    name: string,
+    address: string,
+    protocol: string,
+    key: string,
+  ) => Promise<AddAddressResult>;
+  onSnapshot: (snap: UiSnapshot) => void;
+  onOpenVendor: (plugin: string, id: string) => void;
+  onOpenExternalUrl: (url: string) => void;
+}) {
+  const isLocalWorkspace = snapshot.workspace.active === 'local';
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<
+    | { kind: 'plugin'; id: string; isAnyAddress: boolean; fallback: Extract<UiAddable, { kind: 'plugin' }> }
+    | { kind: 'ready'; plugin: string; fallback: Extract<UiAddable, { kind: 'ready' }> }
+    | { kind: 'address'; id: string; isAnyAddress: boolean; fallback: Extract<UiAddable, { kind: 'address' }> }
+    | null
+  >(null);
+  const [planIndex, setPlanIndex] = useState<number | null>(null);
+  const [setupMode, setSetupMode] = useState<'login' | 'api_key'>('login');
+  const [loadedSettings, setLoadedSettings] = useState<{
+    plugin: string;
+    data: UiPluginSettings | null;
+  } | null>(null);
+  const [onboardingValues, setOnboardingValues] = useState<Record<string, unknown>>({});
+  const [onboardingHosts, setOnboardingHosts] = useState('');
+  const [onboardingSig, setOnboardingSig] = useState('');
+  const [name, setName] = useState('');
+  const [address, setAddress] = useState('');
+  const [protocol, setProtocol] = useState('openai');
+  const [protocolPicked, setProtocolPicked] = useState(false);
+  const [keyInput, setKeyInput] = useState('');
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [clearGettingTick, setClearGettingTick] = useState(0);
+
+  useIndexOnce(snapshot, onSyncIndex);
+
+  // Derive live `chosen` from latest snapshot so async updates (e.g. plans/authMethods) never go stale.
+  const chosen: UiAddable | null = useMemo(() => {
+    if (!selected) return null;
+    if (selected.kind === 'plugin') {
+      if (selected.isAnyAddress && snapshot.anyAddress?.kind === 'plugin') return snapshot.anyAddress;
+      return (
+        snapshot.addable.find((a) => a.kind === 'plugin' && a.id === selected.id) ??
+        selected.fallback
+      );
+    }
+    if (selected.kind === 'ready') {
+      return (
+        snapshot.addable.find((a) => a.kind === 'ready' && a.plugin === selected.plugin) ??
+        selected.fallback
+      );
+    }
+    if (selected.isAnyAddress && snapshot.anyAddress?.kind === 'address') return snapshot.anyAddress;
+    return (
+      snapshot.addable.find((a) => a.kind === 'address' && a.id === selected.id) ??
+      selected.fallback
+    );
+  }, [selected, snapshot.addable, snapshot.anyAddress]);
+
+  const selectChoice = (choice: UiAddable) => {
+    if (choice.kind === 'plugin') {
+      setSelected({
+        kind: 'plugin',
+        id: choice.id,
+        isAnyAddress: choice.isAnyAddress,
+        fallback: choice,
+      });
+    } else if (choice.kind === 'ready') {
+      setSelected({ kind: 'ready', plugin: choice.plugin, fallback: choice });
+    } else {
+      setSelected({
+        kind: 'address',
+        id: choice.id,
+        isAnyAddress: choice.isAnyAddress,
+        fallback: choice,
+      });
+    }
+    setProblem(null);
+    setKeyInput('');
+    setProtocolPicked(false);
+    setLoadedSettings(null);
+    setOnboardingSig('');
+    if (choice.kind === 'address') {
+      setProtocol(choice.protocol || 'openai');
+      setName(choice.id ? choice.label : '');
+      setAddress(choice.id ? choice.baseUrl : '');
+    } else {
+      setName('');
+      setAddress('');
+      setProtocol('openai');
+    }
+    if (choice.kind === 'ready') {
+      setPlanIndex(choice.plans.length === 1 ? 0 : null);
+      const firstPlan = choice.plans[0];
+      const firstMethod = firstPlan?.authMethods[0]?.id;
+      const preferLogin =
+        firstPlan !== undefined &&
+        loginMethodsOf(firstPlan.authMethods, isLocalWorkspace).length > 0 &&
+        firstMethod !== 'api_key';
+      setSetupMode(preferLogin ? 'login' : 'api_key');
+    } else {
+      setPlanIndex(null);
+    }
+  };
+
+  // If a plugin we were installing finished starting, advance automatically to its setup or vendor drawer.
+  const activeRow =
+    chosen?.kind === 'plugin' ? snapshot.vendors.find((v) => v.plugin === chosen.id) : undefined;
+  const readyChoice =
+    chosen?.kind === 'plugin' && !activeRow
+      ? chosen.isAnyAddress
+        ? snapshot.anyAddress
+        : snapshot.addable.find((a) => a.kind === 'ready' && a.plugin === chosen.id)
+      : null;
+
+  if (readyChoice && readyChoice.kind !== 'plugin') {
+    selectChoice(readyChoice);
+    setClearGettingTick((n) => n + 1);
+  }
+
+  useEffect(() => {
+    if (clearGettingTick > 0) onClearGetting();
+  }, [clearGettingTick, onClearGetting]);
+
+  useEffect(() => {
+    if (!activeRow) return;
+    onClearGetting();
+    onOpenVendor(activeRow.plugin, activeRow.id);
+  }, [activeRow, onClearGetting, onOpenVendor]);
+
+  const activePlan =
+    chosen?.kind === 'ready' && planIndex !== null ? chosen.plans[planIndex] : null;
+  const activeReadyPlugin = chosen?.kind === 'ready' ? chosen.plugin : null;
+  const settingsReady = !activeReadyPlugin || loadedSettings?.plugin === activeReadyPlugin;
+  const pluginSettings =
+    activeReadyPlugin && loadedSettings?.plugin === activeReadyPlugin ? loadedSettings.data : null;
+
+  useEffect(() => {
+    if (!activeReadyPlugin) return;
+    let cancelled = false;
+    void bridge
+      .vendorLoadSettings(activeReadyPlugin)
+      .then((data) => {
+        if (!cancelled) setLoadedSettings({ plugin: activeReadyPlugin, data });
+      })
+      .catch(() => {
+        if (!cancelled) setLoadedSettings({ plugin: activeReadyPlugin, data: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeReadyPlugin]);
+
+  const currentOnboardingSig = pluginSettings
+    ? `${pluginSettings.plugin}:${pluginSettings.module}:${JSON.stringify(pluginSettings.values)}:${pluginSettings.grantedHosts.join(',')}`
+    : '';
+  if (currentOnboardingSig && onboardingSig !== currentOnboardingSig && pluginSettings) {
+    setOnboardingSig(currentOnboardingSig);
+    setOnboardingValues(defaultSettingsValuesOf(pluginSettings));
+    setOnboardingHosts(pluginSettings.grantedHosts.join(', '));
+  }
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return snapshot.addable;
+    return snapshot.addable.filter((item) => {
+      const label = item.kind === 'address' ? item.label : item.name;
+      const id = item.kind === 'ready' ? item.plugin : item.id;
+      return `${label} ${id}`.toLowerCase().includes(q);
+    });
+  }, [snapshot.addable, query]);
+
+  const handleBack = () => {
+    setSelected(null);
+    setProblem(null);
+    onClearGetting();
+  };
+
+  const handleSubmit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!chosen || sending) return;
+    if (chosen.kind === 'ready') {
+      const plan = planIndex !== null ? chosen.plans[planIndex] : null;
+      if (!plan) {
+        setProblem('请选择套餐');
+        return;
+      }
+      if (!keyInput.trim()) {
+        setProblem('请填写密钥');
+        return;
+      }
+      const extraFields = onboardingFieldsOf(pluginSettings, false);
+      let settingsPayload: Record<string, unknown> | null = null;
+      let settingsHosts: string[] | null = null;
+      if (pluginSettings && extraFields.length > 0) {
+        const built = buildSettingsPayload(pluginSettings.fields, extraFields, onboardingValues);
+        if (built.ok === false) {
+          setProblem(built.error);
+          return;
+        }
+        const hasAllowHosts = extraFields.some((f) => f.kind === 'allow_hosts');
+        const hosts = hasAllowHosts ? parseHostList(onboardingHosts) : null;
+        if (hosts) {
+          const missing = suggestMissingHosts(
+            extraFields,
+            onboardingValues,
+            hosts,
+            pluginSettings.manifestHosts,
+          );
+          if (missing.length > 0 && hosts.length === 0) {
+            setProblem(`请先放行主机 ${missing[0]}`);
+            return;
+          }
+        }
+        settingsPayload = built.payload;
+        settingsHosts = hosts;
+      }
+      setSending(true);
+      setProblem(null);
+      try {
+        if (pluginSettings && settingsPayload) {
+          const nextSnap = await bridge.vendorSaveSettings({
+            plugin: plan.plugin,
+            provider: plan.id,
+            module: pluginSettings.module,
+            values: settingsPayload,
+            grantedHosts: settingsHosts,
+          });
+          onSnapshot(nextSnap);
+        }
+        await onAddKey(plan.plugin, plan.id, keyInput.trim());
+        onOpenVendor(plan.plugin, plan.id);
+      } catch (err) {
+        setProblem(String(err));
+      } finally {
+        setSending(false);
+      }
+    } else if (chosen.kind === 'address') {
+      setSending(true);
+      setProblem(null);
+      try {
+        const res = await onAddAddress(chosen.id, name, address, protocol, keyInput);
+        onOpenVendor(res.plugin, res.id);
+      } catch (err) {
+        setProblem(String(err));
+      } finally {
+        setSending(false);
+      }
+    }
+  };
+
+  if (!chosen) {
+    return (
+      <Frame
+        title="添加供应商"
+        sub={forAgent ? `添加后将预览并启用 ${forAgent}` : undefined}
+        foot={
+          snapshot.anyAddress ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-t="any-address"
+              className="-ml-2"
+              onClick={() => selectChoice(snapshot.anyAddress!)}
+            >
+              <GlobeIcon className="size-4" />
+              {snapshot.anyAddress.kind === 'address'
+                ? snapshot.anyAddress.label
+                : snapshot.anyAddress.name}
+            </Button>
+          ) : undefined
+        }
+      >
+        <div className="py-1.5">
+          <Input.Group size="sm">
+            <Input.Addon>
+              <SearchIcon className="size-4" />
+            </Input.Addon>
+            <Input
+              autoFocus
+              data-t="vendor-search"
+              placeholder="搜索"
+              aria-label="搜索供应商"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && filtered[0]) {
+                  selectChoice(filtered[0]);
+                }
+              }}
+            />
+          </Input.Group>
+        </div>
+
+        <div className="mt-1">
+          {filtered.map((item) => {
+            const label = item.kind === 'address' ? item.label : item.name;
+            const key =
+              item.kind === 'ready'
+                ? `ready:${item.plugin}`
+                : `${item.kind}:${item.id || item.kind}`;
+            const end =
+              item.kind === 'plugin'
+                ? item.paused
+                  ? '已停用'
+                  : undefined
+                : item.kind === 'address'
+                  ? '地址'
+                  : item.plans.every((p) => p.keyless)
+                    ? '设置'
+                    : item.plans.every((p) => !supportsApiKey(p.authMethods))
+                      ? '登录'
+                      : '密钥';
+            return (
+              <Opt
+                key={key}
+                t={`v:${label}`}
+                icon={
+                  <BrandLogo
+                    hint={label}
+                    w={22}
+                    marks={snapshot.marks}
+                    globeFallback={item.kind !== 'ready' && item.isAnyAddress}
+                  />
+                }
+                end={end}
+                onClick={() => selectChoice(item)}
+              >
+                {label}
+              </Opt>
+            );
+          })}
+
+          <IndexState snapshot={snapshot} what="供应商" onSyncIndex={onSyncIndex} />
+          {filtered.length === 0 && !snapshot.indexMissing ? (
+            <p className="px-1 py-4 text-[13px] text-muted-foreground">无匹配结果</p>
+          ) : null}
+        </div>
+      </Frame>
+    );
+  }
+
+  const titleLabel = chosen.kind === 'address' ? chosen.label : chosen.name;
+  const headerTitle = (
+    <span className="flex items-center gap-2">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="返回"
+        className="-ml-2"
+        onClick={handleBack}
+      >
+        <ChevronLeftIcon />
+      </Button>
+      <BrandLogo
+        hint={titleLabel}
+        w={24}
+        marks={snapshot.marks}
+        globeFallback={chosen.kind !== 'ready' && chosen.isAnyAddress}
+      />
+      <span className="truncate">{titleLabel}</span>
+    </span>
+  );
+
+  if (chosen.kind === 'plugin') {
+    return (
+      <PluginGate
+        id={chosen.id}
+        paused={chosen.paused}
+        title={headerTitle}
+        snapshot={snapshot}
+        onLookInto={onLookInto}
+        onConfirmInstall={onConfirmInstall}
+      />
+    );
+  }
+
+  const activeLoginMethods = activePlan
+    ? loginMethodsOf(activePlan.authMethods, isLocalWorkspace)
+    : [];
+  const activeCanApiKey = activePlan ? supportsApiKey(activePlan.authMethods) : true;
+  const activeKeyless = Boolean(activePlan?.keyless);
+  const onboardingFields = onboardingFieldsOf(pluginSettings, activeKeyless);
+  const useLoginFlow =
+    chosen.kind === 'ready' &&
+    !activeKeyless &&
+    activeLoginMethods.length > 0 &&
+    (!activeCanApiKey || setupMode === 'login');
+  const waitingSettingsBeforeLogin = chosen.kind === 'ready' && useLoginFlow && !settingsReady;
+  const hideFormSubmit = chosen.kind === 'ready' && (activeKeyless || useLoginFlow);
+
+  return (
+    <form className="flex min-h-0 flex-1 flex-col" onSubmit={handleSubmit}>
+      <Frame
+        title={headerTitle}
+        foot={
+          hideFormSubmit ? undefined : (
+            <Button type="submit" className="ml-auto" data-t="add-vendor-submit" loading={sending}>
+              添加
+            </Button>
+          )
+        }
+      >
+        {chosen.kind === 'ready' ? (
+          <>
+            {chosen.plans.length > 1 ? (
+              <Line n="套餐">
+                <div className="flex flex-col gap-2 py-1">
+                  {chosen.plans.map((p, idx) => (
+                    <label key={`${p.plugin}:${p.id}`} className="flex items-center gap-2 text-[14px]">
+                      <input
+                        type="radio"
+                        name="vendor-plan"
+                        className="accent-primary"
+                        checked={planIndex === idx}
+                        onChange={() => {
+                          setPlanIndex(idx);
+                          setProblem(null);
+                          const hasLogin = loginMethodsOf(p.authMethods, isLocalWorkspace).length > 0;
+                          const canKey = supportsApiKey(p.authMethods);
+                          const preferLogin =
+                            hasLogin &&
+                            (!canKey || (!keyInput.trim() && p.authMethods[0]?.id !== 'api_key'));
+                          setSetupMode(preferLogin ? 'login' : 'api_key');
+                        }}
+                      />
+                      <span>{p.name || p.id}</span>
+                    </label>
+                  ))}
+                </div>
+              </Line>
+            ) : null}
+
+            {activeKeyless ? (
+              pluginSettings ? (
+                <DeclarativeSettingsForm
+                  plugin={activePlan!.plugin}
+                  provider={activePlan!.id}
+                  settings={pluginSettings}
+                  submitLabel="保存并启用"
+                  showTitle={false}
+                  showTestButton={false}
+                  onSaved={(snap) => {
+                    onSnapshot(snap);
+                    onOpenVendor(activePlan!.plugin, activePlan!.id);
+                  }}
+                />
+              ) : (
+                <Waiting label="正在加载连接设置" />
+              )
+            ) : (
+              <>
+                {activeLoginMethods.length > 0 && activeCanApiKey ? (
+                  <div className="py-1.5">
+                    <Seg
+                      label="接入方式"
+                      t="setup-mode"
+                      v={setupMode}
+                      opts={[
+                        ['login', '账号登录'],
+                        ['api_key', 'API 密钥'],
+                      ]}
+                      on={(val) => {
+                        setSetupMode(val === 'api_key' ? 'api_key' : 'login');
+                        setProblem(null);
+                      }}
+                    />
+                  </div>
+                ) : null}
+
+                {useLoginFlow && activePlan ? (
+                  waitingSettingsBeforeLogin ? (
+                    <Waiting label="正在加载登录配置" />
+                  ) : (
+                    <ProviderLoginPanel
+                      plugin={activePlan.plugin}
+                      provider={activePlan.id}
+                      methods={activePlan.authMethods}
+                      isLocalWorkspace={isLocalWorkspace}
+                      preLoginSettings={pluginSettings}
+                      preLoginFields={onboardingFields}
+                      onSettingsSaved={(snap) => {
+                        onSnapshot(snap);
+                        void bridge
+                          .vendorLoadSettings(activePlan.plugin)
+                          .then((data) => setLoadedSettings({ plugin: activePlan.plugin, data }))
+                          .catch(() => {});
+                      }}
+                      onOpenExternalUrl={onOpenExternalUrl}
+                      onSuccess={(snap) => {
+                        onSnapshot(snap);
+                        onOpenVendor(activePlan.plugin, activePlan.id);
+                      }}
+                    />
+                  )
+                ) : (
+                  <>
+                    {!settingsReady ? (
+                      <Waiting label="正在加载配置" />
+                    ) : onboardingFields.length > 0 && pluginSettings && activePlan ? (
+                      <div className="pb-1">
+                        <ConfigFieldsList
+                          fields={onboardingFields}
+                          values={onboardingValues}
+                          hostsText={onboardingHosts}
+                          manifestHosts={pluginSettings.manifestHosts}
+                          allowPrivateNetwork={pluginSettings.allowPrivateNetwork}
+                          onValueChange={(k, v) =>
+                            setOnboardingValues((prev) => ({ ...prev, [k]: v }))
+                          }
+                          onHostsChange={setOnboardingHosts}
+                        />
+                      </div>
+                    ) : null}
+                    <Line n="密钥">
+                      <Input
+                        autoFocus={onboardingFields.length === 0}
+                        data-t="key"
+                        type="password"
+                        placeholder="sk-…"
+                        aria-label="密钥"
+                        autoComplete="off"
+                        value={keyInput}
+                        onChange={(e) => setKeyInput(e.target.value)}
+                      />
+                    </Line>
+                    {activePlan?.console ? (
+                      <div className="py-3">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="-ml-2 text-muted-foreground"
+                          onClick={() => onOpenExternalUrl(activePlan.console!)}
+                        >
+                          获取密钥
+                          <ExternalLinkIcon className="size-3.5" />
+                        </Button>
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </>
+            )}
+          </>
+        ) : (
+          <>
+            <Line n="名称">
+              <Input
+                autoFocus={!chosen.id}
+                aria-label="名称"
+                placeholder="名称"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </Line>
+            <Line n="地址">
+              <Input
+                autoFocus={Boolean(chosen.id)}
+                aria-label="地址"
+                placeholder="https://"
+                value={address}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAddress(val);
+                  if (!chosen.id && !protocolPicked) {
+                    setProtocol(detectProtocol(val) ?? 'openai');
+                  }
+                }}
+              />
+            </Line>
+            <Line n="密钥">
+              <Input
+                data-t="key"
+                type="password"
+                placeholder="sk-…"
+                aria-label="密钥"
+                autoComplete="off"
+                value={keyInput}
+                onChange={(e) => setKeyInput(e.target.value)}
+              />
+            </Line>
+            <Line n="协议">
+              <Pick
+                label="协议"
+                t="protocol"
+                v={protocol}
+                opts={PROTOCOLS}
+                on={(val) => {
+                  setProtocol(val);
+                  setProtocolPicked(true);
+                }}
+              />
+            </Line>
+          </>
+        )}
+        {problem ? <Notice tone="danger">{problem}</Notice> : null}
+      </Frame>
+    </form>
+  );
+}
+
+/** How long the drawer takes to leave, and how long it waits for what it was asked to show. */
+const LEAVE_MS = 260;
+const WAIT_MS = 4000;
+const FLOATING_OVERLAY_SELECTOR =
+  '[data-slot="select-content"],[data-slot="model-picker-content"],[data-slot="dialog-content"],[role="menu"],[role="listbox"]';
+
+interface HeldDrawer {
+  key: string;
+  /** Took the place of something else in the open drawer. */
+  swapped: boolean;
+  drawer: NonNullable<DrawerState>;
+  snapshot: UiSnapshot;
+}
+
+function StandalonePluginDrawer({
+  id,
+  title,
+  snapshot,
+  onLookInto,
+  onConfirmInstall,
+  onClearGetting,
+  onInstalled,
+  onClose,
+}: {
+  id: string;
+  title: string;
+  snapshot: UiSnapshot;
+  onLookInto: (id: string) => void;
+  onConfirmInstall: () => void;
+  onClearGetting: () => void;
+  onInstalled?: (id: string) => void;
+  onClose: () => void;
+}) {
+  const installedPlugin = snapshot.plugins.find((p) => p.id === id) ?? null;
+  const isActive =
+    Boolean(installedPlugin?.enabled) ||
+    (snapshot.usageStatus?.pluginId === id && Boolean(snapshot.usageStatus.available)) ||
+    (snapshot.router.pluginId === id && snapshot.router.active);
+  const paused = Boolean(installedPlugin && !installedPlugin.enabled);
+
+  useEffect(() => {
+    if (!isActive) return;
+    onClearGetting();
+    onInstalled?.(id);
+    onClose();
+  }, [isActive, id, onClearGetting, onInstalled, onClose]);
+
+  useEffect(() => () => onClearGetting(), [onClearGetting]);
+
+  return (
+    <PluginGate
+      id={id}
+      paused={paused}
+      title={title}
+      snapshot={snapshot}
+      onLookInto={onLookInto}
+      onConfirmInstall={onConfirmInstall}
+    />
+  );
+}
+
+export function DrawerHost({
+  drawer,
+  snapshot,
+  forAgent,
+  favorites,
+  onFavoritesChange,
+  onClose,
+  apply,
+  onExtView,
+  onGoTools,
+  onOpenDrawer,
+  onChooseModel,
+  onSetEffort,
+  onUpdatePolicy,
+  onTurn,
+  onOfferModels,
+  onAddKey,
+  onSetStrategy,
+  onSaveAddress,
+  onAddAddress,
+  onScheduleRemove,
+  onSnapshot,
+  onSyncIndex,
+  onLookInto,
+  onConfirmInstall,
+  onClearGetting,
+  onPluginInstalled,
+  onOpenExternalUrl,
+  rulesPendingLeave,
+  onRulesDirtyChange,
+  onLeaveRules,
+}: {
+  drawer: DrawerState;
+  snapshot: UiSnapshot;
+  /** The agent that is waiting for its first vendor. */
+  forAgent?: string;
+  favorites: string[];
+  onFavoritesChange: (favs: string[]) => void;
+  onClose: () => void;
+  apply: Apply;
+  onExtView: (view: string) => void;
+  onGoTools: () => void;
+  onOpenDrawer: (next: DrawerState) => void;
+  onChooseModel: (pluginId: string, modelId: string) => void;
+  onSetEffort: (pluginId: string, effort: string | null) => void;
+  onUpdatePolicy: (
+    pluginId: string,
+    patch: {
+      yoloMode?: boolean;
+      syncModels?: boolean;
+      syncMcp?: boolean;
+      syncSkills?: boolean;
+      syncRules?: boolean;
+    },
+  ) => void;
+  onTurn: (pluginId: string, on: boolean) => void;
+  onOfferModels: (plugin: string, id: string, models: string[], on: boolean) => void;
+  onAddKey: (plugin: string, id: string, key: string) => Promise<void>;
+  onSetStrategy: (plugin: string, pool: string, strategy: string) => void;
+  onSaveAddress: (
+    plugin: string,
+    id: string,
+    name: string,
+    address: string,
+    protocol: string,
+  ) => Promise<void>;
+  onAddAddress: (
+    template: string,
+    name: string,
+    address: string,
+    protocol: string,
+    key: string,
+  ) => Promise<AddAddressResult>;
+  onScheduleRemove: (plugin: string, id: string, keyId: number | null, label: string) => void;
+  onSnapshot: (snap: UiSnapshot) => void;
+  onSyncIndex: () => void;
+  onLookInto: (id: string) => void;
+  onConfirmInstall: () => void;
+  onClearGetting: () => void;
+  onPluginInstalled?: (id: string) => void;
+  onOpenExternalUrl: (url: string) => void;
+  rulesPendingLeave?: boolean;
+  onRulesDirtyChange?: (dirty: boolean) => void;
+  onLeaveRules?: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const outside = useRef<HTMLElement | null>(null);
+  const overlayOnPointerDownRef = useRef(false);
+
+  const dismissDrawer = useCallback(() => {
+    onClose();
+    if (box.current?.contains(document.activeElement)) {
+      outside.current?.focus({ preventScroll: true });
+    }
+  }, [onClose]);
+
+  const openVendor = useCallback(
+    (plugin: string, id: string) => onOpenDrawer({ kind: 'vendor', plugin, id }),
+    [onOpenDrawer],
+  );
+
+  const renderDrawer = (
+    target: NonNullable<DrawerState>,
+    snap: UiSnapshot,
+  ): { key: string; body: ReactNode } | null => {
+    if (target.kind === 'agent') {
+      const agent = snap.agents.find((a) => a.id === target.id);
+      if (!agent) return null;
+      return {
+        key: `agent:${agent.id}`,
+        body: (
+          <AgentDrawer
+            agent={agent}
+            confirming={target.confirming}
+            snapshot={snap}
+            favorites={favorites}
+            onFavoritesChange={onFavoritesChange}
+            onChooseModel={(modelId) => onChooseModel(agent.id, modelId)}
+            onSetEffort={(effort) => onSetEffort(agent.id, effort)}
+            onUpdatePolicy={(patch) => onUpdatePolicy(agent.id, patch)}
+            onTurn={(on) => onTurn(agent.id, on)}
+            onGoAddVendor={() => onOpenDrawer({ kind: 'new-vendor' })}
+            onGoTools={onGoTools}
+          />
+        ),
+      };
+    }
+    if (target.kind === 'vendor') {
+      const row = snap.vendors.find((v) => v.plugin === target.plugin && v.id === target.id);
+      if (!row) return null;
+      return {
+        key: `vendor:${row.plugin}:${row.id}`,
+        body: (
+          <VendorDrawer
+            row={row}
+            marks={snap.marks}
+            isLocalWorkspace={snap.workspace.active === 'local'}
+            hideAccounts={snap.prefs.hideAccounts}
+            onOfferModels={(models, on) => onOfferModels(row.plugin, row.id, models, on)}
+            onAddKey={(k) => onAddKey(row.plugin, row.id, k)}
+            onSetStrategy={(strategy) => onSetStrategy(row.plugin, row.pool, strategy)}
+            onSaveAddress={(n, a, p) => onSaveAddress(row.plugin, row.id, n, a, p)}
+            onScheduleRemove={(keyId, label) => onScheduleRemove(row.plugin, row.id, keyId, label)}
+            onSnapshot={onSnapshot}
+            onOpenExternalUrl={onOpenExternalUrl}
+            onClose={onClose}
+          />
+        ),
+      };
+    }
+    if (target.kind === 'new-agent') {
+      return {
+        key: `new-agent:${target.id ?? ''}`,
+        body: (
+          <NewAgentDrawer
+            snapshot={snap}
+            start={target.id}
+            onSyncIndex={onSyncIndex}
+            onLookInto={onLookInto}
+            onConfirmInstall={onConfirmInstall}
+            onClearGetting={onClearGetting}
+            onClose={onClose}
+          />
+        ),
+      };
+    }
+    if (target.kind === 'kit') {
+      const kit = snap.kits.find((k) => k.id === target.id);
+      if (!kit && target.id) return null;
+      return {
+        key: `kit:${target.id ?? ''}`,
+        body: <KitDrawer snapshot={snap} kit={kit} apply={apply} onView={onExtView} onClose={onClose} />,
+      };
+    }
+    if (target.kind === 'ext') {
+      const ext = snap.extensions.find((e) => e.key === target.key);
+      if (!ext) return null;
+      return {
+        key: `ext:${ext.key}`,
+        body:
+          ext.kind === 'rules' ? (
+            <RulesDrawer
+              ext={ext}
+              snapshot={snap}
+              apply={apply}
+              pendingLeave={rulesPendingLeave}
+              onDirtyChange={onRulesDirtyChange}
+              onLeave={onLeaveRules}
+            />
+          ) : (
+            <ToolDrawer
+              ext={ext}
+              snapshot={snap}
+              apply={apply}
+              onClose={onClose}
+              onOpenExternalUrl={onOpenExternalUrl}
+            />
+          ),
+      };
+    }
+    if (target.kind === 'new-ext') {
+      return {
+        key: 'new-ext',
+        body: (
+          <AddToolDrawer
+            snapshot={snap}
+            start={target.paths}
+            onSyncIndex={onSyncIndex}
+            onLookInto={onLookInto}
+            onConfirmInstall={onConfirmInstall}
+            onClearGetting={onClearGetting}
+            onView={onExtView}
+            onOpenDrawer={onOpenDrawer}
+            onClose={onClose}
+          />
+        ),
+      };
+    }
+    if (target.kind === 'new-vendor') {
+      return {
+        key: 'new-vendor',
+        body: (
+          <NewVendorDrawer
+            snapshot={snap}
+            forAgent={forAgent}
+            onSyncIndex={onSyncIndex}
+            onLookInto={onLookInto}
+            onConfirmInstall={onConfirmInstall}
+            onClearGetting={onClearGetting}
+            onAddKey={onAddKey}
+            onAddAddress={onAddAddress}
+            onSnapshot={onSnapshot}
+            onOpenVendor={openVendor}
+            onOpenExternalUrl={onOpenExternalUrl}
+          />
+        ),
+      };
+    }
+    return {
+      key: `plugin:${target.id}`,
+      body: (
+        <StandalonePluginDrawer
+          id={target.id}
+          title={target.title}
+          snapshot={snap}
+          onLookInto={onLookInto}
+          onConfirmInstall={onConfirmInstall}
+          onClearGetting={onClearGetting}
+          onInstalled={onPluginInstalled}
+          onClose={dismissDrawer}
+        />
+      ),
+    };
+  };
+
+  const active = drawer ? renderDrawer(drawer, snapshot) : null;
+  const [held, setHeld] = useState<HeldDrawer | null>(null);
+
+  if (
+    active &&
+    drawer &&
+    (!held || held.key !== active.key || held.snapshot !== snapshot || held.drawer !== drawer)
+  ) {
+    setHeld({
+      key: active.key,
+      swapped: held !== null && (held.swapped || held.key !== active.key),
+      drawer,
+      snapshot,
+    });
+  }
+
+  const empty = active === null;
+  const asked = drawer !== null;
+  useEffect(() => {
+    if (!empty || held === null) return;
+    const timer = window.setTimeout(
+      () => {
+        setHeld(null);
+        if (asked) onClose();
+      },
+      asked ? WAIT_MS : LEAVE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [empty, held, asked, onClose]);
+
+  const fallback = !active && held ? renderDrawer(held.drawer, held.snapshot) : null;
+  const shown = active
+    ? {
+        key: active.key,
+        body: active.body,
+        swapped: held !== null && (held.swapped || held.key !== active.key),
+      }
+    : fallback && held
+      ? { key: held.key, body: fallback.body, swapped: held.swapped }
+      : null;
+  const open = asked && shown !== null;
+
+  useEffect(() => {
+    const onFocus = (e: FocusEvent) => {
+      if (e.target instanceof HTMLElement && !box.current?.contains(e.target)) outside.current = e.target;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        open &&
+        e.key === 'Escape' &&
+        !e.defaultPrevented &&
+        !document.querySelector(FLOATING_OVERLAY_SELECTOR)
+      ) {
+        dismissDrawer();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('focusin', onFocus);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('focusin', onFocus);
+    };
+  }, [open, dismissDrawer]);
+
+  return (
+    <>
+      <div
+        data-slot="drawer-backdrop"
+        data-open={open ? '' : undefined}
+        aria-hidden="true"
+        className="drawer-backdrop absolute inset-x-0 top-[62px] bottom-0 z-20 bg-foreground/[0.035] dark:bg-black/25"
+        onPointerDown={() => {
+          overlayOnPointerDownRef.current = Boolean(document.querySelector(FLOATING_OVERLAY_SELECTOR));
+        }}
+        onClick={() => {
+          if (overlayOnPointerDownRef.current) {
+            overlayOnPointerDownRef.current = false;
+            return;
+          }
+          dismissDrawer();
+        }}
+      />
+      <div
+        ref={box}
+        data-open={open ? '' : undefined}
+        inert={!open}
+        className="drawer pointer-events-none absolute inset-y-0 right-0 z-30 flex w-[440px] max-w-full p-2"
+      >
+        <Sheet side="right">
+          <Sheet.Content
+            inline
+            showClose={false}
+            role="dialog"
+            aria-labelledby={open ? 'drawer-title' : undefined}
+            aria-label={open ? undefined : '配置'}
+            data-panel={open ? drawer?.kind : undefined}
+            className="w-full max-w-none rounded-[20px]"
+          >
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="关闭"
+              data-t="close"
+              className="absolute top-6 right-3 z-10"
+              onClick={dismissDrawer}
+            >
+              <XIcon />
+            </Button>
+            {shown ? (
+              <div
+                key={shown.key}
+                data-swapped={shown.swapped ? '' : undefined}
+                className="drawer-body flex min-h-0 flex-1 flex-col"
+              >
+                {shown.body}
+              </div>
+            ) : null}
+          </Sheet.Content>
+        </Sheet>
+      </div>
+    </>
+  );
+}
