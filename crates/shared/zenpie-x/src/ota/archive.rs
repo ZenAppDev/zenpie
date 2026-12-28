@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use crate::archive::{
     ArchiveError, ExtractTarget, STREAM_CHUNK_BYTES, TarGzExtractOptions, extract_tar_gz_with,
 };
-#[cfg(windows)]
-use crate::archive::{copy_limited_with_sha256, validate_dir_path, validate_relative_path};
+#[cfg(any(windows, test))]
+use crate::archive::{
+    MAX_ZIP_CENTRAL_DIR_BYTES, copy_limited_with_sha256, validate_dir_path, validate_relative_path,
+};
 
 use super::{AssetFamily, MAX_CHECKSUM_BYTES, OtaError, io_path};
 
@@ -133,10 +135,12 @@ fn extract_tar_gz(
 ) -> Result<Vec<ExtractedBinary>, OtaError> {
     let file = File::open(archive_path).map_err(|e| io_path(archive_path, e))?;
     let mut seen = BTreeSet::new();
+    let max_files = expected.len().max(1);
     let options = TarGzExtractOptions {
+        max_files: Some(max_files),
         max_file_bytes: Some(max_binary_bytes),
+        max_total_bytes: Some(max_binary_bytes.saturating_mul(max_files as u64)),
         sync_files: true,
-        ..TarGzExtractOptions::default()
     };
     let summary = extract_tar_gz_with(BufReader::new(file), &options, |rel| {
         let Some(name) = rel.file_name().and_then(|n| n.to_str()) else {
@@ -179,14 +183,14 @@ fn extract_tar_gz(
         .collect()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn read_le<const N: usize>(buf: &[u8], off: usize) -> Result<[u8; N], OtaError> {
     buf.get(off..off + N)
         .and_then(|s| s.try_into().ok())
         .ok_or_else(|| OtaError::UnsafeArchive("zip 头部越界".into()))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn extract_zip(
     archive_path: &Path,
     expected: &BTreeSet<&str>,
@@ -213,6 +217,12 @@ fn extract_zip(
     let entry_count = u16::from_le_bytes(read_le(&tail, eocd_pos + 10)?) as usize;
     let cd_size = u32::from_le_bytes(read_le(&tail, eocd_pos + 12)?) as usize;
     let cd_offset = u32::from_le_bytes(read_le(&tail, eocd_pos + 16)?) as u64;
+    if cd_size > MAX_ZIP_CENTRAL_DIR_BYTES {
+        return Err(OtaError::SizeLimitExceeded {
+            what: "zip 中央目录".into(),
+            limit: MAX_ZIP_CENTRAL_DIR_BYTES as u64,
+        });
+    }
     if cd_offset.saturating_add(cd_size as u64) > file_len {
         return Err(OtaError::UnsafeArchive("zip 中央目录越界".into()));
     }
@@ -304,4 +314,37 @@ fn extract_zip(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom, Write};
+
+    #[test]
+    fn ota_extract_zip_rejects_oversized_central_directory() {
+        let dir = std::env::temp_dir().join(format!("zenpie-ota-zip-cd-{}", crate::unique_stamp()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let zip_path = dir.join("oversize-cd.zip");
+        let cd_size: u32 = (MAX_ZIP_CENTRAL_DIR_BYTES as u32) + 1024;
+        let mut f = File::create(&zip_path).expect("create");
+        f.set_len(u64::from(cd_size) + 22).expect("len");
+        f.seek(SeekFrom::Start(u64::from(cd_size))).expect("seek");
+        let mut eocd = [0u8; 22];
+        eocd[0..4].copy_from_slice(b"PK\x05\x06");
+        eocd[10..12].copy_from_slice(&1u16.to_le_bytes());
+        eocd[12..16].copy_from_slice(&cd_size.to_le_bytes());
+        eocd[16..20].copy_from_slice(&0u32.to_le_bytes());
+        f.write_all(&eocd).expect("write eocd");
+        drop(f);
+
+        let expected = BTreeSet::from(["zenpie.exe"]);
+        let err = extract_zip(&zip_path, &expected, &dir, 1024)
+            .expect_err("OTA zip extraction must reject >16 MiB central directory");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(err, OtaError::SizeLimitExceeded { .. }),
+            "expected SizeLimitExceeded, got {err:?}"
+        );
+    }
 }
