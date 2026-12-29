@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-use std::fs;
 use std::time::Duration;
 
 use zenpie_host::Capabilities;
@@ -9,11 +8,10 @@ use zenpie_host::wasm::{
     validate_storage_key,
 };
 use zenpie_verify::TempDir;
-use zenpie_x::ota::archive::{parse_checksum_sidecar, sha256_file};
-use zenpie_x::ota::replace::apply_manifest_with_options;
+use zenpie_x::ota::archive::parse_checksum_sidecar;
 use zenpie_x::ota::{
-    AssetFamily, BlockedVersions, DEFAULT_DOWNLOAD_BASE, OtaError, OtaLock, OtaStatus,
-    PendingBinary, PendingHealth, PendingManifest, validate_download_url,
+    AssetFamily, BlockedVersions, DEFAULT_DOWNLOAD_BASE, OtaLock, OtaStatus, PendingHealth,
+    validate_download_url,
 };
 
 fn cas_frame(expected_ver: u64, payload: &[u8]) -> Vec<u8> {
@@ -294,7 +292,12 @@ fn ota_url_checksum_lock_and_blocklist_invariants() {
 #[cfg(unix)]
 #[test]
 fn ota_failed_startup_rolls_back_binary_and_blocks_version() {
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    use zenpie_x::ota::archive::sha256_file;
+    use zenpie_x::ota::replace::apply_manifest_with_options;
+    use zenpie_x::ota::{OtaError, PendingBinary, PendingManifest};
 
     let tmp = TempDir::new("ota-rollback");
     let family = AssetFamily::Gateway;
