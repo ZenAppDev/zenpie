@@ -451,12 +451,10 @@ impl Instance {
                     }
                     let now = Instant::now();
                     if streaming {
-                        let writers_empty = self
-                            .store
-                            .data()
-                            .scope
-                            .as_ref()
-                            .is_none_or(|s| lock(&s.bodies).active_writers_compact().is_empty());
+                        let writers_empty =
+                            self.store.data().scope.as_ref().is_none_or(|s| {
+                                lock(&s.bodies).active_writers_compact().is_empty()
+                            });
                         if writers_empty {
                             let nw = *no_writer_deadline
                                 .get_or_insert_with(|| now + opts.no_writer_grace);

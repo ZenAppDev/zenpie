@@ -102,9 +102,7 @@ pub fn extract_localhost_callback_target(
             query.split('&').find_map(|pair| {
                 let (k, v) = pair.split_once('=')?;
                 k.eq_ignore_ascii_case("redirect_uri")
-                    .then(|| {
-                        parse_localhost_redirect_uri(&crate::federation::percent_decode(v))
-                    })
+                    .then(|| parse_localhost_redirect_uri(&crate::federation::percent_decode(v)))
                     .flatten()
             })
         })?;

@@ -194,8 +194,10 @@ fn resolve_launch(
     } else {
         entry.agent_key_id.as_str()
     };
-    let secret =
-        zenpie_gateway::gateway::agents::sync::keys::read_agent_key_secret(&dirs.data, key_lookup_id);
+    let secret = zenpie_gateway::gateway::agents::sync::keys::read_agent_key_secret(
+        &dirs.data,
+        key_lookup_id,
+    );
     if needs_key && secret.is_none() {
         return LaunchResolution::Passthrough { bin_path };
     }

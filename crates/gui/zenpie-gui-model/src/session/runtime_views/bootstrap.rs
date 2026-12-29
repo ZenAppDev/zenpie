@@ -41,9 +41,9 @@ fn apply_bootstrap_sync(
         let _ = tx.send(Update::CatalogIcons(dto.catalog_icons));
     }
     if let Some(ota) = dto.ota {
-        let _ = tx.send(Update::GatewayOta(
-            crate::updater::ota_snapshot_from_dto(ota),
-        ));
+        let _ = tx.send(Update::GatewayOta(crate::updater::ota_snapshot_from_dto(
+            ota,
+        )));
     }
     let _ = tx.send(Update::InFlightSnapshot(dto.inflight));
     let inference_url = crate::federation::normalize_http_url(&dto.status.inference_addr);
@@ -194,29 +194,20 @@ async fn fetch_bootstrap_curated_meta(
     let (mcp_meta, skills_meta, proto_meta, custom_presets) = tokio::join!(
         async {
             match active_mcp.as_deref() {
-                Some(pid) => {
-                    crate::session::plugin_ui::fetch_mcp_curated_meta(admin, pid).await
-                }
+                Some(pid) => crate::session::plugin_ui::fetch_mcp_curated_meta(admin, pid).await,
                 None => Default::default(),
             }
         },
         async {
             match active_skills.as_deref() {
-                Some(pid) => {
-                    crate::session::plugin_ui::fetch_skills_curated_meta(admin, pid).await
-                }
+                Some(pid) => crate::session::plugin_ui::fetch_skills_curated_meta(admin, pid).await,
                 None => Default::default(),
             }
         },
         async {
             match active_proto_pid.as_deref() {
                 Some(pid) => {
-                    crate::session::plugin_ui::fetch_protocol_meta(
-                        admin,
-                        pid,
-                        &inference_url,
-                    )
-                    .await
+                    crate::session::plugin_ui::fetch_protocol_meta(admin, pid, &inference_url).await
                 }
                 None => (None, None),
             }
@@ -224,8 +215,7 @@ async fn fetch_bootstrap_curated_meta(
         async {
             match custom_pid.as_deref() {
                 Some(pid) => {
-                    crate::session::plugin_ui::fetch_custom_provider_presets(admin, pid)
-                        .await
+                    crate::session::plugin_ui::fetch_custom_provider_presets(admin, pid).await
                 }
                 None => None,
             }
@@ -271,9 +261,9 @@ pub(crate) fn apply_monitor_dto(
         .map(|f| f.request_id.clone())
         .collect();
     if let Some(ota) = dto.ota {
-        let _ = tx.send(Update::GatewayOta(
-            crate::updater::ota_snapshot_from_dto(ota),
-        ));
+        let _ = tx.send(Update::GatewayOta(crate::updater::ota_snapshot_from_dto(
+            ota,
+        )));
     }
     let rows: Vec<_> = dto
         .agents

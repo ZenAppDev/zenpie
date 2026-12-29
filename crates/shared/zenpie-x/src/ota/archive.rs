@@ -3,12 +3,12 @@ use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(windows, test))]
+use crate::archive::extract_zip_with;
 use crate::archive::{
     ArchiveError, ExtractOptions, ExtractSummary, ExtractTarget, STREAM_CHUNK_BYTES,
     extract_tar_gz_with,
 };
-#[cfg(any(windows, test))]
-use crate::archive::extract_zip_with;
 
 use super::{AssetFamily, MAX_CHECKSUM_BYTES, OtaError, io_path};
 

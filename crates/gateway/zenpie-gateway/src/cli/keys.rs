@@ -2,12 +2,12 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use zenpie_gateway::gateway::ipc::InitialBootstrap;
 use deser::Serialize;
 use zenpie_api::NewKeyResponse;
 use zenpie_api::pairing::PairingUri;
 use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord, GatewayConfig};
 use zenpie_core::crypto::{MasterKey, generate_secret, hash_secret};
+use zenpie_gateway::gateway::ipc::InitialBootstrap;
 use zenpie_x::json::{Value, json};
 
 use super::{IpcError, dirs, fail, print_json, try_ipc};

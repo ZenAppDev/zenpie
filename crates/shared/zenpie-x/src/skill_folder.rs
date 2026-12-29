@@ -677,7 +677,11 @@ fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
         .read_to_end(&mut buf)
         .map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
     if buf.len() > max_bytes {
-        return Err(format!("文件 {} 超过 {} 字节上限", path.display(), max_bytes));
+        return Err(format!(
+            "文件 {} 超过 {} 字节上限",
+            path.display(),
+            max_bytes
+        ));
     }
     Ok(buf)
 }

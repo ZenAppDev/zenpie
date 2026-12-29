@@ -111,8 +111,7 @@ impl Default for TrayStatusSummary {
     }
 }
 
-pub const TRAY_CONTEXT_PRESETS: &[(&str, u64)] =
-    crate::context_presets::TRAY_CONTEXT_PRESETS;
+pub const TRAY_CONTEXT_PRESETS: &[(&str, u64)] = crate::context_presets::TRAY_CONTEXT_PRESETS;
 
 pub use crate::context_presets::matches_context_cap_preset;
 

@@ -167,8 +167,7 @@ pub async fn federated_traces(admin: &AdminClient, nodes: &[DesktopNodeRecord]) 
             join_set.spawn(async move { (idx, remotes.trace_request(&req_id).await) });
         }
     }
-    let mut linked_by_idx: Vec<Vec<crate::client::NodeTrace>> =
-        vec![Vec::new(); entries.len()];
+    let mut linked_by_idx: Vec<Vec<crate::client::NodeTrace>> = vec![Vec::new(); entries.len()];
     while let Some(res) = join_set.join_next().await {
         if let Ok((idx, linked)) = res
             && let Some(slot) = linked_by_idx.get_mut(idx)

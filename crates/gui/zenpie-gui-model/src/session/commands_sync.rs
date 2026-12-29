@@ -18,9 +18,7 @@ use super::views::{
 use super::worker::{ActiveGateway, WorkspaceRuntime};
 use super::{Command, LogSource, Update};
 use crate::client::AdminClient;
-use crate::local_gateway::{
-    inspect_gateway_cli, install_gateway_cli, uninstall_gateway_cli,
-};
+use crate::local_gateway::{inspect_gateway_cli, install_gateway_cli, uninstall_gateway_cli};
 
 async fn refresh_after_remote_sync(
     rt: &mut WorkspaceRuntime,

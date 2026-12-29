@@ -85,11 +85,8 @@ impl AdminClient {
         plugin_id: &str,
         req: &AgentPreviewChangesRequest,
     ) -> Result<AgentPreviewChangesResponse, ClientError> {
-        self.post(
-            &paths::agent_preview_changes(&encode_query(plugin_id)),
-            req,
-        )
-        .await
+        self.post(&paths::agent_preview_changes(&encode_query(plugin_id)), req)
+            .await
     }
 
     pub async fn models_detailed(&self) -> Result<Vec<InferenceModelItem>, ClientError> {

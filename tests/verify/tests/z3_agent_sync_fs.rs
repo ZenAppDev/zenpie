@@ -18,7 +18,8 @@ use zenpie_x::json::json;
 #[test]
 fn agent_ownership_defaults_to_private() {
     assert_eq!(AgentOwnershipMode::default(), AgentOwnershipMode::Private);
-    let policy: AgentSyncPolicy = zenpie_x::json::from_str("{}").expect("deserialize default policy");
+    let policy: AgentSyncPolicy =
+        zenpie_x::json::from_str("{}").expect("deserialize default policy");
     assert_eq!(policy.mode, AgentOwnershipMode::Private);
 }
 

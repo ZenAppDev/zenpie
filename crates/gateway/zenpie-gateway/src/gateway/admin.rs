@@ -767,8 +767,7 @@ mod tests {
         let gw = crate::gateway::state::test_support::new_test_gateway_local("admin-c1-loopback");
         let remote_addr: SocketAddr = "192.168.1.50:54321".parse().expect("parse remote addr");
 
-        let router =
-            super::super::local_import::admin_routes().with_state(Arc::clone(&gw.shared));
+        let router = super::super::local_import::admin_routes().with_state(Arc::clone(&gw.shared));
         let mut req = HttpRequest::builder()
             .method("POST")
             .uri(paths::LOCAL_IMPORT_PROBE)
@@ -781,7 +780,10 @@ mod tests {
             .expect("build local import req");
         req.extensions_mut().insert(ConnectInfo(remote_addr));
 
-        let resp = router.oneshot(req).await.expect("oneshot local import route");
+        let resp = router
+            .oneshot(req)
+            .await
+            .expect("oneshot local import route");
         assert_eq!(
             resp.status(),
             StatusCode::FORBIDDEN,

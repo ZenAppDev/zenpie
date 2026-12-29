@@ -123,9 +123,7 @@ async fn gateway_enforces_dual_plane_auth_and_serves_ws_mux_rpc() {
     let mut wire = Vec::new();
     wire.push(WS_ENVELOPE_RAW);
     wire.extend_from_slice(&encode_ws_client_frame(&rpc));
-    ws.send(WsMessage::Binary(wire))
-        .await
-        .expect("send ws rpc");
+    ws.send(WsMessage::Binary(wire)).await.expect("send ws rpc");
 
     let mut got_status_rpc = false;
     for _ in 0..8 {

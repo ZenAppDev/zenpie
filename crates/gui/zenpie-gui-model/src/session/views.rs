@@ -320,9 +320,7 @@ pub async fn fetch_agent_rows(admin: &AdminClient) -> Vec<LiveAgentRow> {
     rows
 }
 
-pub fn rules_snapshot_from_dto(
-    dto: AgentRulesDto,
-) -> crate::agent_sync::GlobalRulesSnapshot {
+pub fn rules_snapshot_from_dto(dto: AgentRulesDto) -> crate::agent_sync::GlobalRulesSnapshot {
     let bytes = dto.content.len();
     crate::agent_sync::GlobalRulesSnapshot {
         path: PathBuf::from("~/.zenpie/config/AGENTS.md"),

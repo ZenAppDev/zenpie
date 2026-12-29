@@ -457,7 +457,13 @@ mod tests {
             .write(plugin, "too-big", &oversized)
             .expect_err("oversized persistent value must fail");
         assert_eq!(err.code, ErrorCode::QuotaExhausted);
-        assert!(!tmp.path().join(plugin).join("data").join("too-big").exists());
+        assert!(
+            !tmp.path()
+                .join(plugin)
+                .join("data")
+                .join("too-big")
+                .exists()
+        );
 
         let chunk = vec![b'a'; MAX_PERSISTENT_VALUE_BYTES];
         let max_chunks = MAX_PERSISTENT_BYTES_PER_PLUGIN / MAX_PERSISTENT_VALUE_BYTES;
@@ -493,7 +499,10 @@ mod tests {
             .keys()
             .filter(|(p, _)| p == "p-miss")
             .count();
-        assert_eq!(miss_entries, 0, "miss reads must not retain cache tombstones");
+        assert_eq!(
+            miss_entries, 0,
+            "miss reads must not retain cache tombstones"
+        );
 
         storage.write("p-del", "k1", b"v1").expect("write");
         storage.delete("p-del", "k1").expect("delete");

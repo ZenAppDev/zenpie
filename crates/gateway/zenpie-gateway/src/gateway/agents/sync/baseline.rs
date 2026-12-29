@@ -1220,7 +1220,10 @@ mod tests {
         let str_json = zenpie_x::json::to_string(&entry_str).expect("serialize str");
         let parsed_str: BaselineStructuredEntry =
             zenpie_x::json::from_str(&str_json).expect("deserialize str");
-        assert_eq!(parsed_str.original, Some(Value::String("claude-sonnet".into())));
+        assert_eq!(
+            parsed_str.original,
+            Some(Value::String("claude-sonnet".into()))
+        );
 
         // Legacy baseline JSON without `structured_entries` must still deserialize cleanly.
         let legacy = r#"{"schema_version":1,"plugin_id":"agent-claude","captured_at":100}"#;

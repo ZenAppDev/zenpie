@@ -95,9 +95,8 @@ pub async fn fetch_custom_provider_presets(
                 .map(|p| p.id.to_ascii_lowercase())
                 .collect();
             for item in arr {
-                if let Ok(mut preset) = zenpie_x::json::from_value::<
-                    crate::hub::CustomProviderPreset,
-                >(item.clone())
+                if let Ok(mut preset) =
+                    zenpie_x::json::from_value::<crate::hub::CustomProviderPreset>(item.clone())
                 {
                     preset.id = preset.id.trim().to_string();
                     preset.base_url = preset.base_url.trim().to_string();

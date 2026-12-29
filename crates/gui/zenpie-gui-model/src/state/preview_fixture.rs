@@ -20,9 +20,7 @@ use crate::agent_labels::{AgentAuthDelivery, AgentCapabilities, AgentModelSuppor
 use crate::agent_sync::{
     AgentOwnershipMode, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
 };
-use crate::local_gateway::{
-    LocalGatewayAvailability, LocalGatewayLocation, LocalGatewaySource,
-};
+use crate::local_gateway::{LocalGatewayAvailability, LocalGatewayLocation, LocalGatewaySource};
 use crate::matrix::{Capability, MatrixRow};
 use crate::prefs::DesktopPrefs;
 use crate::session::{

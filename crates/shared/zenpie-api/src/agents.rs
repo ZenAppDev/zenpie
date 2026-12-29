@@ -571,26 +571,6 @@ pub struct SkillsSummariesRequest {
     pub paths: Vec<String>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn yolo_mode_defaults_false_but_legacy_saved_json_defaults_true() {
-        assert!(!AgentSyncPolicy::default().yolo_mode);
-        let saved: AgentSyncPolicy =
-            crate::json::from_str(r#"{"mode":"merge"}"#).expect("parse legacy policy");
-        assert_eq!(saved.mode, AgentOwnershipMode::Merge);
-        assert!(
-            saved.yolo_mode,
-            "legacy policy missing yolo_mode field must deserialize as true"
-        );
-        let explicit_off: AgentSyncPolicy =
-            crate::json::from_str(r#"{"mode":"merge","yolo_mode":false}"#).expect("parse explicit");
-        assert!(!explicit_off.yolo_mode);
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[deser(default)]
 pub struct SkillSafeUpdateItem {
@@ -622,4 +602,24 @@ pub struct SkillsSafeUpdateResponse {
     pub updated: Vec<SkillSafeUpdateItem>,
     pub needs_review: Vec<SkillSafeUpdateReviewItem>,
     pub failed: Vec<SkillSafeUpdateFailedItem>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yolo_mode_defaults_false_but_legacy_saved_json_defaults_true() {
+        assert!(!AgentSyncPolicy::default().yolo_mode);
+        let saved: AgentSyncPolicy =
+            crate::json::from_str(r#"{"mode":"merge"}"#).expect("parse legacy policy");
+        assert_eq!(saved.mode, AgentOwnershipMode::Merge);
+        assert!(
+            saved.yolo_mode,
+            "legacy policy missing yolo_mode field must deserialize as true"
+        );
+        let explicit_off: AgentSyncPolicy =
+            crate::json::from_str(r#"{"mode":"merge","yolo_mode":false}"#).expect("parse explicit");
+        assert!(!explicit_off.yolo_mode);
+    }
 }

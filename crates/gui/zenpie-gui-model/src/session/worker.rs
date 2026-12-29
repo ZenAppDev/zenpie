@@ -36,9 +36,7 @@ use super::{
 use crate::client::{AdminClient, ClientError, EventStream};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, FederationError, parse_pairing_uri};
-use crate::local_gateway::{
-    LocalGatewayAvailability, LocalGatewayLocator, inspect_gateway_cli,
-};
+use crate::local_gateway::{LocalGatewayAvailability, LocalGatewayLocator, inspect_gateway_cli};
 use crate::matrix::Matrix;
 use crate::oauth_loopback::OAuthLoopbackManager;
 use crate::plugins::PluginCenter;

@@ -85,9 +85,7 @@ impl InstanceConnectionState {
         match self {
             Self::Running => crate::pages::Status::Ok,
             Self::SafeMode => crate::pages::Status::Warn,
-            Self::Connecting | Self::Stopped | Self::NotInstalled => {
-                crate::pages::Status::Idle
-            }
+            Self::Connecting | Self::Stopped | Self::NotInstalled => crate::pages::Status::Idle,
             Self::Disconnected => crate::pages::Status::Error,
         }
     }
@@ -478,7 +476,8 @@ pub enum Command {
         plugin_id: String,
         policy: AgentSyncPolicy,
         applied: bool,
-        reply: tokio::sync::oneshot::Sender<Result<zenpie_api::AgentPreviewChangesResponse, String>>,
+        reply:
+            tokio::sync::oneshot::Sender<Result<zenpie_api::AgentPreviewChangesResponse, String>>,
     },
     Settle {
         reply: tokio::sync::oneshot::Sender<()>,

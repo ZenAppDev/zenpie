@@ -255,7 +255,12 @@ fn ota_url_checksum_lock_and_blocklist_invariants() {
     assert!(OtaLock::try_acquire(&update_dir).is_some());
 
     let family = AssetFamily::Gateway;
-    BlockedVersions::block(tmp.path(), family, "0.2.4", "startup health check timed out");
+    BlockedVersions::block(
+        tmp.path(),
+        family,
+        "0.2.4",
+        "startup health check timed out",
+    );
     let status = OtaStatus::load(tmp.path(), family);
     assert!(status.blocked_versions.iter().any(|v| v == "0.2.4"));
     BlockedVersions::unblock(tmp.path(), family, "0.2.4");
