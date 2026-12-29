@@ -90,3 +90,17 @@ pub struct SyncPlan {
     pub agent: String,
     pub operations: Vec<SyncOp>,
 }
+
+impl SyncPlan {
+    pub fn new(agent: impl Into<String>) -> Self {
+        Self {
+            agent: agent.into(),
+            operations: Vec::new(),
+        }
+    }
+
+    pub fn push(mut self, op: SyncOp) -> Self {
+        self.operations.push(op);
+        self
+    }
+}

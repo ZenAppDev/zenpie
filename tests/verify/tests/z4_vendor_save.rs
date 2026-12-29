@@ -2,13 +2,13 @@
 
 use std::net::SocketAddr;
 
-use desktop_model::client::AdminClient;
 use desktop_model::hub::{self, Request, provider_std_instances};
-use serde_json::json;
 use tokio::sync::mpsc;
+use zenpie_client::AdminClient;
 use zenpie_gateway::gateway::{GatewayOptions, start};
 use zenpie_verify::TempDir;
 use zenpie_x::dirs::Dirs;
+use zenpie_x::json::json;
 
 const PLUGIN: &str = "provider-custom";
 

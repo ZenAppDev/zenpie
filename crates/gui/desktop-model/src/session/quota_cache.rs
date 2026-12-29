@@ -222,7 +222,10 @@ impl Drop for QuotaInFlightGuard {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Passes scoped refresh handles, workspace generation fence, and UI flags without allocating a wrapper struct"
+)]
 pub fn spawn_quota_refresh(
     admin: AdminClient,
     tx: UnboundedSender<Update>,

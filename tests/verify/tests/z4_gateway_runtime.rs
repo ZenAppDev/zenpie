@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -8,19 +9,17 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use zenpie_api::{
     ADMIN_HEADER, WS_ENVELOPE_RAW, WsClientFrame, WsServerFrame, decode_ws_server_frame,
     encode_ws_client_frame, federation_headers,
 };
+use zenpie_client::AdminClient;
 use zenpie_gateway::gateway::{GatewayOptions, start};
 use zenpie_verify::TempDir;
 use zenpie_x::dirs::Dirs;
+use zenpie_x::json::{Value, json};
+use zenpie_x::ws_rpc::{WsMessage, dial_admin_ws, unpack_wire};
 
 #[tokio::test]
 async fn gateway_enforces_dual_plane_auth_and_serves_ws_mux_rpc() {
@@ -40,10 +39,11 @@ async fn gateway_enforces_dual_plane_auth_and_serves_ws_mux_rpc() {
     let adm_base = format!("http://{}", gw.admin_addr);
     let tls = zenpie_x::tls::client_config_with_options(true, false, &[], false)
         .expect("build rustls-graviola tls config");
-    let client = reqwest::Client::builder()
+    let client = zenpie_x::http::Client::builder()
         .use_preconfigured_tls(tls)
+        .no_proxy()
         .build()
-        .expect("build reqwest client");
+        .expect("build http client");
 
     let h_inf = client
         .get(format!("{inf_base}/healthz"))
@@ -103,17 +103,16 @@ async fn gateway_enforces_dual_plane_auth_and_serves_ws_mux_rpc() {
         .expect("wrong admin ws");
     assert_eq!(wrong_ws_http.status().as_u16(), 401);
 
-    let ws_url = format!("ws://{}/api/v1/ws", gw.admin_addr);
     assert!(
-        connect_async(&ws_url).await.is_err(),
+        dial_admin_ws(&adm_base, "", false, Duration::from_secs(5))
+            .await
+            .is_err(),
         "unauthenticated WS upgrade must be rejected"
     );
 
-    let mut req = ws_url.into_client_request().expect("build ws request");
-    req.headers_mut()
-        .insert(ADMIN_HEADER, admin_key.parse().expect("valid header value"));
-    let (mut ws, resp) = connect_async(req).await.expect("authenticated WS upgrade");
-    assert_eq!(resp.status().as_u16(), 101);
+    let mut ws = dial_admin_ws(&adm_base, admin_key, false, Duration::from_secs(5))
+        .await
+        .expect("authenticated WS upgrade");
 
     let rpc = WsClientFrame::Request {
         id: 42,
@@ -124,30 +123,21 @@ async fn gateway_enforces_dual_plane_auth_and_serves_ws_mux_rpc() {
     let mut wire = Vec::new();
     wire.push(WS_ENVELOPE_RAW);
     wire.extend_from_slice(&encode_ws_client_frame(&rpc));
-    ws.send(Message::Binary(wire.into()))
+    ws.send(WsMessage::Binary(wire))
         .await
         .expect("send ws rpc");
 
     let mut got_status_rpc = false;
     for _ in 0..8 {
-        let Some(Ok(Message::Binary(frame_bytes))) = ws.next().await else {
+        let Ok(Some(WsMessage::Binary(frame_bytes))) = ws.recv().await else {
             break;
         };
-        let (&flag, payload) = frame_bytes.split_first().expect("non-empty ws frame");
-        let raw = if flag == WS_ENVELOPE_RAW {
-            payload.to_vec()
-        } else {
-            use std::io::Read as _;
-            let mut dec = flate2::read::GzDecoder::new(payload);
-            let mut buf = Vec::new();
-            dec.read_to_end(&mut buf).expect("gunzip ws frame");
-            buf
-        };
+        let raw = unpack_wire(&frame_bytes).expect("unpack ws frame");
         if let Ok(WsServerFrame::Response { id, status, body }) = decode_ws_server_frame(&raw)
             && id == 42
         {
             assert_eq!(status, 200);
-            let parsed: serde_json::Value = serde_json::from_slice(&body).expect("ws status json");
+            let parsed: Value = zenpie_x::json::from_slice(&body).expect("ws status json");
             assert!(parsed.is_object());
             got_status_rpc = true;
             break;
@@ -158,14 +148,14 @@ async fn gateway_enforces_dual_plane_auth_and_serves_ws_mux_rpc() {
         "must receive RPC response id=42 over /api/v1/ws"
     );
 
-    let _ = ws.close(None).await;
+    let _ = ws.close().await;
     gw.shutdown();
     gw.wait().await;
 }
 
 async fn start_mock_peer_upstream() -> (SocketAddr, tokio::task::JoinHandle<()>) {
     async fn handle_chat(body: axum::body::Bytes) -> impl IntoResponse {
-        let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let req: Value = zenpie_x::json::from_slice(&body).unwrap_or_default();
         let model = req["model"].as_str().unwrap_or("unknown").to_string();
         let is_stream = req["stream"].as_bool().unwrap_or(false);
         if is_stream {
@@ -198,7 +188,7 @@ async fn start_mock_peer_upstream() -> (SocketAddr, tokio::task::JoinHandle<()>)
             (
                 StatusCode::OK,
                 [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
-                serde_json::to_vec(&reply).expect("encode mock reply"),
+                zenpie_x::json::to_vec(&reply).expect("encode mock reply"),
             )
                 .into_response()
         }
@@ -229,7 +219,7 @@ async fn start_mock_peer_upstream() -> (SocketAddr, tokio::task::JoinHandle<()>)
         (
             StatusCode::OK,
             [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
-            serde_json::to_vec(&cat).expect("encode catalog"),
+            zenpie_x::json::to_vec(&cat).expect("encode catalog"),
         )
     }
 
@@ -269,14 +259,14 @@ async fn gateway_forwards_peer_http_and_sse_and_blocks_federation_loops() {
 
     let tls = zenpie_x::tls::client_config_with_options(true, false, &[], false)
         .expect("rustls-graviola tls");
-    let client = reqwest::Client::builder()
+    let client = zenpie_x::http::Client::builder()
         .use_preconfigured_tls(tls)
+        .no_proxy()
         .build()
-        .expect("reqwest client");
+        .expect("http client");
 
     // 1. Issue a real API key via authenticated WS admin client
-    let admin =
-        desktop_model::client::AdminClient::new(&adm_base, admin_key).expect("admin client");
+    let admin = AdminClient::new(&adm_base, admin_key).expect("admin client");
     let key_resp = admin
         .add_api_key(&zenpie_api::NewKeyRequest {
             label: "verify-fwd".into(),
@@ -311,7 +301,8 @@ async fn gateway_forwards_peer_http_and_sse_and_blocks_federation_loops() {
         .expect("forwarded sync chat");
     assert_eq!(sync_resp.status().as_u16(), 200);
     let sync_json: Value =
-        serde_json::from_slice(&sync_resp.bytes().await.expect("sync bytes")).expect("sync json");
+        zenpie_x::json::from_slice(&sync_resp.bytes().await.expect("sync bytes"))
+            .expect("sync json");
     assert_eq!(sync_json["model"].as_str(), Some("demo-chat"));
     assert_eq!(
         sync_json["choices"][0]["message"]["content"].as_str(),

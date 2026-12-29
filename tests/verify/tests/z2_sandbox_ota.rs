@@ -254,12 +254,13 @@ fn ota_url_checksum_lock_and_blocklist_invariants() {
     drop(lock1);
     assert!(OtaLock::try_acquire(&update_dir).is_some());
 
-    BlockedVersions::block(tmp.path(), "0.2.4", "startup health check timed out");
-    let status = OtaStatus::load(tmp.path());
+    let family = AssetFamily::Gateway;
+    BlockedVersions::block(tmp.path(), family, "0.2.4", "startup health check timed out");
+    let status = OtaStatus::load(tmp.path(), family);
     assert!(status.blocked_versions.iter().any(|v| v == "0.2.4"));
-    BlockedVersions::unblock(tmp.path(), "0.2.4");
+    BlockedVersions::unblock(tmp.path(), family, "0.2.4");
     assert!(
-        !OtaStatus::load(tmp.path())
+        !OtaStatus::load(tmp.path(), family)
             .blocked_versions
             .iter()
             .any(|v| v == "0.2.4")
@@ -271,13 +272,18 @@ fn ota_url_checksum_lock_and_blocklist_invariants() {
         target_exe: tmp.path().join("zenpie"),
         created_at: 1_700_000_000,
     };
-    pending.write(tmp.path()).expect("write pending health");
-    assert_eq!(PendingHealth::confirm_healthy(tmp.path(), "0.2.4"), None);
+    pending
+        .write(tmp.path(), family)
+        .expect("write pending health");
     assert_eq!(
-        PendingHealth::confirm_healthy(tmp.path(), "0.2.5"),
+        PendingHealth::confirm_healthy(tmp.path(), family, "0.2.4"),
+        None
+    );
+    assert_eq!(
+        PendingHealth::confirm_healthy(tmp.path(), family, "0.2.5"),
         Some("0.2.3".to_string())
     );
-    assert!(PendingHealth::load(tmp.path()).is_none());
+    assert!(PendingHealth::load(tmp.path(), family).is_none());
 }
 
 #[cfg(unix)]
@@ -286,8 +292,9 @@ fn ota_failed_startup_rolls_back_binary_and_blocks_version() {
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = TempDir::new("ota-rollback");
+    let family = AssetFamily::Gateway;
     let data_dir = tmp.path().join("data");
-    let update_dir = data_dir.join("update");
+    let update_dir = family.update_dir(&data_dir);
     let bin_dir = tmp.path().join("bin");
     fs::create_dir_all(&update_dir).expect("create update dir");
     fs::create_dir_all(&bin_dir).expect("create bin dir");
@@ -305,7 +312,7 @@ fn ota_failed_startup_rolls_back_binary_and_blocks_version() {
 
     let manifest = PendingManifest {
         version: "0.9.9".to_string(),
-        family: AssetFamily::Zenpie,
+        family: AssetFamily::Gateway,
         entries: vec![PendingBinary {
             name: "zenpie-test-bin".to_string(),
             pending_file: pending_name.to_string(),
@@ -321,7 +328,7 @@ fn ota_failed_startup_rolls_back_binary_and_blocks_version() {
     let manifest_path = update_dir.join("pending.json");
     fs::write(
         &manifest_path,
-        serde_json::to_vec_pretty(&manifest).expect("serialize manifest"),
+        zenpie_x::json::to_vec_pretty(&manifest).expect("serialize manifest"),
     )
     .expect("write manifest");
 
@@ -336,10 +343,10 @@ fn ota_failed_startup_rolls_back_binary_and_blocks_version() {
         "target binary must be restored byte-for-byte to previous good version"
     );
     assert!(
-        PendingHealth::load(&data_dir).is_none(),
+        PendingHealth::load(&data_dir, family).is_none(),
         "pending health marker must be cleaned up after rollback"
     );
-    let blocked = BlockedVersions::load(&data_dir);
+    let blocked = BlockedVersions::load(&data_dir, family);
     assert!(
         blocked.versions.iter().any(|v| v.version == "0.9.9"),
         "failed version 0.9.9 must be recorded in BlockedVersions"

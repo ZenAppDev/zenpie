@@ -204,6 +204,20 @@ impl fmt::Debug for LocalHost {
 }
 
 impl LocalHost {
+    pub fn open(data_dir: impl Into<PathBuf>, probe: FsLocalProbe) -> Result<Self, HostError> {
+        let data_dir = data_dir.into();
+        let dirs = Dirs {
+            config: data_dir.clone(),
+            data: data_dir.clone(),
+            state: data_dir.clone(),
+            cache: data_dir.join("cache"),
+            logs: data_dir.join("logs"),
+            runtime: data_dir.join("run"),
+        };
+        let ledger = TrustLedger::load_file(&dirs.trust_ledger_path()).map_err(HostError::Io)?;
+        Self::open_with_dirs_and_ledger(dirs, probe, Arc::new(Mutex::new(ledger)))
+    }
+
     pub fn open_for_current_user_with_ledger(
         dirs: Dirs,
         ledger: Arc<Mutex<TrustLedger>>,

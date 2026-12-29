@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use desktop_model::daemonctl::{DaemonCtl, DaemonOptions};
 use desktop_model::hub::Request;
+use desktop_model::local_gateway::{DAEMON_BIN_ENV_FALLBACK, GATEWAY_BIN_ENV};
 use desktop_model::session::{Command, Update, connect_with_waker_and_ui_busy};
-use zenpie_agent::{AdoptExternalSkillRequest, AdoptMode};
+use zenpie_api::{AdoptExternalSkillRequest, AdoptMode};
 use zenpie_decl::{LoadMode, Targets};
 
 const CUSTOM: &str = "provider-custom";
@@ -32,8 +33,11 @@ async fn main() {
     if std::env::args().len() > 1 {
         std::process::exit(3);
     }
-    let me = std::env::current_exe().expect("own path");
-    let ctl = DaemonCtl::start(&DaemonOptions::new(me))
+    let gateway_bin = std::env::var_os(GATEWAY_BIN_ENV)
+        .or_else(|| std::env::var_os(DAEMON_BIN_ENV_FALLBACK))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::current_exe().expect("own path"));
+    let ctl = DaemonCtl::start(&DaemonOptions::new(gateway_bin))
         .await
         .expect("attach");
     assert!(

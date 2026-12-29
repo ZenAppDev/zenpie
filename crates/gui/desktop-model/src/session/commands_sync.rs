@@ -4,8 +4,8 @@ use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     AdoptExternalSkillRequest, AgentSyncPolicy, ExternalSkillCleanupRequest,
-    InstallRecommendedRequest, LocalImportProbeRequest, ModelPolicyDto, NetworkTestRequest,
-    SkillsBatchInstallRequest, SyncGatewaySnapshot, WebSearchMode,
+    LocalImportProbeRequest, ModelPolicyDto, NetworkTestRequest, SkillsBatchInstallRequest,
+    SyncGatewaySnapshot, WebSearchMode,
 };
 
 use super::commands::{CommandFlow, send_err, send_notice};
@@ -38,22 +38,35 @@ async fn refresh_after_remote_sync(
     }
 }
 
+fn format_pending_sync_plugins_notice(pending: &[String]) -> Option<String> {
+    let ids: Vec<&str> = pending
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "同步发现 {} 个待手动预览确认的插件（不会自动安装或授权）：{}",
+        ids.len(),
+        ids.join("、")
+    ))
+}
+
 async fn install_and_notify_pending(
     admin: &AdminClient,
     tx: &UnboundedSender<Update>,
     pending: &[String],
 ) {
-    if pending.is_empty() {
+    let Some(notice) = format_pending_sync_plugins_notice(pending) else {
         return;
+    };
+    if let Ok(st) = admin.sync_status().await {
+        let _ = tx.send(Update::Sync(st));
     }
-    if let Err(e) = admin
-        .install_recommended_plugins(&InstallRecommendedRequest {
-            ids: pending.to_vec(),
-        })
-        .await
-    {
-        send_notice(tx, format!("自动安装同步插件失败：{e}"));
-    }
+    send_notice(tx, notice);
 }
 
 async fn run_external_cleanup(

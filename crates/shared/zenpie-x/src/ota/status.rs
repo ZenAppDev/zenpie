@@ -241,6 +241,10 @@ impl BlockedVersions {
         Self::is_blocked_in(&family.update_dir(data_dir), version)
     }
 
+    pub fn block(data_dir: &Path, family: AssetFamily, version: &str, reason: &str) {
+        Self::block_in(&family.update_dir(data_dir), version, reason);
+    }
+
     pub fn unblock(data_dir: &Path, family: AssetFamily, version: &str) {
         Self::unblock_in(&family.update_dir(data_dir), version);
     }

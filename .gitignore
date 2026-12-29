@@ -26,4 +26,4 @@ __pycache__/
 *.pyc
 apps/desktop-ui/node_modules/
 apps/desktop-ui/dist/
-crates/zenpie-desktop/gen/
+crates/gui/zenpie-gui/gen/

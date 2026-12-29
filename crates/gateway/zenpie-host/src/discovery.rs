@@ -30,6 +30,8 @@ pub use staging::{
 pub const OFFICIAL_SOURCE_ID: &str = "official";
 pub const OFFICIAL_SOURCE_NAME: &str = "ZenPie Official Plugins @ ZenAppDev";
 pub const OFFICIAL_REPOSITORY: &str = "https://github.com/ZenAppDev/zenpie-plugins";
+pub const LEGACY_OFFICIAL_INDEX_URL: &str =
+    "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/registry.json";
 pub const OFFICIAL_INDEX_URL: &str = "https://zenappdev.github.io/zenpie-plugins/index.json";
 pub const REGISTRY_SCHEMA_VERSION: u32 = 2;
 pub const MAX_INDEX_BYTES: u64 = 16 << 20;
@@ -152,11 +154,22 @@ impl Default for Sources {
 
 impl Sources {
     pub fn load(path: &Path) -> Result<Self, DiscoveryError> {
-        match std::fs::read_to_string(path) {
-            Ok(t) => zenpie_x::toml_codec::from_str::<Self>(&t).map_err(DiscoveryError::Index),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(io(e)),
+        let mut parsed = match std::fs::read_to_string(path) {
+            Ok(t) => zenpie_x::toml_codec::from_str::<Self>(&t).map_err(DiscoveryError::Index)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(io(e)),
+        };
+        let mut migrated = false;
+        for src in &mut parsed.sources {
+            if src.id == OFFICIAL_SOURCE_ID && src.index_url.trim() == LEGACY_OFFICIAL_INDEX_URL {
+                src.index_url = OFFICIAL_INDEX_URL.into();
+                migrated = true;
+            }
         }
+        if migrated {
+            let _ = parsed.save(path);
+        }
+        Ok(parsed)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), DiscoveryError> {

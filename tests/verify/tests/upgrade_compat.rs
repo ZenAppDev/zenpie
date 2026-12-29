@@ -37,7 +37,7 @@ fn legacy_v02_v03_data_directory_upgrades_cleanly_to_v04_rc1_without_losing_keys
     fs::create_dir_all(&data_dir).expect("mkdir data");
 
     // 1. Legacy 0.2.x / 0.3.x desktop.json (missing new `favorite_models` and extra keys).
-    let legacy_desktop = serde_json::json!({
+    let legacy_desktop = zenpie_x::json::json!({
         "schema_version": 1,
         "appearance_mode": "dark",
         "close_to_tray": false,
@@ -49,12 +49,12 @@ fn legacy_v02_v03_data_directory_upgrades_cleanly_to_v04_rc1_without_losing_keys
     });
     fs::write(
         config_dir.join("desktop.json"),
-        serde_json::to_vec_pretty(&legacy_desktop).expect("serialize legacy desktop.json"),
+        zenpie_x::json::to_vec_pretty(&legacy_desktop).expect("serialize legacy desktop.json"),
     )
     .expect("write legacy desktop.json");
 
     // 2. Legacy 0.3.x desktop-nodes.json (remote workspace registry).
-    let legacy_nodes = serde_json::json!([
+    let legacy_nodes = zenpie_x::json::json!([
         {
             "id": "office-mac",
             "name": "Office Mac Studio",
@@ -66,7 +66,7 @@ fn legacy_v02_v03_data_directory_upgrades_cleanly_to_v04_rc1_without_losing_keys
     ]);
     fs::write(
         data_dir.join("desktop-nodes.json"),
-        serde_json::to_vec_pretty(&legacy_nodes).expect("serialize legacy desktop-nodes.json"),
+        zenpie_x::json::to_vec_pretty(&legacy_nodes).expect("serialize legacy desktop-nodes.json"),
     )
     .expect("write legacy desktop-nodes.json");
 
