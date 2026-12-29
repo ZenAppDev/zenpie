@@ -6,6 +6,44 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
+/// Environment variables that inject shared libraries, shell startup hooks, or runtime code into
+/// spawned child processes (stdio MCP servers, unpacked bundles).
+pub fn is_dangerous_child_env_var(name: &str) -> bool {
+    let upper = name.trim().to_ascii_uppercase();
+    if upper.starts_with("DYLD_") {
+        return true;
+    }
+    matches!(
+        upper.as_str(),
+        "LD_PRELOAD"
+            | "LD_AUDIT"
+            | "LD_LIBRARY_PATH"
+            | "LD_DEBUG"
+            | "LD_DYNAMIC_WEAK"
+            | "LD_ORIGIN_PATH"
+            | "LD_PROFILE"
+            | "GCONV_PATH"
+            | "HOSTALIASES"
+            | "BASH_ENV"
+            | "ENV"
+            | "ZDOTDIR"
+            | "IFS"
+            | "PROMPT_COMMAND"
+            | "SHELLOPTS"
+            | "BASHOPTS"
+            | "NODE_OPTIONS"
+            | "PYTHONSTARTUP"
+            | "PERL5OPT"
+            | "RUBYOPT"
+            | "JAVA_TOOL_OPTIONS"
+            | "_JAVA_OPTIONS"
+            | "JDK_JAVA_OPTIONS"
+            | "DOTNET_STARTUP_HOOKS"
+            | "COR_PROFILER"
+            | "CORECLR_PROFILER"
+    )
+}
+
 pub fn read_unix_paths_files(paths_file: Option<&Path>, paths_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut read_file = |file: &Path| {
@@ -253,6 +291,79 @@ pub fn augment_unix_path_env_for_current_user() -> Option<OsString> {
     augment_path_env_with(current.as_deref(), extra, true)
 }
 
+fn search_bin_dirs_for_current_user() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|raw| std::env::split_paths(&raw).collect())
+        .unwrap_or_default();
+    let mut seen: HashSet<PathBuf> = dirs.iter().map(|p| normalize_path_key(p)).collect();
+    let mut extra = env_derived_bin_dirs();
+    extra.extend(system_extra_bin_dirs());
+    if let Some(home) = crate::dirs::home_dir() {
+        extra.extend(user_extra_bin_dirs(&home));
+    }
+    for dir in extra {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let key = normalize_path_key(&dir);
+        if seen.insert(key) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+fn binary_found_in_dirs(binary: &str, dirs: &[PathBuf]) -> bool {
+    let trimmed = binary.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let p = Path::new(trimmed);
+    if p.is_absolute() || trimmed.contains(['/', '\\']) {
+        return p.is_file();
+    }
+    let exts: Vec<String> = if cfg!(windows) {
+        if p.extension().is_some() {
+            vec![String::new()]
+        } else {
+            std::env::var("PATHEXT")
+                .unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string())
+                .split(';')
+                .map(str::to_ascii_lowercase)
+                .filter(|s| !s.is_empty())
+                .collect()
+        }
+    } else {
+        vec![String::new()]
+    };
+    for dir in dirs {
+        for ext in &exts {
+            let candidate = if ext.is_empty() {
+                dir.join(trimmed)
+            } else {
+                dir.join(format!("{trimmed}{ext}"))
+            };
+            if candidate.is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Which of these programs the current user can start.
+pub fn programs_on_this_machine(names: &[&str]) -> Vec<String> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let dirs = search_bin_dirs_for_current_user();
+    names
+        .iter()
+        .filter(|n| binary_found_in_dirs(n, &dirs))
+        .map(|n| (*n).to_string())
+        .collect()
+}
+
 pub fn configure_no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
     #[cfg(windows)]
     {
@@ -461,5 +572,46 @@ pub fn force_terminate_process_group(pid: u32) -> bool {
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dangerous_child_env_var_blocks_injection_vars_and_allows_normal_ones() {
+        for bad in [
+            "LD_PRELOAD",
+            "ld_library_path",
+            "DYLD_INSERT_LIBRARIES",
+            "dyld_framework_path",
+            "NODE_OPTIONS",
+            "PYTHONSTARTUP",
+            "BASH_ENV",
+            "JAVA_TOOL_OPTIONS",
+            "DOTNET_STARTUP_HOOKS",
+        ] {
+            assert!(
+                is_dangerous_child_env_var(bad),
+                "expected `{bad}` to be blocked"
+            );
+        }
+        for ok in ["PATH", "HOME", "OPENAI_API_KEY", "RUST_LOG", "TZ"] {
+            assert!(
+                !is_dangerous_child_env_var(ok),
+                "expected `{ok}` to be allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn programs_on_this_machine_finds_existing_and_skips_missing() {
+        #[cfg(unix)]
+        let known = "sh";
+        #[cfg(windows)]
+        let known = "cmd";
+        let found = programs_on_this_machine(&[known, "__zenpie_nonexistent_binary_987654__"]);
+        assert_eq!(found, vec![known.to_string()]);
     }
 }

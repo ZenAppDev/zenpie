@@ -738,8 +738,12 @@ fn releases_request(client: &crate::http::Client, cfg: &OtaConfig) -> crate::htt
         .timeout(DOWNLOAD_IDLE_TIMEOUT)
 }
 
+const MAX_RELEASES_API_BYTES: usize = 4 * 1024 * 1024;
+const MAX_HTTP_ERROR_BYTES: usize = 16 * 1024;
+
 async fn read_http_error(resp: crate::http::Response, status: u16) -> OtaError {
-    let body = resp.text().await.unwrap_or_default();
+    let bytes = crate::http::read_bounded_prefix(resp, MAX_HTTP_ERROR_BYTES).await;
+    let body = String::from_utf8_lossy(&bytes);
     OtaError::Http(brief(&format!("HTTP {status} {body}")))
 }
 
@@ -759,8 +763,7 @@ pub async fn check_latest(
     if !(200..300).contains(&status) {
         return Err(read_http_error(resp, status).await);
     }
-    let body = resp
-        .bytes()
+    let body = crate::http::read_bounded_bytes(resp, MAX_RELEASES_API_BYTES)
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
     parse_release_list_offer(&body, cfg, &current)
@@ -823,8 +826,7 @@ pub async fn check_latest_cached(
         .get("etag")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let body = resp
-        .bytes()
+    let body = crate::http::read_bounded_bytes(resp, MAX_RELEASES_API_BYTES)
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
     let offer = parse_release_list_offer(&body, cfg, &current)?;
@@ -833,4 +835,46 @@ pub async fn check_latest_cached(
     cache.body = String::from_utf8_lossy(&body).into_owned();
     persist_ota_cache(cache_path, &cache);
     Ok(offer)
+}
+
+#[cfg(test)]
+mod bounded_ota_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn f4_check_latest_rejects_oversized_releases_response() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req).await;
+                let total = MAX_RELEASES_API_BYTES + 1024;
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {total}\r\n\r\n"
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+            }
+        });
+        let tls = crate::tls::client_config_with_options(false, false, &[], false).expect("tls");
+        let client = crate::http::Client::builder()
+            .use_preconfigured_tls(tls)
+            .no_proxy()
+            .build()
+            .expect("client");
+        let mut cfg = OtaConfig::official(AssetFamily::Gateway, "0.3.0");
+        cfg.api_base = format!("http://{addr}");
+        cfg.download_base = format!("http://{addr}");
+        cfg.allow_http_for_tests = true;
+        let res = check_latest(&client, &cfg).await;
+        server.abort();
+        let err = res.expect_err("oversized OTA releases JSON must be rejected");
+        assert!(
+            matches!(err, OtaError::Http(ref msg) if msg.contains("超过大小上限")),
+            "expected bounded size error, got {err:?}"
+        );
+    }
 }

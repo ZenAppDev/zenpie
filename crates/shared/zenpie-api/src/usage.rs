@@ -198,6 +198,10 @@ pub struct InFlightRequest {
     pub active_tool: Option<String>,
     #[deser(skip_serializing_if = Option::is_none)]
     pub output_tokens_est: Option<u64>,
+    #[deser(skip_serializing_if = Option::is_none)]
+    pub input_tokens: Option<u64>,
+    #[deser(skip_serializing_if = Option::is_none)]
+    pub cache_read_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

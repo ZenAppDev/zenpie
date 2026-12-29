@@ -58,7 +58,10 @@ impl TempFile {
                     if let Ok(meta) = fs::metadata(target) {
                         let mut perms = meta.permissions();
                         if perms.readonly() {
-                            #[allow(clippy::permissions_set_readonly_false)]
+                            #[expect(
+                                clippy::permissions_set_readonly_false,
+                                reason = "Windows-only FILE_ATTRIBUTE_READONLY clear before atomic rename"
+                            )]
                             perms.set_readonly(false);
                             let _ = fs::set_permissions(target, perms);
                         }

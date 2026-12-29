@@ -18,6 +18,7 @@ pub mod proxy;
 #[cfg(feature = "gateway")]
 pub mod shell_wrapper;
 mod single_flight;
+pub mod skill_folder;
 #[cfg(feature = "gateway")]
 pub mod sync;
 pub mod tls;

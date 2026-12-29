@@ -18,6 +18,14 @@ pub enum AgentOwnershipMode {
 impl AgentOwnershipMode {
     pub const DEFAULT_TAKEOVER: Self = Self::FullTakeover;
 
+    pub fn as_plan_str(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::Merge => "merge",
+            Self::FullTakeover => "full_takeover",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Private => "未接管",
@@ -78,7 +86,7 @@ impl Default for AgentSyncPolicy {
             hidden_models: Vec::new(),
             picked_models: None,
             tier_rows_hidden: false,
-            yolo_mode: true,
+            yolo_mode: false,
             commit_attribution: None,
             tier_models: BTreeMap::new(),
         }
@@ -301,6 +309,35 @@ pub struct AgentProbePendingResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AgentPreviewChangesRequest {
+    pub policy: AgentSyncPolicy,
+    #[deser(default)]
+    pub applied: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[deser(default)]
+pub struct AgentFileChangeDto {
+    pub path: String,
+    pub kind: String,
+    #[deser(skip_serializing_if = Option::is_none)]
+    pub before: Option<String>,
+    #[deser(skip_serializing_if = Option::is_none)]
+    pub after: Option<String>,
+    #[deser(skip_serializing_if = Option::is_none)]
+    pub skill: Option<String>,
+    #[deser(default)]
+    pub is_binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[deser(default)]
+pub struct AgentPreviewChangesResponse {
+    pub agent: String,
+    pub changes: Vec<AgentFileChangeDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AgentRollbackRequest {
     pub snapshot: String,
 }
@@ -405,6 +442,18 @@ pub struct AdoptExternalSkillResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSkillFilesRequest {
+    pub desired_id: String,
+    pub files: BTreeMap<String, Vec<u8>>,
+    #[deser(default)]
+    pub conflict_policy: AdoptConflictPolicy,
+    #[deser(default)]
+    pub targets: Targets,
+    #[deser(default = default_adopt_load_mode())]
+    pub load_mode: LoadMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[deser(tag = "action", rename_all = "snake_case")]
 pub enum ExternalSkillCleanupRequest {
     RemoveBrokenLink { path: PathBuf },
@@ -506,6 +555,40 @@ pub struct SkillsBatchInstallRequest {
 pub struct SkillsBatchInstallResponse {
     pub installed: Vec<String>,
     pub failed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SkillsWarningsRequest {
+    pub discovery_id: String,
+    #[deser(default)]
+    pub skills: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SkillsSummariesRequest {
+    pub discovery_id: String,
+    #[deser(default)]
+    pub paths: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yolo_mode_defaults_false_but_legacy_saved_json_defaults_true() {
+        assert!(!AgentSyncPolicy::default().yolo_mode);
+        let saved: AgentSyncPolicy =
+            crate::json::from_str(r#"{"mode":"merge"}"#).expect("parse legacy policy");
+        assert_eq!(saved.mode, AgentOwnershipMode::Merge);
+        assert!(
+            saved.yolo_mode,
+            "legacy policy missing yolo_mode field must deserialize as true"
+        );
+        let explicit_off: AgentSyncPolicy =
+            crate::json::from_str(r#"{"mode":"merge","yolo_mode":false}"#).expect("parse explicit");
+        assert!(!explicit_off.yolo_mode);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

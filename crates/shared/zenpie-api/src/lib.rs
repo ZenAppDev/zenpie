@@ -102,6 +102,7 @@ pub mod paths {
     pub const PROVIDERS_MODELS_REFRESH: &str = "/api/v1/providers/models/refresh";
     pub const PROVIDERS_MODELS_SELECTION: &str = "/api/v1/providers/models/selection";
     pub const PROVIDERS_MODELS_CUSTOM: &str = "/api/v1/providers/models/custom";
+    pub const MODELS_DETAILED: &str = "/api/v1/models/detailed";
     pub const MODELS_POLICY: &str = "/api/v1/models/policy";
     pub const NETWORK: &str = "/api/v1/network";
     pub const NETWORK_TEST: &str = "/api/v1/network/test";
@@ -155,11 +156,14 @@ pub mod paths {
     pub const SKILLS_EXTERNAL: &str = "/api/v1/skills/external";
     pub const SKILLS_EXTERNAL_ADOPT: &str = "/api/v1/skills/external/adopt";
     pub const SKILLS_EXTERNAL_CLEANUP: &str = "/api/v1/skills/external/cleanup";
+    pub const SKILLS_IMPORT_FILES: &str = "/api/v1/skills/import-files";
     pub const SKILLS_SEARCH: &str = "/api/v1/skills/search";
     pub const SKILLS_DISCOVER: &str = "/api/v1/skills/discover";
     pub const SKILLS_REVIEW: &str = "/api/v1/skills/review";
     pub const SKILLS_CONFIRM: &str = "/api/v1/skills/confirm";
     pub const SKILLS_BATCH_INSTALL: &str = "/api/v1/skills/batch-install";
+    pub const SKILLS_WARNINGS: &str = "/api/v1/skills/warnings";
+    pub const SKILLS_SUMMARIES: &str = "/api/v1/skills/summaries";
     pub const SKILLS_UPDATE_SAFE: &str = "/api/v1/skills/update-safe";
     pub const PLUGINS_CATALOG_ICONS: &str = "/api/v1/plugins/catalog/icons";
     pub const PLUGINS_UPDATE_SAFE: &str = "/api/v1/plugins/update-safe";
@@ -185,6 +189,7 @@ pub mod paths {
 
     path_fn!(agent_policy(plugin_id: &str) => "/api/v1/agents/{plugin_id}/policy");
     path_fn!(agent_probe_pending(plugin_id: &str) => "/api/v1/agents/{plugin_id}/probe-pending");
+    path_fn!(agent_preview_changes(plugin_id: &str) => "/api/v1/agents/{plugin_id}/preview-changes");
     path_fn!(agent_rollback(plugin_id: &str) => "/api/v1/agents/{plugin_id}/rollback");
     path_fn!(agent_launch_cmd(plugin_id: &str) => "/api/v1/agents/{plugin_id}/launch-cmd");
     path_fn!(agent_context_cap(agent_id: &str) => "/api/v1/agents/{agent_id}/context-cap");

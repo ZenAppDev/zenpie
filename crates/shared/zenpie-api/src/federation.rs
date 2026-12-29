@@ -670,6 +670,8 @@ pub struct AgentRulesDto {
     pub content: String,
 }
 
+pub type AgentSyncPolicyDto = AgentSyncPolicy;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[deser(default)]
 pub struct AgentPoliciesDto {
