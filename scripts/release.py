@@ -659,7 +659,7 @@ def render_downloads(ver: str, repo: str, tag: str, modules: Sequence[str], imag
     desktop_cells: Dict[str, str] = {}
     gateway_cells: Dict[str, str] = {}
     if "desktop" in mods:
-        desktop_cells["macOS"] = badge_link("macOS Desktop DMG Apple Silicon", "Desktop DMG", "Apple Silicon", "000000", f"{base}/{dmg_name(ver, bundled=True)}", logo="apple", logo_color="white")
+        desktop_cells["macOS"] = badge_link("macOS Desktop DMG Apple Silicon", "Desktop DMG", "Apple Silicon", "374151", f"{base}/{dmg_name(ver, bundled=True)}", logo="apple", logo_color="white")
         desktop_cells["Windows"] = "<br>".join([
             badge_link("Windows Desktop Installer X64", "Desktop Installer", "X64", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}", logo=WINDOWS_LOGO),
             badge_link("Windows Desktop Installer ARM64", "Desktop Installer", "ARM64", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}", logo=WINDOWS_LOGO),
@@ -692,10 +692,7 @@ def render_downloads(ver: str, repo: str, tag: str, modules: Sequence[str], imag
         rows.append((
             "Docker",
             "—",
-            "<br>".join([
-                badge_link("Gateway Docker AMD64 / ARM64", "Gateway Docker", "AMD64 / ARM64", "2496ED", img_url, logo="docker", logo_color="white"),
-                f"`{image}:v{ver}`",
-            ]),
+            badge_link("Gateway Docker AMD64 / ARM64", "Gateway Docker", "AMD64 / ARM64", "2496ED", img_url, logo="docker", logo_color="white"),
         ))
     lines = [
         "<!-- zenpie-downloads:start -->",
