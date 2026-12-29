@@ -229,7 +229,7 @@ impl TraySummary {
                         .input_tokens
                         .max(u.cache_read_tokens.saturating_add(u.cache_write_tokens));
                     (denom > 0 && u.cache_read_tokens > 0)
-                        .then(|| (u.cache_read_tokens as f64 / denom as f64) * 100.0)
+                        .then_some((u.cache_read_tokens as f64 / denom as f64) * 100.0)
                 });
                 if let Some(hit) = cache_hit
                     && hit >= 1.0

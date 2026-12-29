@@ -509,7 +509,7 @@ fn project_buckets(map: &BTreeMap<String, UsageBucketDto>) -> Vec<UiUsageBucket>
                 .input_tokens
                 .max(b.cache_read_tokens.saturating_add(b.cache_write_tokens));
             let cache_hit_rate_pct = (prompt_total > 0 && b.cache_read_tokens > 0)
-                .then(|| (b.cache_read_tokens as f64 / prompt_total as f64) * 100.0);
+                .then_some((b.cache_read_tokens as f64 / prompt_total as f64) * 100.0);
             let avg_tps = compute_tps(b.output_tokens + b.reasoning_tokens, b.generation_ms_sum);
             UiUsageBucket {
                 key: k.clone(),
