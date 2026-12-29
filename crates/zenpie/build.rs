@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../assets/brand/icons/zenpie-graphite-light.ico");
+    println!("cargo:rerun-if-changed=app.manifest");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
@@ -91,16 +92,18 @@ fn embed_windows_icon() {
         .join("brand")
         .join("icons")
         .join("zenpie-graphite-light.ico");
-    let canonical = icon_path.canonicalize().unwrap_or_else(|e| {
-        panic!(
-            "missing ZenPie Windows icon asset at {}: {e}",
-            icon_path.display()
-        )
-    });
-    let raw = canonical.to_string_lossy();
-    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    let rc_icon = clean.replace('\\', "/");
-    let rc_content = format!("1 ICON \"{rc_icon}\"\n");
+    let manifest_path = manifest_dir.join("app.manifest");
+    let clean_path = |path: &std::path::Path| -> String {
+        let canonical = path.canonicalize().unwrap_or_else(|e| {
+            panic!("missing resource {}: {e}", path.display());
+        });
+        let raw = canonical.to_string_lossy();
+        let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        clean.replace('\\', "/")
+    };
+    let rc_icon = clean_path(&icon_path);
+    let rc_manifest = clean_path(&manifest_path);
+    let rc_content = format!("1 ICON \"{rc_icon}\"\n1 24 \"{rc_manifest}\"\n");
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR must be set"));
     let rc_path = out_dir.join("zenpie.rc");
