@@ -26,7 +26,7 @@
 
 - 视觉设计体系正本：`DESIGN.md`（中文措辞、权限与差异规范见 `docs/guides/界面规范.md`）
 - 前端规范与源码：`apps/desktop-ui/AGENTS.md`、`apps/desktop-ui/`
-- 桌面宿主与菜单栏规范：`crates/zenpie-desktop/AGENTS.md`、`crates/zenpie-desktop/`
+- 桌面宿主与菜单栏规范：`crates/gui/zenpie-gui/AGENTS.md`、`crates/gui/zenpie-gui/`
 - 端到端与视觉验收脚本：`tests/scenes/`、`scripts/dev.sh`
 - 风险分区与验证策略：`docs/guides/验证策略.md`
 
@@ -62,6 +62,6 @@
 全文在 `docs/adr/` 下，文件名以编号开头。
 
 - ADR-0002 桌面验证强制走沙箱与 4625 隔离端口 · `tests/scenes/**`
-- ADR-0003 桌面端采用 C2 三层混合架构 · `crates/zenpie-desktop/**` +2
+- ADR-0004 双二进制分离与 C2 桌面三层混合架构 · `crates/gui/zenpie-gui/**` +2
 
 <!-- docstrata:end -->

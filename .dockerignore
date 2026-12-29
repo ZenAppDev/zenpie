@@ -8,3 +8,5 @@ shots/
 *.dmg
 *.tar.gz
 *.zip
+apps/desktop-ui/node_modules/
+apps/desktop-ui/dist/

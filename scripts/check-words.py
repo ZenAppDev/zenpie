@@ -5,7 +5,7 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PLACES = [('apps/desktop-ui/src', ('.ts', '.tsx')), ('crates/zenpie-desktop/src', ('.rs',))]
+PLACES = [('apps/desktop-ui/src', ('.ts', '.tsx')), ('crates/gui/zenpie-gui/src', ('.rs',))]
 INSTEAD = {
     '连不上': '无法连接', '取不到': '无法获取', '读不了': '无法读取', '读不出': '无法读取', '打不开': '无法打开',
     '看不了': '无法读取', '看不懂': '无法识别', '下载不了': '下载失败', '存不了': '无法保存', '管不住': '不受 ZenPie 限制',

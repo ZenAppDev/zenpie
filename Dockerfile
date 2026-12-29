@@ -46,13 +46,13 @@ FROM chef AS builder
 ARG CARGO_PROFILE=dist
 
 COPY --from=planner /src/recipe.json recipe.json
-RUN cargo chef cook --profile "${CARGO_PROFILE}" --locked -p zenpie --no-default-features --bin zenpie --recipe-path recipe.json
+RUN cargo chef cook --profile "${CARGO_PROFILE}" --locked -p zenpie-gateway --bin zenpie --recipe-path recipe.json
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY tests ./tests
 
-RUN cargo build --profile "${CARGO_PROFILE}" --locked -p zenpie --no-default-features --bin zenpie \
+RUN cargo build --profile "${CARGO_PROFILE}" --locked -p zenpie-gateway --bin zenpie \
     && cp "/src/target/${CARGO_PROFILE}/zenpie" /tmp/zenpie
 
 FROM debian:bookworm-slim AS runtime

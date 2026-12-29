@@ -77,10 +77,41 @@ cmd_check_ui() {
   (cd "$ROOT/apps/desktop-ui" && npm run lint && npm run build >/dev/null)
 }
 
+cmd_check_isolation() {
+  local gw_tree gui_tree gui_x_features forbidden
+  gw_tree=$(cargo tree --locked -p zenpie-gateway --prefix none)
+  for forbidden in \
+    tauri wry tao tauri-build \
+    cpui cpui-desktop cpui-icons objc2-app-kit \
+    zenpie-gui desktop-model zenpie-client \
+    serde reqwest tokio-tungstenite \
+    openssl-sys ring aws-lc-sys aws-lc-fips-sys libsqlite3-sys zstd-sys; do
+    if grep -qE "^${forbidden} v" <<< "$gw_tree"; then
+      echo "ERROR: zenpie-gateway must not depend on ${forbidden}" >&2
+      exit 1
+    fi
+  done
+  gui_tree=$(cargo tree --locked -p zenpie-gui --prefix none)
+  for forbidden in \
+    zenpie-gateway zenpie-core zenpie-host zenpie-agent \
+    wasmi axum reqwest tokio-tungstenite; do
+    if grep -qE "^${forbidden} v" <<< "$gui_tree"; then
+      echo "ERROR: zenpie-gui must not depend on ${forbidden}" >&2
+      exit 1
+    fi
+  done
+  gui_x_features=$(cargo tree --locked -p zenpie-gui -e features -i zenpie-x)
+  if grep -q 'zenpie-x feature "gateway"' <<< "$gui_x_features"; then
+    echo "ERROR: zenpie-gui must not enable zenpie-x/gateway feature" >&2
+    exit 1
+  fi
+}
+
 cmd_check() {
   cd "$ROOT"
   cmd_check_docs
   cmd_check_ui
+  cmd_check_isolation
   cargo clippy -q --workspace --all-targets --locked -- -D warnings
   if command -v cargo-nextest >/dev/null 2>&1; then
     cargo nextest run --workspace --locked --no-fail-fast --status-level fail --final-status-level pass
@@ -96,7 +127,7 @@ cmd_gallery() {
     exit 1
   fi
   (cd "$ROOT/apps/desktop-ui" && npm run build >/dev/null)
-  cargo build -q --locked -p zenpie
+  cargo build -q --locked -p zenpie-gateway --bin zenpie -p zenpie-gui --bin zenpie-gui
   cargo build -q --locked -p zenpie-verify --example seed
 
   UP_PID=""
@@ -117,12 +148,13 @@ cmd_gallery() {
     printf '#!/bin/sh\necho "2.1.0 (test stand-in)"\n' > "$LAB/bin/$agent"
     chmod +x "$LAB/bin/$agent"
   done
-  cp -c "$ROOT/target/debug/zenpie" "$LAB/bin/ui" 2>/dev/null || cp "$ROOT/target/debug/zenpie" "$LAB/bin/ui"
-  cp -c "$ROOT/target/debug/zenpie" "$LAB/bin/zenpie" 2>/dev/null || cp "$ROOT/target/debug/zenpie" "$LAB/bin/zenpie"
+  cp -c "$ROOT/target/debug/zenpie-gui" "$LAB/bin/ui" 2>/dev/null || cp "$ROOT/target/debug/zenpie-gui" "$LAB/bin/ui"
+  cp -c "${SERVICE:-$ROOT/target/debug/zenpie}" "$LAB/bin/zenpie" 2>/dev/null || cp "${SERVICE:-$ROOT/target/debug/zenpie}" "$LAB/bin/zenpie"
   cp -c "$ROOT/target/debug/examples/seed" "$LAB/bin/seed" 2>/dev/null || cp "$ROOT/target/debug/examples/seed" "$LAB/bin/seed"
 
   export LAB
   export BOX=box
+  export ZENPIE_GATEWAY_BIN="$LAB/bin/zenpie"
 
   "$ROOT/tests/scenes/in-box.sh" /usr/bin/python3 -I "$ROOT/tests/scenes/upstream.py" > "$LAB/upstream.log" 2>&1 &
   UP_PID=$!
