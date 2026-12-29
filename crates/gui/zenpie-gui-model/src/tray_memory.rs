@@ -1,27 +1,21 @@
 use std::sync::RwLock;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::time::{Duration, Instant};
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub const TRAY_WS_ACTIVE_MIN_INTERVAL: Duration = Duration::from_secs(2);
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub const TRAY_WS_IDLE_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraySyncMode {
     Active,
     Idle,
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TrayWindowLifecycle {
     popup_open: bool,
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 impl TrayWindowLifecycle {
     pub const fn new() -> Self {
         Self { popup_open: false }
@@ -40,7 +34,6 @@ impl TrayWindowLifecycle {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn should_process_tray_event(event: &str) -> bool {
     let trimmed = event.trim();
     if trimmed.is_empty() || matches!(trimmed, "heartbeat" | "ping" | "keepalive") {
@@ -68,7 +61,6 @@ pub fn should_process_tray_event(event: &str) -> bool {
         || trimmed.starts_with("peer.")
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Debug, Clone)]
 pub struct TrayRefreshThrottle {
     mode: TraySyncMode,
@@ -76,7 +68,6 @@ pub struct TrayRefreshThrottle {
     dirty_while_throttled: bool,
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 impl TrayRefreshThrottle {
     pub const fn new(mode: TraySyncMode) -> Self {
         Self {
@@ -148,7 +139,6 @@ pub fn collect_allocator_memory() {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn reclaim_tray_idle_memory() {
     collect_allocator_memory();
 }

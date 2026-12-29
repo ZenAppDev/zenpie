@@ -102,7 +102,6 @@ pub fn is_mcp_noise_inflight(req: &InFlightRequest) -> bool {
             .is_none()
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn is_mcp_noise_request_trace(tr: &zenpie_api::RequestTrace) -> bool {
     if tr.kind != "mcp" {
         return false;

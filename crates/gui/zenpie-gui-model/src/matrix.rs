@@ -5,29 +5,19 @@ pub mod tool_groups;
 
 use std::collections::BTreeSet;
 
-use zenpie_api::{MatrixCapability, MatrixRowDto, ReflectedToolInfo};
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-use zenpie_api::{PeerHealth, PeerInfo};
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-use zenpie_decl::assignments_of;
-use zenpie_decl::{Assignment, Targets};
+use zenpie_api::{MatrixCapability, MatrixRowDto, PeerHealth, PeerInfo, ReflectedToolInfo};
+use zenpie_decl::{Assignment, Targets, assignments_of};
 use zenpie_x::json::{Value, json};
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use self::catalog::non_empty_or;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use self::tool_groups::plugin_tools_for;
 use crate::client::AdminClient;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub use tool_groups::{
-    DETACHED_PLUGIN_SUFFIX, REMOVED_PEER_SUFFIX, active_mcp_capabilities,
-    peer_service_assignment_id, strip_detached_plugin_suffix,
-};
-pub use tool_groups::{
-    PEER_PREFIX, TOOL_PREFIX, find_peer_service, friendly_tool_plugin_label,
-    merge_tool_assignments, parse_peer_service_assignment_id, peer_display_name,
-    reflected_tool_plugin_id, reflected_tool_summary, strip_removed_peer_suffix, tool_plugin_id,
-    unified_tool_assignment_id,
+    DETACHED_PLUGIN_SUFFIX, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX, active_mcp_capabilities,
+    find_peer_service, friendly_tool_plugin_label, merge_tool_assignments,
+    parse_peer_service_assignment_id, peer_display_name, peer_service_assignment_id,
+    reflected_tool_plugin_id, reflected_tool_summary, strip_detached_plugin_suffix,
+    strip_removed_peer_suffix, tool_plugin_id, unified_tool_assignment_id,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -93,12 +83,9 @@ impl MatrixFilter {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub use zenpie_api::{
-    assignment_for_entry, default_assignment, unassigned_assignment as unassigned,
-};
-pub use zenpie_api::{
-    canonical_matrix_agent_id as canonical_agent_id, is_agent_enabled_on_assignment,
+    assignment_for_entry, canonical_matrix_agent_id as canonical_agent_id, default_assignment,
+    is_agent_enabled_on_assignment, unassigned_assignment as unassigned,
 };
 
 fn norm_agents(agents: &[String]) -> BTreeSet<String> {
@@ -201,7 +188,6 @@ pub fn apply_column_bulk_toggle(
         .collect()
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn build_mcp_extra_rows(
     plugin_id: &str,
     assigned: &[Assignment],
@@ -326,7 +312,6 @@ fn build_mcp_extra_rows(
     out
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn rows_with_peers_and_tools(
     capability: Capability,
     plugin_id: &str,

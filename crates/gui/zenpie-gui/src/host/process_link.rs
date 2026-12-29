@@ -1,5 +1,7 @@
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::single_instance::{IPC_PING, call_tray_blocking};

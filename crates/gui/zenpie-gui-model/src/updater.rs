@@ -16,7 +16,6 @@ use zenpie_x::ota::{
     is_update_disabled, reconcile_pending_update, sync_windows_uninstall_version,
 };
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use crate::daemonctl::stop_local_daemon_blocking;
 use crate::session::OtaSnapshot;
 
@@ -126,7 +125,6 @@ pub fn gui_relaunch_args(dirs: &Dirs, relaunch_tray: bool) -> Vec<String> {
     out
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn drain_local_daemon_blocking(
     runtime_dir: &Path,
     daemon_bin: Option<&Path>,

@@ -14,9 +14,6 @@ use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
 use zenpie_x::json::{Value, json};
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-pub use self::lifecycle::stop_local_daemon_blocking;
-pub use self::lifecycle::stop_running_daemon;
 use self::lifecycle::{
     IpcProbe, StartingWait, any_loopback_port_in_use, collect_loopback_addrs,
     drain_stale_daemon_for_upgrade, ipc, is_ipc_endpoint_still_bound, probe_ipc_state, sleep_ms,
@@ -24,6 +21,7 @@ use self::lifecycle::{
     wait_for_ports_or_daemon_before_spawn, wait_for_starting_daemon,
     wait_graceful_or_force_terminate,
 };
+pub use self::lifecycle::{stop_local_daemon_blocking, stop_running_daemon};
 pub use self::version::{
     VersionAlignmentDecision, normalize_version, probe_binary_version_blocking,
 };
@@ -295,7 +293,6 @@ pub struct DaemonCtl {
     child: Option<Child>,
     admin: AdminClient,
     inference: String,
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
     attached: bool,
 }
 
@@ -348,8 +345,6 @@ impl DaemonCtl {
             format!("http://{}", addr("admin_addr")?),
             format!("http://{}", addr("inference_addr")?),
         );
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let _ = attached;
         let admin = Self::admin_client(dirs, ep, &admin_base).await?;
         Ok(Self {
             bin: bin.to_path_buf(),
@@ -357,7 +352,6 @@ impl DaemonCtl {
             child,
             admin,
             inference,
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
             attached,
         })
     }
@@ -526,7 +520,6 @@ impl DaemonCtl {
     pub fn inference_url(&self) -> &str {
         &self.inference
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub fn attached(&self) -> bool {
         self.attached
     }

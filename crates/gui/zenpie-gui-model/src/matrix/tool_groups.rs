@@ -1,26 +1,17 @@
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::collections::BTreeSet;
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use zenpie_api::McpServerInfo;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub use zenpie_api::{
-    DETACHED_PLUGIN_SUFFIX, REMOVED_PEER_SUFFIX, peer_service_assignment_id,
-    strip_detached_plugin_suffix,
-};
-pub use zenpie_api::{
-    PEER_PREFIX, TOOL_PREFIX, find_peer_service, friendly_tool_plugin_label,
-    merge_tool_assignments, parse_peer_service_assignment_id, reflected_tool_plugin_id,
+    DETACHED_PLUGIN_SUFFIX, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX, find_peer_service,
+    friendly_tool_plugin_label, merge_tool_assignments, parse_peer_service_assignment_id,
+    peer_service_assignment_id, reflected_tool_plugin_id, strip_detached_plugin_suffix,
     strip_removed_peer_suffix, tool_plugin_id, unified_tool_assignment_id,
 };
 use zenpie_api::{PeerInfo, ReflectedToolInfo};
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use zenpie_decl::assignments_of;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use zenpie_x::json::Value;
 
 use super::catalog::non_empty_or;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use super::{
     Capability, MatrixRow, assignment_for_entry, assignment_is_unassigned, default_assignment,
     rows_with_peers_and_tools,
@@ -30,7 +21,6 @@ pub fn peer_display_name(peer: &PeerInfo) -> &str {
     non_empty_or(&peer.name, &peer.id)
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveMcpCapability {
     pub id: String,
@@ -39,7 +29,6 @@ pub struct ActiveMcpCapability {
     pub is_tool_plugin: bool,
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) fn plugin_tools_for<'a>(
     tools: &'a [ReflectedToolInfo],
     pid: &str,
@@ -81,7 +70,6 @@ pub fn reflected_tool_summary(_plugin_id: &str, tools: &[&ReflectedToolInfo]) ->
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn mcp_rows_with_servers(
     mcp_hub_id: &str,
     mcp_settings: &Value,
@@ -115,7 +103,6 @@ pub fn mcp_rows_with_servers(
     rows
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn active_mcp_capabilities(
     mcp_hub_id: &str,
     mcp_settings: &Value,

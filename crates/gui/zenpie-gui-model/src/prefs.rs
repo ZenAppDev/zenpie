@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use deser::{Deserialize, Serialize};
 
 use crate::shell::{PageId, PluginCategory, PluginSection};
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use crate::tokens::Palette;
 use crate::tokens::{
     AppearanceMode, DEFAULT_TEXT_SCALE, ThemeMode, ThemePreset, clamp_text_scale, size,
@@ -325,7 +324,6 @@ impl DesktopPrefs {
         }
     }
 
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub fn resolve_palette(&self, system_is_dark: bool) -> Palette {
         let dark = self.appearance_mode.resolve_dark(system_is_dark);
         Palette::resolve(self.theme_preset, dark)

@@ -1,4 +1,3 @@
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -14,9 +13,7 @@ pub use zenpie_x::daemon::{
     wait_for_ports_or_daemon_before_spawn, wait_for_starting_daemon,
 };
 
-use super::DaemonError;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-use super::io;
+use super::{DaemonError, io};
 
 const WS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const IPC_CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -39,7 +36,6 @@ pub async fn ipc(endpoint: &Endpoint, req: Value) -> Result<Value, DaemonError> 
         .map_err(DaemonError::Ipc)
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[inline(never)]
 fn new_current_thread_runtime() -> Result<tokio::runtime::Runtime, DaemonError> {
     tokio::runtime::Builder::new_current_thread()
@@ -48,7 +44,6 @@ fn new_current_thread_runtime() -> Result<tokio::runtime::Runtime, DaemonError> 
         .map_err(io)
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn block_on_current_thread<T, F: Future<Output = Result<T, DaemonError>>>(
     fut: F,
 ) -> Result<T, DaemonError> {
@@ -141,7 +136,6 @@ pub async fn stop_running_daemon(
         .map_err(DaemonError::NotReady)
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn stop_local_daemon_blocking(
     runtime_dir: &Path,
     bin_path: Option<&Path>,
