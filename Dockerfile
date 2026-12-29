@@ -18,6 +18,7 @@ RUN if [ "${RUST_TOOLCHAIN}" != "stable" ]; then \
 FROM chef AS planner
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY tests ./tests
 RUN awk ' \
       /^\[workspace\.package\]/ { sec = "pkg" } \
       /^\[workspace\.dependencies\]/ { sec = "deps" } \
@@ -49,6 +50,7 @@ RUN cargo chef cook --profile "${CARGO_PROFILE}" --locked -p zenpie --no-default
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY tests ./tests
 
 RUN cargo build --profile "${CARGO_PROFILE}" --locked -p zenpie --no-default-features --bin zenpie \
     && cp "/src/target/${CARGO_PROFILE}/zenpie" /tmp/zenpie
