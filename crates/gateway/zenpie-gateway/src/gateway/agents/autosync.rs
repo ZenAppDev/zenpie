@@ -99,13 +99,16 @@ async fn run_autosync_pass(s: &Arc<Shared>, host: &Arc<LocalHost>, last_event: &
             &pol,
         )
         .await
-            && !preview.is_empty()
         {
-            let _ = capture_takeover_baseline_if_needed(&s.dirs.data, &pid, &preview);
-            let digest = preview.digest.clone();
-            if host.apply(&preview, &digest).is_ok() {
-                let _ = prune_agent_keys_for_plugin(s, host, &s.dirs.data, &pid).await;
-                synced_any = true;
+            // Background autosync must never touch OS Keychain without explicit user action.
+            let preview = preview.without_keychain();
+            if !preview.is_empty() {
+                let _ = capture_takeover_baseline_if_needed(&s.dirs.data, &pid, &preview);
+                let digest = preview.digest.clone();
+                if host.apply(&preview, &digest).is_ok() {
+                    let _ = prune_agent_keys_for_plugin(s, host, &s.dirs.data, &pid).await;
+                    synced_any = true;
+                }
             }
         }
     }

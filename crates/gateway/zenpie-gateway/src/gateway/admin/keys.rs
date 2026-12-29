@@ -610,14 +610,6 @@ pub(super) async fn authorize(
     )
     .await?;
     apply_host_pkce(&mut value)?;
-    if let Some(local_import) = value.get_mut("local_import").and_then(Value::as_object_mut) {
-        let allowed = s
-            .loader
-            .capabilities(&plugin)
-            .map(|caps| caps.local_import_paths)
-            .unwrap_or_default();
-        local_import.insert("allowed_paths".into(), json!(allowed));
-    }
     Ok(Json(value))
 }
 

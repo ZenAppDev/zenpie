@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -11,7 +12,7 @@ use zenpie_abi::core::{
 };
 use zenpie_x::json::{Value, json};
 
-use super::body::{Body, BodyTable, TryNextChunk};
+use super::body::{Body, BodyTable, TrackedBytes, TryNextChunk};
 use super::mcp_stdio::StdioRequest;
 use super::services::{
     HostServices, KeyOutcome, LocalProbe, LogRecord, OutboundRequest, PluginStorage,
@@ -56,7 +57,7 @@ pub(crate) struct PluginEnv {
 pub(crate) struct CallScope {
     pub(crate) ctx: CallContext,
     pub(crate) bodies: Arc<Mutex<BodyTable>>,
-    pub(crate) leased_keys: Arc<Mutex<Vec<(String, String)>>>,
+    pub(crate) leased_keys: Arc<Mutex<BTreeMap<String, String>>>,
     pub(crate) returned: bool,
 }
 
@@ -71,7 +72,7 @@ pub(crate) enum Op {
     },
     WriteChunk {
         writer: u32,
-        data: Bytes,
+        data: TrackedBytes,
     },
     Bus {
         slot: String,
@@ -400,7 +401,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
                             .leased_keys
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
-                            .push((pool_id, lease.key_id.clone()));
+                            .insert(pool_id, lease.key_id.clone());
                     }
                     ok_env(json!({ "key-id": lease.key_id, "secret": lease.secret }))
                 }
@@ -462,36 +463,27 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
             let fast = {
                 let table = c.data().bodies()?;
                 let mut guard = lock(&table);
-                let Some(mut stream) = guard.take(body_handle) else {
+                let Some(mut slot) = guard.take_slot(body_handle) else {
                     drop(guard);
                     let err = PluginError::invalid_input(format!("未知读句柄 {body_handle}"));
                     return Ok(c.data_mut().put_err(&err));
                 };
-                let outcome = loop {
-                    match stream.try_next_chunk() {
-                        TryNextChunk::Item(Ok(c)) if c.is_empty() => continue,
-                        other => break other,
-                    }
-                };
-                match outcome {
-                    TryNextChunk::Item(Ok(mut chunk)) => {
-                        if chunk.len() > cap_usize {
-                            let rest = chunk.split_off(cap_usize);
-                            stream = stream.push_front(rest);
-                        }
-                        guard.put_back(body_handle, stream);
+                match slot.body.try_read_prefix(cap_usize) {
+                    TryNextChunk::Item(Ok(chunk)) => {
+                        slot.lease.release(chunk.len());
+                        guard.put_back_slot(body_handle, slot);
                         Ok(Some(chunk))
                     }
                     TryNextChunk::Item(Err(e)) => {
-                        guard.put_back(body_handle, stream);
+                        guard.put_back_slot(body_handle, slot);
                         Err(e)
                     }
                     TryNextChunk::Closed => {
-                        guard.put_back(body_handle, stream);
+                        guard.put_back_slot(body_handle, slot);
                         Ok(None)
                     }
                     TryNextChunk::Pending => {
-                        guard.put_back(body_handle, stream);
+                        guard.put_back_slot(body_handle, slot);
                         drop(guard);
                         return suspend(
                             &mut c,
@@ -537,13 +529,17 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
                 let err = PluginError::invalid_input(format!("未知写句柄 {w}"));
                 return Ok(c.data_mut().put_err(&err));
             };
-            match tx.try_send(Ok(data)) {
+            let tracked = match tx.reserve(data) {
+                Ok(t) => t,
+                Err(err) => return Ok(c.data_mut().put_err(&err)),
+            };
+            match tx.try_send(tracked) {
                 Ok(()) => Ok(0),
-                Err(TrySendError::Full(Ok(data))) => suspend(
+                Err(TrySendError::Full(Ok(tracked))) => suspend(
                     &mut c,
                     Op::WriteChunk {
                         writer: w as u32,
-                        data,
+                        data: tracked,
                     },
                 ),
                 Err(_) => Ok(c

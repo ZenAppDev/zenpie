@@ -333,7 +333,11 @@ pub(super) async fn dispatch_peer_candidate(
                 warnings: req_warnings,
                 _hold: req_hold,
             } = translated;
-            let body_bytes = match translated_body.collect().await {
+            const MAX_TRANSLATED_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+            let body_bytes = match translated_body
+                .collect_limited(MAX_TRANSLATED_REQUEST_BYTES)
+                .await
+            {
                 Ok(b) => b,
                 Err(e) => {
                     return state.fail_hop(

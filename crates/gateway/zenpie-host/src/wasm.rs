@@ -6,6 +6,7 @@ mod net;
 mod services;
 mod validate;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,7 +19,10 @@ use zenpie_abi::core;
 use zenpie_core::config::{DEFAULT_PROTOCOL_MAX_INSTANCES, MAX_PROTOCOL_MAX_INSTANCES};
 use zenpie_x::json::Value;
 
-pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY, TryNextChunk, live_body_handles};
+pub use body::{
+    Body, BodyTable, MAX_CALL_BUFFERED_BYTES, MAX_LIVE_HANDLES, PIPE_CAPACITY, TryNextChunk,
+    live_body_handles,
+};
 pub use instance::{CallError, CallOptions};
 pub use net::ReqwestTransport;
 pub use services::{
@@ -33,24 +37,30 @@ pub use validate::{AbiSection, LoadError, validate_module};
 use crate::bus::{BoxFuture, BusError, CallContext, ErrorCode, PluginError, SlotHandler};
 use crate::{Manifest, Slot};
 use imports::{CallScope, HostState, PluginEnv, lock};
-use instance::{CallOutcome, Instance, ReturnPayload};
+use instance::{CallOutcome, CancelToken, Instance, ReturnPayload};
 
 const WASM_PAGE: u64 = 64 * 1024;
 
 pub const DEFAULT_IDLE_RECLAIM: Duration = Duration::from_secs(30);
 pub const MAX_POOLED_INSTANCE_MEMORY_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_LAZY_MODULE_EVICT_AFTER: Duration = Duration::from_secs(120);
+pub const DEFAULT_MAX_STREAM_DURATION: Duration = Duration::from_secs(30 * 60);
+pub const DEFAULT_MAX_CALL_FUEL: u64 = 10_000_000_000;
+pub const DEFAULT_STREAM_NO_WRITER_GRACE: Duration = Duration::from_millis(250);
 const MAX_IDLE_INSTANCES: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeConfig {
     pub fuel_slice: u64,
+    pub max_call_fuel: u64,
     pub runtime_fuel: u64,
     pub default_call_timeout: Duration,
     pub max_call_timeout: Duration,
     pub provider_call_timeout: Duration,
     pub tools_call_timeout: Duration,
     pub stream_idle_timeout: Duration,
+    pub max_stream_duration: Duration,
+    pub stream_no_writer_grace: Duration,
     pub default_memory_mb: u32,
     pub max_memory_mb: u32,
     pub max_instances: usize,
@@ -64,12 +74,15 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             fuel_slice: 50_000_000,
+            max_call_fuel: DEFAULT_MAX_CALL_FUEL,
             runtime_fuel: 50_000_000,
             default_call_timeout: Duration::from_secs(15),
             max_call_timeout: Duration::from_secs(120),
             provider_call_timeout: Duration::from_secs(600),
             tools_call_timeout: Duration::from_secs(60),
             stream_idle_timeout: Duration::from_secs(60),
+            max_stream_duration: DEFAULT_MAX_STREAM_DURATION,
+            stream_no_writer_grace: DEFAULT_STREAM_NO_WRITER_GRACE,
             default_memory_mb: 64,
             max_memory_mb: 256,
             max_instances: 8,
@@ -238,6 +251,7 @@ impl WasmRuntime {
             pool: Mutex::new(Vec::new()),
             max_permits,
             permits: Arc::new(Semaphore::new(max_permits)),
+            shutdown: CancelToken::new(),
             created_at: Instant::now(),
             stats: Stats::default(),
         })
@@ -337,6 +351,7 @@ pub struct WasmPlugin {
     pool: Mutex<Vec<Idle>>,
     max_permits: usize,
     permits: Arc<Semaphore>,
+    shutdown: CancelToken,
     created_at: Instant,
     stats: Stats,
 }
@@ -353,10 +368,20 @@ impl fmt::Debug for WasmPlugin {
 }
 
 #[derive(Debug)]
+struct CancelOnDrop(CancelToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+#[derive(Debug)]
 pub struct CallOutput {
     pub value: Option<Value>,
     bodies: Arc<Mutex<BodyTable>>,
-    leased_keys: Arc<Mutex<Vec<(String, String)>>>,
+    leased_keys: Arc<Mutex<BTreeMap<String, String>>>,
+    _cancel: Option<CancelOnDrop>,
 }
 
 impl CallOutput {
@@ -368,10 +393,8 @@ impl CallOutput {
         self.leased_keys
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .rev()
-            .find(|(pool, _)| pool == pool_id)
-            .map(|(_, key_id)| key_id.clone())
+            .get(pool_id)
+            .cloned()
     }
 
     pub fn into_result(self) -> Result<Value, PluginError> {
@@ -471,6 +494,10 @@ impl WasmPlugin {
     pub(crate) fn oldest_idle_age(&self) -> Option<Duration> {
         let pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
         Some(pool.iter().map(|i| i.since).min()?.elapsed())
+    }
+
+    pub fn cancel_active_calls(&self) {
+        self.shutdown.cancel();
     }
 
     pub(crate) fn notify_activity(&self) {
@@ -601,14 +628,19 @@ impl WasmPlugin {
         args: Vec<u8>,
     ) -> Result<CallOutput, CallError> {
         let export = core::export_name(interface, function);
-        let timeout_deadline = Instant::now() + self.call_timeout;
+        let now = Instant::now();
+        let timeout_deadline = now + self.call_timeout;
         let deadline = ctx
             .deadline()
             .map_or(timeout_deadline, |d| d.min(timeout_deadline));
+        let stream_deadline = deadline.min(now + self.runtime.config.max_stream_duration);
         let permit = tokio::time::timeout_at(deadline, Arc::clone(&self.permits).acquire_owned())
             .await
             .map_err(|_| CallError::Busy)?
             .map_err(|_| CallError::Busy)?;
+        if self.shutdown.is_cancelled() {
+            return Err(CallError::Cancelled);
+        }
         let mut inst = self.checkout()?;
 
         let inner_ctx = if ctx.caller() == Some(self.id()) {
@@ -622,7 +654,7 @@ impl WasmPlugin {
             args
         };
         let bodies = Arc::new(Mutex::new(table));
-        let leased_keys = Arc::new(Mutex::new(Vec::new()));
+        let leased_keys = Arc::new(Mutex::new(BTreeMap::new()));
         inst.store.data_mut().scope = Some(CallScope {
             ctx: inner_ctx,
             bodies: Arc::clone(&bodies),
@@ -631,9 +663,13 @@ impl WasmPlugin {
         });
         let opts = CallOptions {
             deadline,
+            stream_deadline,
             fuel_slice: self.runtime.config.fuel_slice,
+            max_call_fuel: self.runtime.config.max_call_fuel,
             stream_idle_timeout: self.runtime.config.stream_idle_timeout,
+            no_writer_grace: self.runtime.config.stream_no_writer_grace,
         };
+        let call_cancel = CancelToken::new();
         self.touch_used();
 
         let mut guard = CallGuard {
@@ -642,24 +678,30 @@ impl WasmPlugin {
             permit: Some(permit),
             finished: false,
         };
-        let step = inst.call_inline(&export, &args, opts).await;
+        let step = inst
+            .call_inline(&export, &args, opts, &call_cancel, &self.shutdown)
+            .await;
         guard.finished = true;
         let permit = guard.permit.take().ok_or(CallError::Cancelled)?;
         drop(guard);
 
-        let value = match step {
+        let (value, output_cancel) = match step {
             Ok(CallOutcome::Done(payload)) => {
                 finish_call(self, inst, &bodies, permit, None);
-                payload
+                (payload, None)
             }
             Ok(CallOutcome::Streaming { value, cont }) => {
                 let this = Arc::clone(self);
                 let task_bodies = Arc::clone(&bodies);
+                let task_cancel = call_cancel.clone();
+                let plugin_cancel = self.shutdown.clone();
                 tokio::spawn(async move {
-                    let res = inst.resume_streaming(cont).await;
+                    let res = inst
+                        .resume_streaming(*cont, &task_cancel, &plugin_cancel)
+                        .await;
                     finish_call(&this, inst, &task_bodies, permit, res.as_ref().err());
                 });
-                Some(ReturnPayload::Json(value))
+                (Some(ReturnPayload::Json(value)), Some(call_cancel))
             }
             Err(e) => {
                 finish_call(self, inst, &bodies, permit, Some(&e));
@@ -678,6 +720,7 @@ impl WasmPlugin {
             value,
             bodies,
             leased_keys,
+            _cancel: output_cancel.map(CancelOnDrop),
         })
     }
 
@@ -832,21 +875,11 @@ async fn invoke_provider_call_over_bus(
             .and_then(Value::as_u64)
             .and_then(|h| u32::try_from(h).ok())
     {
-        if let Some(mut body) = out.take_body(handle) {
-            let mut raw = Vec::new();
-            while let Some(chunk) = body.next_chunk().await {
-                let chunk = chunk.map_err(BusError::Plugin)?;
-                if raw.len().saturating_add(chunk.len()) > core::MAX_MESSAGE_BYTES {
-                    return Err(BusError::Plugin(PluginError::new(
-                        ErrorCode::QuotaExhausted,
-                        format!(
-                            "provider.call 响应体超过总线消息上限 {} 字节",
-                            core::MAX_MESSAGE_BYTES
-                        ),
-                    )));
-                }
-                raw.extend_from_slice(&chunk);
-            }
+        if let Some(body) = out.take_body(handle) {
+            let raw = body
+                .collect_limited(core::MAX_MESSAGE_BYTES)
+                .await
+                .map_err(BusError::Plugin)?;
             if raw.is_empty() {
                 map.insert("body".into(), Value::Null);
             } else if let Ok(json_body) = zenpie_x::json::from_slice::<Value>(&raw) {

@@ -11,7 +11,7 @@ use zenpie_x::json::{Value, json};
 
 pub use zenpie_api::{
     AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
-    ExternalSkill, ExternalSkillOrigin, ExternalSkillStatus,
+    ExternalSkill, ExternalSkillOrigin, ExternalSkillStatus, ImportSkillFilesRequest,
 };
 
 use crate::HostError;
@@ -659,7 +659,9 @@ pub fn scan_external_skills_with_roots(
 }
 
 use self::adopt::is_direct_child_of_any_root;
-pub(crate) use self::adopt::{ExternalSkillDirs, adopt_external_skill_with, sanitize_adopted_from};
+pub(crate) use self::adopt::{
+    ExternalSkillDirs, adopt_external_skill_with, import_skill_files_with, sanitize_adopted_from,
+};
 
 pub fn remove_broken_external_link_under_roots(
     home_dir: &Path,

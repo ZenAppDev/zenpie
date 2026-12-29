@@ -269,8 +269,8 @@ impl PipelineManager {
                 let new_h = body_handle(nr, input_handle);
                 if new_h != input_handle {
                     let new_body = out.take_body(new_h).unwrap_or_else(Body::empty);
-                    match new_body.collect().await {
-                        Ok(bytes) if bytes.len() <= MAX_REWRITTEN_REQUEST_BYTES => {
+                    match new_body.collect_limited(MAX_REWRITTEN_REQUEST_BYTES).await {
+                        Ok(bytes) => {
                             let bytes = Bytes::from(bytes);
                             if ctx.surface == PipelineSurface::Inference
                                 && !ctx.model_in_path
@@ -282,11 +282,6 @@ impl PipelineManager {
                             }
                             staged_body = Some(bytes);
                         }
-                        Ok(bytes) => on_err!(format!(
-                            "中间件 {} 改写后的请求体 {} 字节超过上限",
-                            binding.plugin_id,
-                            bytes.len()
-                        )),
                         Err(e) => on_err!(format!(
                             "读取中间件 {} 新请求体失败：{e}",
                             binding.plugin_id

@@ -153,6 +153,10 @@ impl StdioRequest {
                 "stdio env 名称、长度或字符无效",
             )?;
             check(
+                !zenpie_x::process::is_dangerous_child_env_var(name),
+                "stdio env 包含禁止注入的环境变量",
+            )?;
+            check(
                 seen.insert(name.to_ascii_lowercase()),
                 "stdio env 存在大小写冲突的重复变量名",
             )?;

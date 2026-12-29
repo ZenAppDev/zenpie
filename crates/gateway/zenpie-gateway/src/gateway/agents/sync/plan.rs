@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use zenpie_agent::{LocalHost, Preview};
+use zenpie_agent::{FileChange, LocalHost, Preview};
 use zenpie_api::{InferenceModelItem, PluginInfo, PluginState};
 use zenpie_x::json::{Map, Value, json};
 
@@ -367,6 +367,49 @@ pub async fn plan_agent_sync_unattended_with_context(
         os_config_dir: ctx.os_config_dir.as_deref(),
     };
     Box::pin(plan_inner(spec, unattended_key_mode(plugin_id), Some(ctx))).await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Matches plan_agent_sync_unattended signature with applied toggle"
+)]
+pub async fn preview_agent_changes(
+    shared: &Arc<Shared>,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+    applied: bool,
+) -> Result<Preview, String> {
+    let home = zenpie_x::dirs::home_dir();
+    let os_cfg = home.as_deref().map(default_os_config_dir);
+    if applied {
+        let undo = plan_agent_stop_takeover(
+            host,
+            data_dir,
+            plugin_id,
+            home.as_deref(),
+            os_cfg.as_deref(),
+        )
+        .await?;
+        let changes = undo.changes.into_iter().map(FileChange::reversed).collect();
+        return Ok(Preview { changes, ..undo });
+    }
+    let store = AgentKeyStore::in_data_dir(data_dir);
+    let spec = AgentSyncPlanSpec {
+        shared,
+        host,
+        config_dir,
+        store: &store,
+        inference_url,
+        plugin_id,
+        policy,
+        user_home: home.as_deref(),
+        os_config_dir: os_cfg.as_deref(),
+    };
+    Box::pin(plan_inner(spec, KeyMode::Existing, None)).await
 }
 
 pub async fn probe_agent_sync_has_changes(

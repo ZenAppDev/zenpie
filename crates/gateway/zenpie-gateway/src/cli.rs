@@ -126,6 +126,8 @@ pub(crate) enum PluginsCommand {
     Install {
         id: String,
         source: Option<String>,
+        yes_permissions: bool,
+        sha256: Option<String>,
     },
     Remove {
         id: String,
@@ -133,6 +135,8 @@ pub(crate) enum PluginsCommand {
     Update {
         id: Option<String>,
         yes_unchanged_perms: bool,
+        yes_permissions: bool,
+        sha256: Option<String>,
     },
     Rollback {
         id: String,
@@ -292,7 +296,7 @@ pub(crate) mod process_memory {
     }
 
     pub(super) fn register_gateway_hooks() {
-        crate::gateway::register_allocator_collect_hook(collect_allocator);
+        zenpie_gateway::gateway::register_allocator_collect_hook(collect_allocator);
     }
 }
 
@@ -536,9 +540,18 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
             home,
             zenpie_x::json::json!({"cmd": "plugins.check-updates"}),
         ),
-        PluginsCommand::Install { id, source } => {
-            plugins_mcp::install_or_update(home, &id, source.as_deref())
-        }
+        PluginsCommand::Install {
+            id,
+            source,
+            yes_permissions,
+            sha256,
+        } => plugins_mcp::install_or_update(
+            home,
+            &id,
+            source.as_deref(),
+            yes_permissions,
+            sha256.as_deref(),
+        ),
         PluginsCommand::Remove { id } => ipc_id(home, "plugins.remove", id),
         PluginsCommand::Update {
             yes_unchanged_perms: true,
@@ -550,9 +563,12 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
         PluginsCommand::Update { id: None, .. } => {
             fail("请提供插件 id，或传入 --yes-unchanged-perms 一键更新常规插件")
         }
-        PluginsCommand::Update { id: Some(id), .. } => {
-            plugins_mcp::install_or_update(home, &id, None)
-        }
+        PluginsCommand::Update {
+            id: Some(id),
+            yes_permissions,
+            sha256,
+            ..
+        } => plugins_mcp::install_or_update(home, &id, None, yes_permissions, sha256.as_deref()),
         PluginsCommand::Rollback { id } => ipc_id(home, "plugins.rollback", id),
         PluginsCommand::Pin { id } => ipc_id(home, "plugins.pin", id),
         PluginsCommand::Unpin { id } => ipc_id(home, "plugins.unpin", id),

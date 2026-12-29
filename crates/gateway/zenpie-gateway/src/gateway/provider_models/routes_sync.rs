@@ -297,12 +297,53 @@ pub(super) fn classify_models_error(code: Option<&str>) -> ProviderModelFetchSta
     }
 }
 
+const ROUTER_SETTING_KEYS: [&str; 5] = [
+    "routes",
+    "aliases",
+    "default_route",
+    "disabled_direct_models",
+    "auto_group_models",
+];
+
+pub(crate) fn mirror_router_settings(
+    cfg: &mut GatewayConfig,
+    router_plugin_id: Option<&str>,
+    settings: &Value,
+) {
+    let Some(pid) = router_plugin_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let Some(src) = settings.as_object() else {
+        return;
+    };
+    let entry = cfg
+        .plugin_settings
+        .entry(pid.to_string())
+        .or_default()
+        .entry("default".into())
+        .or_insert_with(|| Value::Object(zenpie_x::json::Map::new()));
+    if !entry.is_object() {
+        *entry = Value::Object(zenpie_x::json::Map::new());
+    }
+    if let Some(dst) = entry.as_object_mut() {
+        for key in ROUTER_SETTING_KEYS {
+            if let Some(val) = src.get(key) {
+                dst.insert(key.into(), val.clone());
+            } else {
+                dst.remove(key);
+            }
+        }
+    }
+}
+
 pub(crate) fn store_router_config(
     cfg: &mut GatewayConfig,
-    _router_plugin_id: Option<&str>,
+    router_plugin_id: Option<&str>,
     router: zenpie_core::router::RouterConfig,
 ) {
+    let view = router.to_legacy_value();
     cfg.router = router;
+    mirror_router_settings(cfg, router_plugin_id, &view);
 }
 
 pub(crate) fn effective_entry_pool(entry: &ProviderModelsEntry) -> &str {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use deser::{Deserialize, Serialize};
@@ -27,6 +27,53 @@ pub struct BaselineMcpEntry {
     pub value: Value,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[deser(deserialize_as = deser::adapters::FromInto<Value>)]
+enum PresentValue {
+    #[default]
+    Absent,
+    Present(Value),
+}
+
+impl From<Value> for PresentValue {
+    fn from(value: Value) -> Self {
+        Self::Present(value)
+    }
+}
+
+#[derive(Deserialize)]
+struct BaselineStructuredEntryWire {
+    path: String,
+    real: PathBuf,
+    keys: Vec<String>,
+    #[deser(default)]
+    original: PresentValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[deser(deserialize_as = deser::adapters::FromInto<BaselineStructuredEntryWire>)]
+pub struct BaselineStructuredEntry {
+    pub path: String,
+    pub real: PathBuf,
+    pub keys: Vec<String>,
+    #[deser(skip_serializing_if = Option::is_none)]
+    pub original: Option<Value>,
+}
+
+impl From<BaselineStructuredEntryWire> for BaselineStructuredEntry {
+    fn from(wire: BaselineStructuredEntryWire) -> Self {
+        Self {
+            path: wire.path,
+            real: wire.real,
+            keys: wire.keys,
+            original: match wire.original {
+                PresentValue::Absent => None,
+                PresentValue::Present(v) => Some(v),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TakeoverBaseline {
     pub schema_version: u32,
@@ -39,6 +86,8 @@ pub struct TakeoverBaseline {
     pub removed_mcp_entries: Vec<BaselineMcpEntry>,
     #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub removed_model_entries: Vec<BaselineMcpEntry>,
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    pub structured_entries: Vec<BaselineStructuredEntry>,
 }
 
 impl TakeoverBaseline {
@@ -50,6 +99,7 @@ impl TakeoverBaseline {
             files: BTreeMap::new(),
             removed_mcp_entries: Vec::new(),
             removed_model_entries: Vec::new(),
+            structured_entries: Vec::new(),
         }
     }
 
@@ -57,6 +107,7 @@ impl TakeoverBaseline {
         self.files.is_empty()
             && self.removed_mcp_entries.is_empty()
             && self.removed_model_entries.is_empty()
+            && self.structured_entries.is_empty()
     }
 }
 
@@ -600,19 +651,115 @@ fn parse_structured_doc(path: &str, raw: &str) -> Option<(Value, &'static [Conta
     }
 }
 
+fn is_key_prefix(prefix: &[String], full: &[String]) -> bool {
+    !prefix.is_empty() && full.len() >= prefix.len() && full[..prefix.len()] == *prefix
+}
+
+fn keys_overlap(a: &[String], b: &[String]) -> bool {
+    is_key_prefix(a, b) || is_key_prefix(b, a)
+}
+
+fn collect_structured_diffs(
+    before: Option<&Value>,
+    after: Option<&Value>,
+    prefix: &mut Vec<String>,
+    skip_prefixes: &[&[String]],
+    out: &mut Vec<(Vec<String>, Option<Value>)>,
+) {
+    if !prefix.is_empty() && skip_prefixes.iter().any(|p| is_key_prefix(p, prefix)) {
+        return;
+    }
+    if before == after {
+        return;
+    }
+    match (before, after) {
+        (Some(Value::Object(b_map)), Some(Value::Object(a_map))) => {
+            let keys: BTreeSet<&str> = b_map
+                .keys()
+                .chain(a_map.keys())
+                .map(String::as_str)
+                .collect();
+            for key in keys {
+                prefix.push(key.to_string());
+                collect_structured_diffs(
+                    b_map.get(key),
+                    a_map.get(key),
+                    prefix,
+                    skip_prefixes,
+                    out,
+                );
+                prefix.pop();
+            }
+        }
+        (None, Some(Value::Object(a_map))) => {
+            if a_map.is_empty() {
+                if !prefix.is_empty() {
+                    out.push((prefix.clone(), None));
+                }
+                return;
+            }
+            let keys: BTreeSet<&str> = a_map.keys().map(String::as_str).collect();
+            for key in keys {
+                prefix.push(key.to_string());
+                collect_structured_diffs(None, a_map.get(key), prefix, skip_prefixes, out);
+                prefix.pop();
+            }
+        }
+        (before_val, _) => {
+            if !prefix.is_empty() {
+                out.push((prefix.clone(), before_val.cloned()));
+            }
+        }
+    }
+}
+
+fn prune_empty_ancestors(virt_path: &str, mut text: String, keys: &[String]) -> String {
+    let lower = virt_path.to_ascii_lowercase();
+    for depth in (1..keys.len()).rev() {
+        let parent = &keys[..depth];
+        let is_empty = parse_structured_doc(virt_path, &text)
+            .and_then(|(doc, _)| {
+                let segs: Vec<&str> = parent.iter().map(String::as_str).collect();
+                value_at_path(&doc, &segs).map(Map::is_empty)
+            })
+            .unwrap_or(false);
+        if !is_empty {
+            break;
+        }
+        let next = if lower.ends_with(".toml") {
+            zenpie_agent::edit::edit_toml(&text, parent, None).ok()
+        } else {
+            zenpie_agent::edit::edit_yaml(&text, parent, None).ok()
+        };
+        match next {
+            Some(updated) if updated != text => text = updated,
+            _ => break,
+        }
+    }
+    text
+}
+
 fn apply_structured_edit(
     virt_path: &str,
     text: &str,
     keys: &[String],
-    value: &Value,
+    value: Option<&Value>,
 ) -> Option<String> {
     let lower = virt_path.to_ascii_lowercase();
     if lower.ends_with(".toml") {
-        zenpie_agent::edit::edit_toml(text, keys, Some(value)).ok()
+        let mut updated = zenpie_agent::edit::edit_toml(text, keys, value).ok()?;
+        if value.is_none() {
+            updated = prune_empty_ancestors(virt_path, updated, keys);
+        }
+        Some(updated)
     } else if lower.ends_with(".yaml") || lower.ends_with(".yml") {
-        zenpie_agent::edit::edit_yaml(text, keys, Some(value)).ok()
+        let mut updated = zenpie_agent::edit::edit_yaml(text, keys, value).ok()?;
+        if value.is_none() {
+            updated = prune_empty_ancestors(virt_path, updated, keys);
+        }
+        Some(updated)
     } else {
-        zenpie_agent::edit::edit_jsonc(text, keys, Some(value)).ok()
+        zenpie_agent::edit::edit_jsonc(text, keys, value).ok()
     }
 }
 
@@ -686,10 +833,21 @@ pub fn capture_takeover_baseline_with_caps(
             }
             continue;
         }
-        if let (Some(before_text), Some(after_text)) = (ch.before.as_deref(), ch.after.as_deref())
-            && let Some((before_doc, specs)) = parse_structured_doc(&ch.path, before_text)
-            && let Some((after_doc, _)) = parse_structured_doc(&ch.path, after_text)
+        if matches!(ch.group, ChangeGroup::Config)
+            && !ch.is_binary
+            && !ch.path.ends_with(SKILL_MANIFEST)
+            && let Some(after_text) = ch.after.as_deref()
+            && let Some((after_doc, specs)) = parse_structured_doc(&ch.path, after_text)
         {
+            let before_doc = match ch.before.as_deref() {
+                Some(before_text) if !before_text.trim().is_empty() => {
+                    match parse_structured_doc(&ch.path, before_text) {
+                        Some((doc, _)) => doc,
+                        None => continue,
+                    }
+                }
+                _ => Value::Object(Map::new()),
+            };
             for spec in specs {
                 let Some(before_map) = value_at_path(&before_doc, spec.prefix) else {
                     continue;
@@ -724,6 +882,36 @@ pub fn capture_takeover_baseline_with_caps(
                         });
                         dirty = true;
                     }
+                }
+            }
+            let skip_prefixes: Vec<&[String]> = baseline
+                .removed_mcp_entries
+                .iter()
+                .chain(baseline.removed_model_entries.iter())
+                .filter(|e| e.path == ch.path)
+                .map(|e| e.keys.as_slice())
+                .collect();
+            let mut diffs = Vec::new();
+            collect_structured_diffs(
+                Some(&before_doc),
+                Some(&after_doc),
+                &mut Vec::new(),
+                &skip_prefixes,
+                &mut diffs,
+            );
+            for (keys, original) in diffs {
+                let covered = baseline
+                    .structured_entries
+                    .iter()
+                    .any(|e| e.path == ch.path && is_key_prefix(&e.keys, &keys));
+                if !covered {
+                    baseline.structured_entries.push(BaselineStructuredEntry {
+                        path: ch.path.clone(),
+                        real: ch.real.clone(),
+                        keys,
+                        original,
+                    });
+                    dirty = true;
                 }
             }
         }
@@ -771,36 +959,162 @@ fn merge_file_entries(preview: &mut Preview, entries: &[&BaselineFileEntry]) {
     }
 }
 
-fn merge_structured_entries(preview: &mut Preview, entries: &[&BaselineMcpEntry]) {
-    let mut by_path: BTreeMap<String, Vec<&BaselineMcpEntry>> = BTreeMap::new();
-    for entry in entries {
-        by_path.entry(entry.path.clone()).or_default().push(entry);
+fn apply_structured_entry_list(
+    virt_path: &str,
+    mut text: String,
+    structured: &[&BaselineStructuredEntry],
+    removed: &[&BaselineMcpEntry],
+) -> (String, bool) {
+    let mut modified = false;
+    let mut apply = |keys: &[String], value: Option<&Value>| {
+        if let Some(updated) = apply_structured_edit(virt_path, &text, keys, value)
+            && updated != text
+        {
+            text = updated;
+            modified = true;
+        }
+    };
+    for entry in structured.iter().filter(|e| e.original.is_some()) {
+        apply(&entry.keys, entry.original.as_ref());
     }
-    for (virt_path, path_entries) in by_path {
-        let Some(first) = path_entries.first() else {
+    let mut deletions: Vec<&BaselineStructuredEntry> = structured
+        .iter()
+        .copied()
+        .filter(|e| e.original.is_none())
+        .collect();
+    deletions.sort_by_key(|a| std::cmp::Reverse(a.keys.len()));
+    for entry in deletions {
+        apply(&entry.keys, None);
+    }
+    for entry in removed {
+        apply(&entry.keys, Some(&entry.value));
+    }
+    (text, modified)
+}
+
+fn apply_untracked_plugin_unsync_edits(
+    virt_path: &str,
+    mut text: String,
+    disk_doc: &Value,
+    unsync_doc: &Value,
+    structured: &[&BaselineStructuredEntry],
+    removed: &[&BaselineMcpEntry],
+) -> String {
+    let mut plugin_diffs = Vec::new();
+    collect_structured_diffs(
+        Some(unsync_doc),
+        Some(disk_doc),
+        &mut Vec::new(),
+        &[],
+        &mut plugin_diffs,
+    );
+    let mut plugin_deletions = Vec::new();
+    for (keys, target) in plugin_diffs {
+        let covered = structured.iter().any(|e| keys_overlap(&e.keys, &keys))
+            || removed.iter().any(|e| keys_overlap(&e.keys, &keys));
+        if covered {
             continue;
-        };
-        let real = first.real.clone();
+        }
+        match target {
+            Some(val) => {
+                if let Some(updated) = apply_structured_edit(virt_path, &text, &keys, Some(&val)) {
+                    text = updated;
+                }
+            }
+            None => plugin_deletions.push(keys),
+        }
+    }
+    plugin_deletions.sort_by_key(|a| std::cmp::Reverse(a.len()));
+    for keys in plugin_deletions {
+        if let Some(updated) = apply_structured_edit(virt_path, &text, &keys, None) {
+            text = updated;
+        }
+    }
+    text
+}
+
+fn merge_structured_baseline(
+    preview: &mut Preview,
+    structured_entries: &[BaselineStructuredEntry],
+    removed_entries: &[&BaselineMcpEntry],
+) {
+    type PathEntries<'a> = (
+        PathBuf,
+        Vec<&'a BaselineStructuredEntry>,
+        Vec<&'a BaselineMcpEntry>,
+    );
+    let mut by_path: BTreeMap<&str, PathEntries<'_>> = BTreeMap::new();
+    for entry in structured_entries {
+        by_path
+            .entry(entry.path.as_str())
+            .or_insert_with(|| (entry.real.clone(), Vec::new(), Vec::new()))
+            .1
+            .push(entry);
+    }
+    for entry in removed_entries {
+        by_path
+            .entry(entry.path.as_str())
+            .or_insert_with(|| (entry.real.clone(), Vec::new(), Vec::new()))
+            .2
+            .push(entry);
+    }
+
+    for (virt_path, (real, structured, removed)) in by_path {
         let pos = preview.changes.iter().position(|c| c.path == virt_path);
         let cur_disk = std::fs::read_to_string(&real).ok();
-        let Some(mut text) = pos
-            .and_then(|i| preview.changes[i].after.clone())
-            .or_else(|| cur_disk.clone())
-        else {
+        let unsync_after = pos.and_then(|i| preview.changes[i].after.clone());
+
+        if !structured.is_empty()
+            && pos.is_some()
+            && unsync_after.is_none()
+            && removed.is_empty()
+            && structured.iter().all(|e| e.original.is_none())
+        {
+            continue;
+        }
+
+        if !structured.is_empty()
+            && let Some(disk_text) = cur_disk.as_deref()
+            && let Some((disk_doc, _)) = parse_structured_doc(virt_path, disk_text)
+        {
+            let mut text = disk_text.to_string();
+            if let Some(after_text) = unsync_after.as_deref()
+                && let Some((unsync_doc, _)) = parse_structured_doc(virt_path, after_text)
+            {
+                text = apply_untracked_plugin_unsync_edits(
+                    virt_path,
+                    text,
+                    &disk_doc,
+                    &unsync_doc,
+                    &structured,
+                    &removed,
+                );
+            }
+            let (text, _) = apply_structured_entry_list(virt_path, text, &structured, &removed);
+            upsert_preview_change(
+                preview,
+                pos,
+                virt_path.to_string(),
+                real,
+                cur_disk,
+                Some(text),
+            );
+            continue;
+        }
+
+        let Some(text) = unsync_after.or_else(|| cur_disk.clone()) else {
             continue;
         };
-        let mut modified = false;
-        for entry in path_entries {
-            if let Some(updated) =
-                apply_structured_edit(&virt_path, &text, &entry.keys, &entry.value)
-                && updated != text
-            {
-                text = updated;
-                modified = true;
-            }
-        }
+        let (text, modified) = apply_structured_entry_list(virt_path, text, &structured, &removed);
         if modified {
-            upsert_preview_change(preview, pos, virt_path, real, cur_disk, Some(text));
+            upsert_preview_change(
+                preview,
+                pos,
+                virt_path.to_string(),
+                real,
+                cur_disk,
+                Some(text),
+            );
         }
     }
 }
@@ -813,13 +1127,13 @@ pub fn merge_takeover_baseline_into_unsync_preview(
         return preview;
     }
     let files: Vec<_> = baseline.files.values().collect();
-    let structured: Vec<_> = baseline
+    let removed: Vec<_> = baseline
         .removed_mcp_entries
         .iter()
         .chain(baseline.removed_model_entries.iter())
         .collect();
     merge_file_entries(&mut preview, &files);
-    merge_structured_entries(&mut preview, &structured);
+    merge_structured_baseline(&mut preview, &baseline.structured_entries, &removed);
     preview.with_computed_digest()
 }
 
@@ -849,13 +1163,70 @@ pub fn merge_disabled_dimensions_from_baseline(
         })
         .collect();
     merge_file_entries(&mut preview, &files);
-    let mut structured = Vec::new();
+    let mut removed = Vec::new();
     if !sync_mcp || restore_all_containers {
-        structured.extend(baseline.removed_mcp_entries.iter());
+        removed.extend(baseline.removed_mcp_entries.iter());
     }
     if !sync_models || restore_all_containers {
-        structured.extend(baseline.removed_model_entries.iter());
+        removed.extend(baseline.removed_model_entries.iter());
     }
-    merge_structured_entries(&mut preview, &structured);
+    merge_structured_baseline(&mut preview, &[], &removed);
     preview.with_computed_digest()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structured_entry_roundtrips_json_null_distinct_from_omitted_and_legacy_baseline() {
+        let entry_null = BaselineStructuredEntry {
+            path: "~/.claude/settings.json".into(),
+            real: PathBuf::from("/tmp/settings.json"),
+            keys: vec!["env".into(), "FOO".into()],
+            original: Some(Value::Null),
+        };
+        let entry_absent = BaselineStructuredEntry {
+            path: "~/.claude/settings.json".into(),
+            real: PathBuf::from("/tmp/settings.json"),
+            keys: vec!["env".into(), "BAR".into()],
+            original: None,
+        };
+        let entry_str = BaselineStructuredEntry {
+            path: "~/.claude/settings.json".into(),
+            real: PathBuf::from("/tmp/settings.json"),
+            keys: vec!["model".into()],
+            original: Some(Value::String("claude-sonnet".into())),
+        };
+
+        let null_json = zenpie_x::json::to_string(&entry_null).expect("serialize null");
+        assert!(
+            null_json.contains("\"original\":null"),
+            "Some(Value::Null) must serialize explicit null, got {null_json}"
+        );
+        let parsed_null: BaselineStructuredEntry =
+            zenpie_x::json::from_str(&null_json).expect("deserialize null");
+        assert_eq!(parsed_null.original, Some(Value::Null));
+
+        let absent_json = zenpie_x::json::to_string(&entry_absent).expect("serialize absent");
+        assert!(
+            !absent_json.contains("\"original\""),
+            "None must omit original field, got {absent_json}"
+        );
+        let parsed_absent: BaselineStructuredEntry =
+            zenpie_x::json::from_str(&absent_json).expect("deserialize absent");
+        assert_eq!(parsed_absent.original, None);
+
+        let str_json = zenpie_x::json::to_string(&entry_str).expect("serialize str");
+        let parsed_str: BaselineStructuredEntry =
+            zenpie_x::json::from_str(&str_json).expect("deserialize str");
+        assert_eq!(parsed_str.original, Some(Value::String("claude-sonnet".into())));
+
+        // Legacy baseline JSON without `structured_entries` must still deserialize cleanly.
+        let legacy = r#"{"schema_version":1,"plugin_id":"agent-claude","captured_at":100}"#;
+        let parsed_legacy: TakeoverBaseline =
+            zenpie_x::json::from_str(legacy).expect("deserialize legacy baseline");
+        assert!(parsed_legacy.structured_entries.is_empty());
+        assert!(parsed_legacy.is_empty());
+    }
 }

@@ -13,8 +13,51 @@ use zenpie_x::json::{Value, json};
 use super::Shared;
 use crate::gateway::provider_models::{ProviderModelsStore, effective_entry_pool};
 
+fn legacy_router_config(val: &Value) -> zenpie_core::router::RouterConfig {
+    let mut router = zenpie_core::router::RouterConfig::from_legacy_value(val);
+    for route in &mut router.routes {
+        route.allow_cross_zone_fallback = false;
+        for cand in &mut route.candidates {
+            cand.allow_cross_zone_fallback = None;
+        }
+    }
+    router
+}
+
+fn strip_legacy_cross_zone_fallback_json(val: &mut Value) {
+    let Some(routes) = val.get_mut("routes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for route in routes {
+        let Some(route_obj) = route.as_object_mut() else {
+            continue;
+        };
+        route_obj.remove("allow_cross_zone_fallback");
+        if let Some(cands) = route_obj
+            .get_mut("candidates")
+            .and_then(Value::as_array_mut)
+        {
+            for cand in cands {
+                if let Some(cand_obj) = cand.as_object_mut() {
+                    cand_obj.remove("allow_cross_zone_fallback");
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn effective_router_config(s: &Shared) -> zenpie_core::router::RouterConfig {
-    s.config().router.clone()
+    let cfg = s.config();
+    if !cfg.router.is_empty() {
+        return cfg.router.clone();
+    }
+    if let Some(active) = s.bus.active(Slot::Router) {
+        return legacy_router_config(&cfg.settings(&active.plugin_id, "default"));
+    }
+    if let Some(pid) = s.installed_slot_plugin_id(Slot::Router) {
+        return legacy_router_config(&cfg.settings(&pid, "default"));
+    }
+    zenpie_core::router::RouterConfig::default()
 }
 
 pub(crate) fn synthesize_router_settings(
@@ -149,14 +192,18 @@ fn synthesize_router_settings_inner(
     module_id: &str,
     filter_disabled_candidates: bool,
 ) -> Value {
-    let base = cfg.settings(plugin_id, module_id);
-    if module_id != "default" || cfg.router.is_empty() {
+    let mut base = cfg.settings(plugin_id, module_id);
+    if module_id != "default" {
         return base;
     }
     let is_active_router = bus
         .active(Slot::Router)
         .is_some_and(|route| route.plugin_id == plugin_id);
     if !is_active_router {
+        return base;
+    }
+    if cfg.router.is_empty() {
+        strip_legacy_cross_zone_fallback_json(&mut base);
         return base;
     }
     let mut out = match base {

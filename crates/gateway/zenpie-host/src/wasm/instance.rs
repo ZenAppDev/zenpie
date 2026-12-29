@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bytes::Bytes;
+use tokio::sync::watch;
 use tokio::time::Instant;
 use wasmi::{
     Engine, Func, Linker, Memory, Module, ResumableCall, ResumableCallHostTrap, Store,
@@ -18,11 +18,42 @@ use super::imports::{AbiViolation, HostState, Op, PluginEnv, Suspend, encode_hea
 use super::mcp_stdio;
 use crate::bus::{ErrorCode, PluginError};
 
+#[derive(Debug, Clone)]
+pub(crate) struct CancelToken {
+    tx: Arc<watch::Sender<bool>>,
+}
+
+impl CancelToken {
+    pub(crate) fn new() -> Self {
+        let (tx, _rx) = watch::channel(false);
+        Self { tx: Arc::new(tx) }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.tx.send_replace(true);
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        *self.tx.borrow()
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        let mut rx = self.tx.subscribe();
+        if *rx.borrow_and_update() {
+            return;
+        }
+        let _ = rx.wait_for(|&v| v).await;
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CallOptions {
     pub deadline: Instant,
+    pub stream_deadline: Instant,
     pub fuel_slice: u64,
+    pub max_call_fuel: u64,
     pub stream_idle_timeout: Duration,
+    pub no_writer_grace: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,11 +103,24 @@ pub(crate) enum ReturnPayload {
 pub(crate) struct StreamingCont {
     trap: ResumableCallHostTrap,
     opts: CallOptions,
+    fuel_used: u64,
+}
+
+struct DriveState<'a> {
+    opts: CallOptions,
+    streaming: bool,
+    fuel_used: u64,
+    last_slice: u64,
+    cancel: &'a CancelToken,
+    plugin_cancel: &'a CancelToken,
 }
 
 pub(crate) enum CallOutcome {
     Done(Option<ReturnPayload>),
-    Streaming { value: Value, cont: StreamingCont },
+    Streaming {
+        value: Value,
+        cont: Box<StreamingCont>,
+    },
 }
 
 pub(crate) struct Instance {
@@ -209,11 +253,32 @@ impl Instance {
             .map(|b| Some(ReturnPayload::Bytes(b)))
     }
 
+    fn arm_fuel_slice(&mut self, opts: CallOptions, fuel_used: u64) -> Result<u64, CallError> {
+        let remaining = opts.max_call_fuel.saturating_sub(fuel_used);
+        if remaining == 0 {
+            return Err(CallError::Trap(format!(
+                "单次调用累计燃料超过上限 {}",
+                opts.max_call_fuel
+            )));
+        }
+        let slice = opts.fuel_slice.min(remaining).max(1);
+        self.store.set_fuel(slice).map_err(Self::trap)?;
+        Ok(slice)
+    }
+
+    fn charge_fuel(&self, slice: u64, fuel_used: &mut u64) {
+        let left = self.store.get_fuel().unwrap_or(0);
+        let spent = slice.saturating_sub(left).max(1);
+        *fuel_used = fuel_used.saturating_add(spent);
+    }
+
     pub(crate) async fn call_inline(
         &mut self,
         export: &str,
         args: &[u8],
         opts: CallOptions,
+        cancel: &CancelToken,
+        plugin_cancel: &CancelToken,
     ) -> Result<CallOutcome, CallError> {
         let func: Func = if let Some(&cached) = self.funcs.get(export) {
             cached
@@ -228,21 +293,50 @@ impl Instance {
         let ptr = self.write_args(args)?;
         let len = args.len() as i32;
         let mut out = [Val::I64(0)];
-        self.store.set_fuel(opts.fuel_slice).map_err(Self::trap)?;
+        let slice = self.arm_fuel_slice(opts, 0)?;
         let rc = func.call_resumable(&mut self.store, &[Val::I32(ptr), Val::I32(len)], &mut out);
-        self.drive_loop(rc, &mut out, opts, false).await
+        self.drive_loop(
+            rc,
+            &mut out,
+            DriveState {
+                opts,
+                streaming: false,
+                fuel_used: 0,
+                last_slice: slice,
+                cancel,
+                plugin_cancel,
+            },
+        )
+        .await
     }
 
     pub(crate) async fn resume_streaming(
         &mut self,
         cont: StreamingCont,
+        cancel: &CancelToken,
+        plugin_cancel: &CancelToken,
     ) -> Result<Option<ReturnPayload>, CallError> {
+        if cancel.is_cancelled() || plugin_cancel.is_cancelled() {
+            return Err(CallError::Cancelled);
+        }
         let mut out = [Val::I64(0)];
-        self.store
-            .set_fuel(cont.opts.fuel_slice)
-            .map_err(Self::trap)?;
+        let slice = self.arm_fuel_slice(cont.opts, cont.fuel_used)?;
         let rc = cont.trap.resume(&mut self.store, &[], &mut out);
-        match self.drive_loop(rc, &mut out, cont.opts, true).await? {
+        match self
+            .drive_loop(
+                rc,
+                &mut out,
+                DriveState {
+                    opts: cont.opts,
+                    streaming: true,
+                    fuel_used: cont.fuel_used,
+                    last_slice: slice,
+                    cancel,
+                    plugin_cancel,
+                },
+            )
+            .await?
+        {
             CallOutcome::Done(payload) => Ok(payload),
             CallOutcome::Streaming { .. } => Err(Self::trap("ABI 违规：重复调用 return")),
         }
@@ -252,23 +346,25 @@ impl Instance {
         &mut self,
         mut rc: Result<ResumableCall, wasmi::Error>,
         out: &mut [Val],
-        opts: CallOptions,
-        streaming: bool,
+        state: DriveState<'_>,
     ) -> Result<CallOutcome, CallError> {
+        let DriveState {
+            opts,
+            streaming,
+            mut fuel_used,
+            mut last_slice,
+            cancel,
+            plugin_cancel,
+        } = state;
         let mut last_progress = Instant::now();
-        let stream_hard_deadline = streaming.then(|| {
-            Instant::now()
-                + opts
-                    .stream_idle_timeout
-                    .saturating_mul(20)
-                    .max(std::time::Duration::from_secs(1800))
-        });
+        let mut no_writer_deadline: Option<Instant> = None;
         loop {
             match rc {
                 Ok(ResumableCall::Finished) => {
                     return self.finalize_call(out).map(CallOutcome::Done);
                 }
                 Ok(ResumableCall::HostTrap(trap)) => {
+                    self.charge_fuel(last_slice, &mut fuel_used);
                     if trap.host_error().downcast_ref::<Suspend>().is_none() {
                         let msg = match trap.host_error().downcast_ref::<AbiViolation>() {
                             Some(v) => v.to_string(),
@@ -288,14 +384,16 @@ impl Instance {
                         }
                         return Ok(CallOutcome::Streaming {
                             value,
-                            cont: StreamingCont { trap, opts },
+                            cont: Box::new(StreamingCont {
+                                trap,
+                                opts,
+                                fuel_used,
+                            }),
                         });
                     }
-                    let limit = if let Some(hard) = stream_hard_deadline {
-                        (Instant::now() + opts.stream_idle_timeout).min(hard)
-                    } else {
-                        opts.deadline
-                    };
+                    if cancel.is_cancelled() || plugin_cancel.is_cancelled() {
+                        return Err(CallError::Cancelled);
+                    }
                     let streaming_writers = if streaming {
                         self.store
                             .data()
@@ -306,44 +404,78 @@ impl Instance {
                     } else {
                         ActiveWriters::None
                     };
-                    let op_fut = tokio::time::timeout_at(limit, run_op(&mut self.store, op));
-                    let r = if streaming && !streaming_writers.is_empty() {
-                        tokio::select! {
-                            biased;
-                            () = streaming_writers.wait_all_closed() => {
-                                return Err(CallError::Cancelled);
-                            }
-                            res = op_fut => res.map_err(|_| CallError::Timeout)??,
+                    let limit = if streaming {
+                        let now = Instant::now();
+                        let mut lim = (now + opts.stream_idle_timeout).min(opts.stream_deadline);
+                        if streaming_writers.is_empty() {
+                            let nw = *no_writer_deadline
+                                .get_or_insert_with(|| now + opts.no_writer_grace);
+                            lim = lim.min(nw);
+                        } else {
+                            no_writer_deadline = None;
                         }
+                        lim
                     } else {
-                        op_fut.await.map_err(|_| CallError::Timeout)??
+                        opts.deadline
+                    };
+                    let op_fut = tokio::time::timeout_at(limit, run_op(&mut self.store, op));
+                    let r = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => {
+                            return Err(CallError::Cancelled);
+                        }
+                        () = plugin_cancel.cancelled() => {
+                            return Err(CallError::Cancelled);
+                        }
+                        () = streaming_writers.wait_all_closed(), if streaming && !streaming_writers.is_empty() => {
+                            return Err(CallError::Cancelled);
+                        }
+                        res = op_fut => match res {
+                            Ok(inner) => inner?,
+                            Err(_) => {
+                                if no_writer_deadline.is_some_and(|nw| Instant::now() >= nw) {
+                                    return Err(CallError::Cancelled);
+                                }
+                                return Err(CallError::Timeout);
+                            }
+                        },
                     };
                     last_progress = Instant::now();
-                    self.store.set_fuel(opts.fuel_slice).map_err(Self::trap)?;
+                    last_slice = self.arm_fuel_slice(opts, fuel_used)?;
                     rc = trap.resume(&mut self.store, &[Val::I64(r)], out);
                 }
                 Ok(ResumableCall::OutOfFuel(more)) => {
-                    let now = Instant::now();
-                    let expired = if let Some(hard) = stream_hard_deadline {
-                        now >= hard || now.duration_since(last_progress) > opts.stream_idle_timeout
-                    } else {
-                        now >= opts.deadline
-                    };
-                    if expired {
-                        return Err(CallError::Timeout);
+                    self.charge_fuel(last_slice, &mut fuel_used);
+                    if cancel.is_cancelled() || plugin_cancel.is_cancelled() {
+                        return Err(CallError::Cancelled);
                     }
-                    if streaming
-                        && self
+                    let now = Instant::now();
+                    if streaming {
+                        let writers_empty = self
                             .store
                             .data()
                             .scope
                             .as_ref()
-                            .is_some_and(|s| lock(&s.bodies).active_writers_compact().all_closed())
-                    {
-                        return Err(CallError::Cancelled);
+                            .is_none_or(|s| lock(&s.bodies).active_writers_compact().is_empty());
+                        if writers_empty {
+                            let nw = *no_writer_deadline
+                                .get_or_insert_with(|| now + opts.no_writer_grace);
+                            if now >= nw {
+                                return Err(CallError::Cancelled);
+                            }
+                        } else {
+                            no_writer_deadline = None;
+                        }
+                        if now >= opts.stream_deadline
+                            || now.duration_since(last_progress) > opts.stream_idle_timeout
+                        {
+                            return Err(CallError::Timeout);
+                        }
+                    } else if now >= opts.deadline {
+                        return Err(CallError::Timeout);
                     }
+                    last_slice = self.arm_fuel_slice(opts, fuel_used)?;
                     tokio::task::yield_now().await;
-                    self.store.set_fuel(opts.fuel_slice).map_err(Self::trap)?;
                     rc = more.resume(&mut self.store, out);
                 }
                 Err(e) => return Err(Self::trap(e)),
@@ -415,29 +547,23 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
         }
         Op::ReadChunk { body, ptr, cap } => {
             let table = bodies_of(store)?;
-            let Some(mut stream) = lock(&table).take(body) else {
+            let Some(mut slot) = lock(&table).take_slot(body) else {
                 let err = PluginError::invalid_input(format!("未知读句柄 {body}"));
                 return Ok(store.data_mut().put_err(&err));
             };
-            let mut chunk = loop {
-                match stream.next_chunk().await {
-                    None => {
-                        lock(&table).put_back(body, stream);
-                        return Ok(STATUS_NONE);
-                    }
-                    Some(Err(e)) => {
-                        lock(&table).put_back(body, stream);
-                        return Ok(store.data_mut().put_err(&e));
-                    }
-                    Some(Ok(c)) if c.is_empty() => continue,
-                    Some(Ok(c)) => break c,
+            let chunk = match slot.body.read_prefix(cap as usize).await {
+                None => {
+                    lock(&table).put_back_slot(body, slot);
+                    return Ok(STATUS_NONE);
                 }
+                Some(Err(e)) => {
+                    lock(&table).put_back_slot(body, slot);
+                    return Ok(store.data_mut().put_err(&e));
+                }
+                Some(Ok(c)) => c,
             };
-            if chunk.len() > cap as usize {
-                let rest: Bytes = chunk.split_off(cap as usize);
-                stream = stream.push_front(rest);
-            }
-            lock(&table).put_back(body, stream);
+            slot.lease.release(chunk.len());
+            lock(&table).put_back_slot(body, slot);
             let mem = store
                 .data()
                 .memory
@@ -450,7 +576,7 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
             let table = bodies_of(store)?;
             let tx = lock(&table).writer(writer);
             match tx {
-                Some(tx) if tx.send(Ok(data)).await.is_ok() => Ok(0),
+                Some(tx) if tx.send(data).await.is_ok() => Ok(0),
                 _ => {
                     let err = PluginError::new(ErrorCode::Refused, "下游已关闭");
                     Ok(store.data_mut().put_err(&err))

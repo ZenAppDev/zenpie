@@ -89,6 +89,12 @@ impl Shared {
             .is_some_and(|rec| rec.is_active() && rec.has_slot(slot))
     }
 
+    pub(crate) fn plugin_has_slot(&self, plugin_id: &str, slot: Slot) -> bool {
+        lock(&self.plugins)
+            .get(plugin_id)
+            .is_some_and(|rec| rec.has_slot(slot))
+    }
+
     pub(crate) fn plugin_name(&self, plugin_id: &str) -> Option<String> {
         lock(&self.plugins).get(plugin_id).map(|rec| {
             rec.effective_manifest()

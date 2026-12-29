@@ -71,7 +71,7 @@ pub(super) fn serve(
         }
     }
     let dirs_for_ota = d.clone();
-    let mut opts = crate::gateway::GatewayOptions::local(d);
+    let mut opts = zenpie_gateway::gateway::GatewayOptions::local(d);
     opts.inference_addr = inference_addr;
     opts.admin_addr = admin_addr;
     opts.zone = zone;
@@ -93,7 +93,7 @@ pub(super) fn serve(
         .filter(|k| !k.is_empty());
     let rt = runtime();
     let code = rt.block_on(async move {
-        let running = match crate::gateway::start(opts).await {
+        let running = match zenpie_gateway::gateway::start(opts).await {
             Ok(r) => r,
             Err(e) => {
                 tracing::error!("zenpie 本地服务启动失败：{e}");
@@ -133,7 +133,7 @@ pub(super) fn serve(
         let _ = std::io::Write::flush(&mut std::io::stdout());
         let shared = std::sync::Arc::clone(&running.shared);
         tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            wait_shutdown_signal().await;
             shared.request_shutdown();
         });
         running.wait().await;
@@ -142,6 +142,21 @@ pub(super) fn serve(
     });
     rt.shutdown_timeout(Duration::from_secs(2));
     code
+}
+
+async fn wait_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn load_stored_update_channel(home: Option<&PathBuf>) -> zenpie_x::ota::UpdateChannel {

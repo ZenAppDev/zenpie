@@ -32,9 +32,9 @@ pub(crate) use self::reasoning::{
 };
 pub(crate) use self::routes_sync::{
     active_provider_plugins, allows_anonymous_auth, effective_entry_pool, has_configured_key,
-    is_provider_configured, normalize_provider_models, protected_provider_plugins,
-    prune_inactive_plugin_routes, prune_unconfigured_pool_routes, store_router_config,
-    sync_cached_routes,
+    is_provider_configured, mirror_router_settings, normalize_provider_models,
+    protected_provider_plugins, prune_inactive_plugin_routes, prune_unconfigured_pool_routes,
+    store_router_config, sync_cached_routes,
 };
 use self::routes_sync::{
     apply_initial_catalog_policy, classify_models_error, sync_routes_for_entries,

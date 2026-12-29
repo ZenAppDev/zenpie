@@ -2,7 +2,7 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::gateway::ipc::InitialBootstrap;
+use zenpie_gateway::gateway::ipc::InitialBootstrap;
 use deser::Serialize;
 use zenpie_api::NewKeyResponse;
 use zenpie_api::pairing::PairingUri;

@@ -313,6 +313,22 @@ fn to_peer_info(rec: &PeerRecord, rt: &PeerRuntime) -> PeerInfo {
     }
 }
 
+const MAX_PEER_CATALOG_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PEER_ERROR_READ_BYTES: usize = 16 * 1024;
+const MAX_PEER_ERROR_SNIPPET_BYTES: usize = 512;
+
+fn truncate_error_snippet(raw: &str, max_bytes: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", trimmed[..end].trim_end())
+}
+
 async fn fetch_peer_catalog(
     self_instance_id: &str,
     client: &zenpie_x::http::Client,
@@ -336,19 +352,20 @@ async fn fetch_peer_catalog(
         .map_err(|e| (PeerHealth::Unreachable, format!("远程服务器不可达：{e}")))?;
     let latency = t0.elapsed().as_millis() as u64;
     let status = resp.status();
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| (PeerHealth::Degraded, format!("读取目录失败：{e}")))?;
     if !status.is_success() {
         let health = if status.is_server_error() || status.as_u16() == 429 {
             PeerHealth::Degraded
         } else {
             PeerHealth::Unreachable
         };
+        let bytes = zenpie_x::http::read_bounded_prefix(resp, MAX_PEER_ERROR_READ_BYTES).await;
         let msg = String::from_utf8_lossy(&bytes);
-        return Err((health, format!("HTTP {}: {}", status.as_u16(), msg.trim())));
+        let snippet = truncate_error_snippet(&msg, MAX_PEER_ERROR_SNIPPET_BYTES);
+        return Err((health, format!("HTTP {}: {snippet}", status.as_u16())));
     }
+    let bytes = zenpie_x::http::read_bounded_bytes(resp, MAX_PEER_CATALOG_BYTES)
+        .await
+        .map_err(|e| (PeerHealth::Degraded, format!("读取目录失败：{e}")))?;
     let catalog: FederationCatalog = zenpie_x::json::from_slice(&bytes).map_err(|e| {
         (
             PeerHealth::Degraded,
@@ -861,4 +878,86 @@ async fn remove_peer(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>)
 
 async fn probe_peer(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<PeerInfo> {
     Ok(Json(s.probe_peer(&id).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn f4_fetch_peer_catalog_bounds_response_and_truncates_error_snippets() {
+        let l1 = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let a1 = l1.local_addr().expect("addr");
+        let s1 = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = l1.accept().await {
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req).await;
+                let pad_len = 5 * 1024 * 1024usize;
+                let prefix =
+                    br#"{"instance_id":"peer-1","version":"0.2.8","models":[],"mcp_tools":[]"#;
+                let total = prefix.len() + pad_len + 1;
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {total}\r\n\r\n"
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(prefix).await;
+                let spaces = vec![b' '; 64 * 1024];
+                let mut left = pad_len;
+                while left > 0 {
+                    let n = left.min(spaces.len());
+                    if sock.write_all(&spaces[..n]).await.is_err() {
+                        return;
+                    }
+                    left -= n;
+                }
+                let _ = sock.write_all(b"}").await;
+            }
+        });
+        let tls = zenpie_x::tls::client_config_with_options(false, false, &[], false).expect("tls");
+        let client = zenpie_x::http::Client::builder()
+            .use_preconfigured_tls(tls)
+            .no_proxy()
+            .build()
+            .expect("client");
+        let res = fetch_peer_catalog("self-1", &client, &format!("http://{a1}"), "fake-key").await;
+        s1.abort();
+        let (_, oversize_err) =
+            res.expect_err("5 MiB peer catalog must be rejected by bounded reader");
+        assert!(
+            oversize_err.contains("超过大小上限"),
+            "5 MiB peer catalog must fail at bounded reader size cap (not JSON parse), got: {oversize_err}"
+        );
+
+        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let a2 = l2.local_addr().expect("addr");
+        let s2 = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = l2.accept().await {
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req).await;
+                let body = vec![b'E'; 64 * 1024];
+                let hdr = format!(
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+            }
+        });
+        let (health, err_msg) =
+            fetch_peer_catalog("self-1", &client, &format!("http://{a2}"), "fake-key")
+                .await
+                .expect_err("500 must return error");
+        s2.abort();
+        assert_eq!(health, PeerHealth::Degraded);
+        assert!(
+            err_msg.len() <= 1024,
+            "peer error snippet must be truncated cleanly, got {} bytes",
+            err_msg.len()
+        );
+    }
 }

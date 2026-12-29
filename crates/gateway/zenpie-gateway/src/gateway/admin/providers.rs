@@ -795,8 +795,7 @@ async fn fetch_remote_quota_network(
             status.as_u16()
         ));
     }
-    let bytes = resp
-        .bytes()
+    let bytes = zenpie_x::http::read_bounded_bytes(resp, 4 * 1024 * 1024)
         .await
         .map_err(|e| format!("读取远程配额响应失败：{e}"))?;
     if !status.is_success() {
@@ -1104,13 +1103,15 @@ async fn refresh_remote_provider_quota(
             ));
         }
     } else {
-        let bytes = resp.bytes().await.map_err(|e| {
-            AdminError::new(
-                StatusCode::BAD_GATEWAY,
-                "remote_quota_refresh_failed",
-                redact_quota_message(s, &format!("读取远程刷新响应失败：{e}")),
-            )
-        })?;
+        let bytes = zenpie_x::http::read_bounded_bytes(resp, 4 * 1024 * 1024)
+            .await
+            .map_err(|e| {
+                AdminError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "remote_quota_refresh_failed",
+                    redact_quota_message(s, &format!("读取远程刷新响应失败：{e}")),
+                )
+            })?;
         if !status.is_success() {
             return Err(AdminError::new(
                 StatusCode::BAD_GATEWAY,

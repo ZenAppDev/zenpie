@@ -496,6 +496,24 @@ impl LocalHost {
         skills_discovery::review(&http, repository, path).await
     }
 
+    /// Which public checkers warn about skills of a public repository, by the skill's name.
+    pub async fn skill_warnings(
+        &self,
+        repository: &RepositorySkills,
+        skills: &[String],
+    ) -> BTreeMap<String, Vec<String>> {
+        crate::skills_audit::warnings(&self.http_client(), &repository.owner_repo(), skills).await
+    }
+
+    /// What skills of a repository say they are for, by their paths.
+    pub async fn skill_summaries(
+        &self,
+        repository: &RepositorySkills,
+        paths: &[String],
+    ) -> BTreeMap<String, String> {
+        crate::skills_discovery::summaries(&self.http_client(), repository, paths).await
+    }
+
     pub fn install_skill(
         &self,
         plugin: &str,
@@ -786,6 +804,36 @@ impl LocalHost {
                         managed_rel_path,
                         adopted_from_logical: &adopted_from_logical,
                         git_repository: git_repository.as_deref(),
+                        assignment,
+                    },
+                )?;
+                self.set_settings(&plugin_id, "default", updated)
+            },
+        )
+    }
+
+    pub fn import_skill_files(
+        &self,
+        req: zenpie_api::ImportSkillFilesRequest,
+    ) -> Result<AdoptExternalSkillResult, HostError> {
+        let plugin_id = self.resolve_skills_plugin_for_adopt()?;
+        let registered = self.registered_external_skill_ids()?;
+        skills_external::import_skill_files_with(
+            &self.data_dir,
+            &req,
+            &registered,
+            |id| self.settings.is_remote_locked(id),
+            |id, name, description, managed_rel_path, assignment| {
+                let current = self.settings(&plugin_id, "default");
+                let updated = skills_external::upsert_adopted_skill_settings(
+                    current,
+                    &skills_external::AdoptedSkillRecord {
+                        id,
+                        name,
+                        description,
+                        managed_rel_path,
+                        adopted_from_logical: "local-import",
+                        git_repository: None,
                         assignment,
                     },
                 )?;

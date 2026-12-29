@@ -80,6 +80,11 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     zenpie_x::atomic_write(path, &bytes)
 }
 
+fn write_json_nosync<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    let bytes = zenpie_x::json::to_vec_pretty(value).map_err(io::Error::other)?;
+    zenpie_x::atomic_write_nosync(path, &bytes)
+}
+
 impl CrashGuard {
     pub fn open(state_dir: impl Into<PathBuf>) -> io::Result<Self> {
         let dir = state_dir.into();
@@ -149,7 +154,7 @@ impl CrashGuard {
         }
         report.safe_mode = self.safe_mode()?;
 
-        write_json(
+        write_json_nosync(
             &self.dir.join(RUNNING),
             &Running {
                 started_ms: ms(now),

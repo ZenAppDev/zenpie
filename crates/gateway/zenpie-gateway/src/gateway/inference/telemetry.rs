@@ -158,6 +158,10 @@ impl StreamTelemetryTracker {
         })
     }
 
+    pub(super) fn live_cache_read_tokens(&self) -> Option<u64> {
+        self.cache_read_tokens
+    }
+
     pub(super) fn has_sse_completion(&self) -> bool {
         self.saw_stream_done || self.saw_terminal_finish
     }
@@ -783,7 +787,7 @@ impl StreamTelemetryTracker {
         }
     }
 
-    fn resolved_input_tokens(&self) -> Option<u64> {
+    pub(super) fn resolved_input_tokens(&self) -> Option<u64> {
         let Some(spec) = self.spec.as_deref() else {
             if self.raw_input_tokens.is_none() && self.output_tokens.is_none() {
                 return self.total_tokens;
@@ -936,4 +940,85 @@ pub(super) fn detect_stream_mode(bytes: &[u8]) -> Option<TelemetryMode> {
         return None;
     }
     Some(TelemetryMode::Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::trace::{TraceBuilder, apply_telemetry_to_trace};
+    use zenpie_api::{BillingMode, ModelPricing, UsageCostInput, calculate_usage_cost};
+    use zenpie_x::json::json;
+
+    #[test]
+    fn anthropic_add_cache_normalizes_input_tokens_to_total_prompt_tokens() {
+        let spec: TelemetrySpec = zenpie_x::json::from_value(json!({
+            "usage": {
+                "roots": ["/message/usage", "/usage"],
+                "merge": "max",
+                "input_tokens": ["/input_tokens"],
+                "output_tokens": ["/output_tokens"],
+                "cache_read_tokens": ["/cache_read_input_tokens"],
+                "cache_write_tokens": ["/cache_creation_input_tokens"],
+                "input_normalization": "add_cache"
+            }
+        }))
+        .expect("parse anthropic TelemetrySpec");
+
+        let mut tracker = StreamTelemetryTracker::with_spec(
+            InboundProtocol {
+                id: "anthropic".into(),
+                ..InboundProtocol::openai_chat()
+            },
+            Some(Arc::new(spec)),
+            true,
+            Instant::now(),
+        );
+        let chunk = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-4-6\",",
+            "\"usage\":{\"input_tokens\":7600,\"cache_read_input_tokens\":32400,\"cache_creation_input_tokens\":2000}}}\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},",
+            "\"usage\":{\"output_tokens\":510}}\n",
+            "data: {\"type\":\"message_stop\"}\n"
+        );
+        tracker.feed_at(chunk.as_bytes(), 120);
+
+        assert_eq!(tracker.resolved_input_tokens(), Some(42_000));
+        assert_eq!(tracker.live_cache_read_tokens(), Some(32_400));
+
+        let tel = tracker.finish_at(850);
+        let mut builder = TraceBuilder::new_at("inst-1", "inference", 1_700_000_000_000);
+        apply_telemetry_to_trace(&mut builder.trace, tel);
+        let trace = builder.finish(200, Some("req-anth-1"));
+
+        assert_eq!(trace.input_tokens, Some(42_000));
+        assert_eq!(trace.cache_read_tokens, Some(32_400));
+        assert_eq!(trace.cache_write_tokens, Some(2_000));
+        assert_eq!(trace.output_tokens, Some(510));
+
+        let pricing = ModelPricing {
+            input: Some(15.0),
+            output: Some(75.0),
+            cache_read: Some(1.5),
+            cache_write: Some(18.75),
+            ..Default::default()
+        };
+        let cost = calculate_usage_cost(
+            Some(&pricing),
+            UsageCostInput {
+                input_tokens: trace.input_tokens.unwrap_or(0),
+                output_tokens: trace.output_tokens.unwrap_or(0),
+                cache_read_tokens: trace.cache_read_tokens.unwrap_or(0),
+                cache_write_tokens: trace.cache_write_tokens.unwrap_or(0),
+                billing_mode: BillingMode::Payg,
+                ..Default::default()
+            },
+        );
+        let expected_uncached_usd = 7_600.0 * 15.0 / 1_000_000.0;
+        assert!(
+            (cost.input_usd - expected_uncached_usd).abs() < 1e-9,
+            "uncached input cost {} must match raw uncached 7600 tokens ({})",
+            cost.input_usd,
+            expected_uncached_usd
+        );
+    }
 }

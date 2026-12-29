@@ -61,6 +61,11 @@ pub(in crate::gateway::mcp_servers) fn extract_env_secrets_and_meta(
     let mut meta = Vec::with_capacity(inputs.len());
     for item in inputs {
         let name = item.name.trim();
+        if zenpie_x::process::is_dangerous_child_env_var(name) {
+            return Err(GatewayError::Invalid(format!(
+                "禁止配置不安全的环境变量 `{name}`"
+            )));
+        }
         let value = item.secret.as_deref().filter(|v| !v.is_empty());
         if let Some(v) = value
             && (v.len() > 16 * 1024 || v.contains('\0'))
@@ -86,4 +91,39 @@ pub(in crate::gateway::mcp_servers) fn extract_env_secrets_and_meta(
         }));
     }
     Ok((slots, meta))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env_input(name: &str, secret: &str) -> McpEnvInput {
+        McpEnvInput {
+            name: name.to_string(),
+            pool: Some("p1".to_string()),
+            secret: Some(secret.to_string()),
+            label: None,
+        }
+    }
+
+    #[test]
+    fn rejects_dangerous_injection_env_vars_and_allows_regular_ones() {
+        for blocked in [
+            "LD_PRELOAD",
+            "ld_library_path",
+            "DYLD_INSERT_LIBRARIES",
+            "NODE_OPTIONS",
+            "PYTHONSTARTUP",
+            "BASH_ENV",
+        ] {
+            assert!(
+                extract_env_secrets_and_meta(&[env_input(blocked, "x")]).is_err(),
+                "expected `{blocked}` to be rejected"
+            );
+        }
+        let (slots, meta) =
+            extract_env_secrets_and_meta(&[env_input("API_KEY", "secret-val")]).expect("allowed");
+        assert_eq!(slots.len(), 1);
+        assert_eq!(meta.len(), 1);
+    }
 }

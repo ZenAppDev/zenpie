@@ -366,6 +366,13 @@ impl Loader {
             .is_some_and(|l| l.manifest.modules.iter().any(|m| m.slot == slot))
     }
 
+    pub fn cached_modules(&self) -> usize {
+        lock_m(&self.shared.modules)
+            .values()
+            .filter(|w| w.upgrade().is_some())
+            .count()
+    }
+
     fn generation(&self) -> u64 {
         let mut g = lock_m(&self.next_generation);
         *g += 1;
@@ -669,6 +676,9 @@ impl Loader {
         }
         self.shared.bus.revoke(plugin_id);
         self.shared.metadata_cache.remove_plugin(plugin_id);
+        if let Some(plugin) = loaded.cell.get() {
+            plugin.cancel_active_calls();
+        }
         let drained = self.retire(retired, Some(loaded)).await;
         self.shared.prune_dead_modules();
         drained

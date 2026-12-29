@@ -162,6 +162,91 @@ impl RouterConfig {
         self.routes.iter().any(|r| r.name == name)
     }
 
+    pub fn from_legacy_value(value: &Value) -> Self {
+        let Some(obj) = value.as_object() else {
+            return Self::default();
+        };
+        let routes = obj
+            .get("routes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|r| zenpie_x::json::from_value::<RouteGroupConfig>(r.clone()).ok())
+                    .filter(|r| !r.name.trim().is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let aliases = obj
+            .get("aliases")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(k, v)| {
+                        let k = k.trim();
+                        let target = v.as_str()?.trim();
+                        (!k.is_empty() && !target.is_empty())
+                            .then(|| (k.to_string(), target.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let default_route = obj
+            .get("default_route")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let disabled_direct_models = obj
+            .get("disabled_direct_models")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let auto_group_models = obj
+            .get("auto_group_models")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Self {
+            routes,
+            aliases,
+            default_route,
+            disabled_direct_models,
+            auto_group_models,
+        }
+    }
+
+    pub fn to_legacy_value(&self) -> Value {
+        let mut obj = zenpie_x::json::Map::new();
+        obj.insert(
+            "routes".into(),
+            zenpie_x::json::to_value(&self.routes).unwrap_or_else(|_| zenpie_x::json::json!([])),
+        );
+        obj.insert(
+            "aliases".into(),
+            zenpie_x::json::to_value(&self.aliases).unwrap_or_else(|_| zenpie_x::json::json!({})),
+        );
+        if let Some(def) = &self.default_route {
+            obj.insert("default_route".into(), zenpie_x::json::json!(def));
+        }
+        if !self.disabled_direct_models.is_empty() {
+            obj.insert(
+                "disabled_direct_models".into(),
+                zenpie_x::json::to_value(&self.disabled_direct_models)
+                    .unwrap_or_else(|_| zenpie_x::json::json!([])),
+            );
+        }
+        if self.auto_group_models {
+            obj.insert("auto_group_models".into(), zenpie_x::json::json!(true));
+        }
+        Value::Object(obj)
+    }
+
     pub(super) fn find_route(&self, name: &str) -> Option<&RouteGroupConfig> {
         self.routes.iter().find(|r| r.enabled && r.name == name)
     }

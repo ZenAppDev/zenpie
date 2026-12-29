@@ -361,7 +361,11 @@ pub(super) async fn dispatch_provider_candidate(
             continue;
         }
         if status == 429 {
-            let err_bytes = upstream.collect().await.unwrap_or_default();
+            const MAX_ERROR_INSPECT_BYTES: usize = 256 * 1024;
+            let err_bytes = upstream
+                .collect_limited(MAX_ERROR_INSPECT_BYTES)
+                .await
+                .unwrap_or_default();
             let retry_after = parse_retry_after_header(&upstream_headers_wire);
             let cached_table = state.s.protocol.cached_table();
             let markers = cached_table
@@ -436,7 +440,8 @@ pub(super) async fn dispatch_provider_candidate(
         && let Some(sent) = sent_effort.clone()
         && let Some(orig_bytes) = wire_body_for_retry
     {
-        upstream = match upstream.collect().await {
+        const MAX_ERROR_INSPECT_BYTES: usize = 256 * 1024;
+        upstream = match upstream.collect_limited(MAX_ERROR_INSPECT_BYTES).await {
             Ok(err_bytes) => {
                 let clamped_opt =
                     parse_effort_refusal_accepted(&state.s, &state.ctx, &err_bytes, &sent)

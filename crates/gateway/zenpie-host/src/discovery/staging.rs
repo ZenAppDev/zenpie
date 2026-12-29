@@ -181,6 +181,9 @@ fn validate_sidecar_url(
             zenpie_x::url::Url::parse(api_url),
             zenpie_x::url::Url::parse(url),
         )
+        && sidecar.username().is_empty()
+        && sidecar.password().is_none()
+        && sidecar.scheme() == api.scheme()
         && api.origin() == sidecar.origin()
         && !sidecar.path().split('/').any(|s| s == "." || s == "..")
     {

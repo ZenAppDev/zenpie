@@ -8,8 +8,7 @@ use zenpie_decl::Assignment;
 
 use crate::HostError;
 use crate::host::SNAPSHOT_DIR;
-use crate::skills_discovery::frontmatter::parse_frontmatter_lenient;
-use crate::skills_discovery::{self, Finding, MAX_BYTES, MAX_FILES};
+use crate::skills_discovery::{Finding, MAX_BYTES, MAX_FILES};
 use crate::skills_library::{
     LOCAL_SKILLS_SUBDIR, normalize_inner_rel_path, normalize_skill_rel_path,
 };
@@ -17,9 +16,9 @@ use crate::sync::{DYNAMIC_SKILLS_ROUTER_NAME, SKILL_MANIFEST};
 
 use super::{
     AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
-    AgentSkillRoot, ExternalSkillRoot, MAX_RETURNED_WARNINGS, canonical_or_self, err,
-    external_skill_roots, io_err, is_link_entry, is_link_path, is_registered_name,
-    is_reserved_skill_name, normalize_skill_slug, read_bounded_file,
+    AgentSkillRoot, ExternalSkillRoot, ImportSkillFilesRequest, MAX_RETURNED_WARNINGS,
+    canonical_or_self, err, external_skill_roots, io_err, is_link_entry, is_link_path,
+    is_registered_name, is_reserved_skill_name, normalize_skill_slug, read_bounded_file,
 };
 
 pub(crate) struct CollectedExternalSkill {
@@ -29,166 +28,7 @@ pub(crate) struct CollectedExternalSkill {
     pub(crate) warnings: Vec<String>,
 }
 
-fn is_executable_file(meta: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        false
-    }
-}
-
-struct CollectState<'a> {
-    files: &'a mut BTreeMap<String, Vec<u8>>,
-    lower_paths: &'a mut BTreeSet<String>,
-    findings: &'a mut Vec<Finding>,
-    total_bytes: &'a mut usize,
-}
-
-fn collect_external_skill_dir(
-    dir: &Path,
-    prefix: &str,
-    visited: &mut BTreeSet<PathBuf>,
-    state: &mut CollectState<'_>,
-) -> Result<(), HostError> {
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .map_err(|e| err(format!("读取目录 {} 失败: {e}", dir.display())))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| err(format!("遍历目录 {} 失败: {e}", dir.display())))?;
-    entries.sort_by_key(|e| e.file_name());
-
-    for entry in entries {
-        let raw_name = entry.file_name().to_string_lossy().into_owned();
-        if raw_name == ".git" || raw_name.eq_ignore_ascii_case(SKILL_MANIFEST) {
-            continue;
-        }
-        let rel = if prefix.is_empty() {
-            raw_name
-        } else {
-            format!("{prefix}/{raw_name}")
-        };
-        let norm_rel = normalize_inner_rel_path(&rel)?;
-        let path = entry.path();
-        let lmeta = fs::symlink_metadata(&path)
-            .map_err(|e| err(format!("读取 {} 元数据失败: {e}", path.display())))?;
-        if is_link_path(&path, &lmeta) {
-            return Err(err(format!(
-                "外部技能包含符号链接或联接点 `{norm_rel}`，拒绝纳管"
-            )));
-        }
-        if lmeta.is_dir() {
-            let canon = canonical_or_self(&path);
-            if !visited.insert(canon.clone()) {
-                continue;
-            }
-            let res = collect_external_skill_dir(&path, &norm_rel, visited, state);
-            visited.remove(&canon);
-            res?;
-            continue;
-        }
-        if !lmeta.is_file() {
-            return Err(err(format!(
-                "外部技能包含非普通文件 `{norm_rel}`，拒绝纳管"
-            )));
-        }
-        if state.files.len() >= MAX_FILES {
-            return Err(err(format!("外部技能文件数量超过上限（{MAX_FILES} 个）")));
-        }
-        if !state.lower_paths.insert(norm_rel.to_ascii_lowercase()) {
-            return Err(err(format!(
-                "外部技能包含跨平台大小写冲突的路径 `{norm_rel}`"
-            )));
-        }
-        let remaining = MAX_BYTES.saturating_sub(*state.total_bytes);
-        let bytes = read_bounded_file(&path, remaining)
-            .map_err(|_| err("外部技能总大小超过 16 MiB 上限"))?;
-        *state.total_bytes = state.total_bytes.saturating_add(bytes.len());
-
-        if let Ok(text) = std::str::from_utf8(&bytes) {
-            skills_discovery::audit(&norm_rel, text, is_executable_file(&lmeta), state.findings);
-        }
-        state.files.insert(norm_rel, bytes);
-    }
-    Ok(())
-}
-
-pub(crate) fn collect_external_skill_files(
-    source_dir: &Path,
-    fallback_id: &str,
-) -> Result<CollectedExternalSkill, HostError> {
-    let root_lmeta = fs::symlink_metadata(source_dir).map_err(|e| {
-        err(format!(
-            "无法访问外部技能目录 {}: {e}",
-            source_dir.display()
-        ))
-    })?;
-    let root_is_dir = if is_link_path(source_dir, &root_lmeta) {
-        fs::metadata(source_dir)
-            .map_err(|e| {
-                err(format!(
-                    "无法访问外部技能目录 {}: {e}",
-                    source_dir.display()
-                ))
-            })?
-            .is_dir()
-    } else {
-        root_lmeta.is_dir()
-    };
-    if !root_is_dir {
-        return Err(err(format!(
-            "外部技能源路径 {} 不是目录",
-            source_dir.display()
-        )));
-    }
-
-    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut lower_paths: BTreeSet<String> = BTreeSet::new();
-    let mut findings: Vec<Finding> = Vec::new();
-    let mut total_bytes = 0usize;
-    let mut visited: BTreeSet<PathBuf> = BTreeSet::new();
-    if let Ok(canon_root) = fs::canonicalize(source_dir) {
-        visited.insert(canon_root);
-    }
-    let mut state = CollectState {
-        files: &mut files,
-        lower_paths: &mut lower_paths,
-        findings: &mut findings,
-        total_bytes: &mut total_bytes,
-    };
-    collect_external_skill_dir(source_dir, "", &mut visited, &mut state)?;
-
-    if !files.contains_key("SKILL.md")
-        && let Some(alt_key) = files
-            .keys()
-            .find(|k| !k.contains('/') && k.eq_ignore_ascii_case("SKILL.md"))
-            .cloned()
-        && let Some(bytes) = files.remove(&alt_key)
-    {
-        files.insert("SKILL.md".to_string(), bytes);
-    }
-
-    let skill_md_bytes = files
-        .get("SKILL.md")
-        .ok_or_else(|| err("外部技能缺少 SKILL.md，无法纳管"))?;
-    let skill_md_text = std::str::from_utf8(skill_md_bytes)
-        .map_err(|_| err("SKILL.md 不是有效的 UTF-8 文本，无法纳管"))?;
-    if skill_md_text.trim().is_empty() {
-        return Err(err("SKILL.md 内容为空，无法纳管"));
-    }
-
-    let (name, description) = match parse_frontmatter_lenient(skill_md_text)? {
-        Some(fm) => (
-            fm.name.unwrap_or_else(|| fallback_id.to_string()),
-            fm.description.unwrap_or_default(),
-        ),
-        None => (fallback_id.to_string(), String::new()),
-    };
-
-    findings.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+fn warnings_of(findings: Vec<Finding>) -> Vec<String> {
     let total_findings = findings.len();
     let mut warnings: Vec<String> = findings
         .into_iter()
@@ -204,12 +44,20 @@ pub(crate) fn collect_external_skill_files(
             total_findings - MAX_RETURNED_WARNINGS
         ));
     }
+    warnings
+}
 
+pub(crate) fn collect_external_skill_files(
+    source_dir: &Path,
+    fallback_id: &str,
+) -> Result<CollectedExternalSkill, HostError> {
+    let collected =
+        zenpie_x::skill_folder::collect_skill_folder_files(source_dir, fallback_id).map_err(err)?;
     Ok(CollectedExternalSkill {
-        name,
-        description,
-        files,
-        warnings,
+        name: collected.name,
+        description: collected.description,
+        files: collected.files,
+        warnings: warnings_of(collected.findings),
     })
 }
 
@@ -688,5 +536,140 @@ fn adopt_external_skill_dyn(
         snapshot_id,
         migrated_origins,
         warnings: collected.warnings,
+    })
+}
+
+pub(crate) fn import_skill_files_with(
+    data_dir: &Path,
+    req: &ImportSkillFilesRequest,
+    registered_ids: &BTreeSet<String>,
+    is_remote_locked: impl Fn(&str) -> Result<bool, HostError>,
+    mut persist_registration: impl FnMut(&str, &str, &str, &str, &Assignment) -> Result<(), HostError>,
+) -> Result<AdoptExternalSkillResult, HostError> {
+    let base_id = normalize_skill_slug(&req.desired_id)?;
+    if req.files.len() > MAX_FILES {
+        return Err(err(format!("外部技能文件数量超过上限（{MAX_FILES} 个）")));
+    }
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut lower_paths: BTreeSet<String> = BTreeSet::new();
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut total_bytes = 0usize;
+    for (raw_rel, bytes) in &req.files {
+        let norm_rel = normalize_inner_rel_path(raw_rel)?;
+        if norm_rel.eq_ignore_ascii_case(SKILL_MANIFEST) {
+            continue;
+        }
+        if !lower_paths.insert(norm_rel.to_ascii_lowercase()) {
+            return Err(err(format!(
+                "外部技能包含跨平台大小写冲突的路径 `{norm_rel}`"
+            )));
+        }
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        if total_bytes > MAX_BYTES {
+            return Err(err("外部技能总大小超过 16 MiB 上限"));
+        }
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            zenpie_x::skill_folder::audit_skill_file(&norm_rel, text, false, &mut findings);
+        }
+        files.insert(norm_rel, bytes.clone());
+    }
+    if !files.contains_key("SKILL.md")
+        && let Some(alt_key) = files
+            .keys()
+            .find(|k| !k.contains('/') && k.eq_ignore_ascii_case("SKILL.md"))
+            .cloned()
+        && let Some(bytes) = files.remove(&alt_key)
+    {
+        files.insert("SKILL.md".to_string(), bytes);
+    }
+    let skill_md_bytes = files
+        .get("SKILL.md")
+        .ok_or_else(|| err("外部技能缺少 SKILL.md，无法纳管"))?;
+    let skill_md_text = std::str::from_utf8(skill_md_bytes)
+        .map_err(|_| err("SKILL.md 不是有效的 UTF-8 文本，无法纳管"))?;
+    if skill_md_text.trim().is_empty() {
+        return Err(err("SKILL.md 内容为空，无法纳管"));
+    }
+    let (name, description) =
+        match zenpie_x::skill_folder::parse_frontmatter_lenient(skill_md_text).map_err(err)? {
+            Some(fm) => (
+                fm.name.unwrap_or_else(|| base_id.clone()),
+                fm.description.unwrap_or_default(),
+            ),
+            None => (base_id.clone(), String::new()),
+        };
+    findings.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+
+    let local_root = data_dir.join("skills").join(LOCAL_SKILLS_SUBDIR);
+    let conflicts = |candidate: &str| -> Result<(bool, bool), HostError> {
+        let remote = is_remote_locked(candidate)?;
+        let in_lib = is_registered_name(registered_ids, candidate);
+        let dir_exists = local_root.join(candidate).exists();
+        Ok((remote, remote || in_lib || dir_exists))
+    };
+    let (final_id, overwrite_existing) = match req.conflict_policy {
+        AdoptConflictPolicy::Reject => {
+            let (remote, has_conflict) = conflicts(&base_id)?;
+            if has_conflict {
+                if remote {
+                    return Err(err(format!(
+                        "技能 `{base_id}` 已作为远程锁定技能存在，不能覆盖"
+                    )));
+                }
+                return Err(err(format!(
+                    "技能 `{base_id}` 已存在于受管技能库中，请选择重命名或覆盖"
+                )));
+            }
+            (base_id, false)
+        }
+        AdoptConflictPolicy::Rename => {
+            let mut candidate = base_id.clone();
+            let mut suffix = 2u32;
+            while conflicts(&candidate)?.1 {
+                candidate = format!("{base_id}-{suffix}");
+                suffix += 1;
+                if suffix > 999 {
+                    return Err(err(format!("技能 `{base_id}` 自动重命名次数超出上限")));
+                }
+            }
+            (candidate, false)
+        }
+        AdoptConflictPolicy::OverwriteLocal => {
+            let (remote, _) = conflicts(&base_id)?;
+            if remote {
+                return Err(err(format!(
+                    "技能 `{base_id}` 是远程锁定技能，严禁使用本地技能覆盖"
+                )));
+            }
+            (base_id, true)
+        }
+    };
+
+    let managed_rel_path = normalize_skill_rel_path(&format!("{LOCAL_SKILLS_SUBDIR}/{final_id}"))?;
+    let dest_dir = local_root.join(&final_id);
+    write_staged_skill_dir(&local_root, &dest_dir, &files, overwrite_existing)?;
+
+    let assignment = Assignment {
+        id: final_id.clone(),
+        label: name.clone(),
+        enabled: true,
+        targets: req.targets.clone(),
+        load_mode: req.load_mode,
+    };
+    persist_registration(
+        &final_id,
+        &name,
+        &description,
+        &managed_rel_path,
+        &assignment,
+    )?;
+
+    Ok(AdoptExternalSkillResult {
+        id: final_id,
+        managed_rel_path,
+        files_copied: files.len(),
+        snapshot_id: None,
+        migrated_origins: Vec::new(),
+        warnings: warnings_of(findings),
     })
 }

@@ -656,7 +656,8 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                     ws_action,
                     Some(web_search::ResolvedWebSearchAction::Emulate)
                 );
-                match t.body.collect().await {
+                const MAX_TRANSLATED_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+                match t.body.collect_limited(MAX_TRANSLATED_REQUEST_BYTES).await {
                     Ok(bytes) => {
                         let emulated_info = if want_emulate
                             && let Some(standin) = t

@@ -41,3 +41,9 @@ pub const SUPPORTED_ABI_VERSIONS: &[&str] = &[ABI_VERSION];
 pub const DECL_VERSION: &str = "1.0";
 
 pub const SUPPORTED_DECL_VERSIONS: &[&str] = &[DECL_VERSION];
+
+pub fn plugin_host_version() -> Version {
+    env!("CARGO_PKG_VERSION")
+        .parse()
+        .unwrap_or(Version::new(0, 0, 0))
+}

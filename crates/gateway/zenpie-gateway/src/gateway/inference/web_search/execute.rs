@@ -604,8 +604,13 @@ async fn run_emulated_rounds(
     let mut _cur_hold = hold0;
     let mut searches_done = 0usize;
 
+    const MAX_EMULATED_ROUND_BODY_BYTES: usize = 16 * 1024 * 1024;
+
     for round in 0..=max_rounds + 1 {
-        let raw = match cur_body.collect().await {
+        let raw = match cur_body
+            .collect_limited(MAX_EMULATED_ROUND_BODY_BYTES)
+            .await
+        {
             Ok(bytes) => bytes,
             Err(pe) => {
                 outcome.publish_billing(&params.billing_usage);

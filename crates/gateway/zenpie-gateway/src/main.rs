@@ -2,7 +2,6 @@
 extern crate vc_ltl as _;
 
 mod cli;
-mod gateway;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

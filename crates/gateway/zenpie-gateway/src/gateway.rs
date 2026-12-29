@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 
 pub(crate) mod admin;
-pub(crate) mod agents;
-pub(crate) mod discovery;
-pub(crate) mod federation;
+pub mod agents;
+pub mod discovery;
+pub mod federation;
 pub(crate) mod hub;
 pub(crate) mod inference;
-pub(crate) mod ipc;
+pub mod ipc;
 pub(crate) mod local_import;
 pub(crate) mod logs;
 pub(crate) mod matrix;
@@ -132,6 +132,10 @@ pub struct RunningGateway {
 }
 
 impl RunningGateway {
+    pub fn shutdown(&self) {
+        self.shared.request_shutdown();
+    }
+
     pub async fn wait(mut self) {
         shutdown_signal(Arc::clone(&self.shared)).await;
         if let Some(phase) = &self.ipc_phase {
@@ -258,8 +262,14 @@ async fn start_inner(
     opts: GatewayOptions,
     cleanup: &mut StartupCleanup,
 ) -> Result<RunningGateway, GatewayError> {
+    let trace_boot = std::env::var_os("ZENPIE_TRACE_BOOT").is_some();
+    let t_boot = std::time::Instant::now();
+    // Pre-warm full TLS root store (webpki + native roots) concurrently with local boot.
+    // First outbound HTTPS call awaits this OnceLock, preserving identical first-request trust.
+    zenpie_x::tls::prewarm_client_config(true, true);
     let cfg_err = |e: std::io::Error| GatewayError::Config(e.to_string());
     opts.dirs.ensure().map_err(cfg_err)?;
+    let t_dirs = t_boot.elapsed().as_secs_f64() * 1000.0;
 
     let endpoint = Endpoint::for_runtime(&opts.dirs.runtime);
     let boot_cancelled = Arc::new(AtomicBool::new(false));
@@ -320,10 +330,12 @@ async fn start_inner(
         cleanup.ipc_task = Some(ipc_task);
     }
 
+    let t_ipc = t_boot.elapsed().as_secs_f64() * 1000.0;
     let guard = Arc::new(CrashGuard::open(&opts.dirs.state).map_err(cfg_err)?);
     let startup = guard.startup(SystemTime::now()).map_err(cfg_err)?;
     cleanup.guard = Some(Arc::clone(&guard));
     let safe_mode = startup.safe_mode.is_some();
+    let t_guard = t_boot.elapsed().as_secs_f64() * 1000.0;
 
     let key = MasterKey::load(&opts.dirs.data.join("master.key"), opts.create_master_key)
         .map_err(|e| GatewayError::Config(e.to_string()))?;
@@ -365,7 +377,9 @@ async fn start_inner(
             .map_err(|e| GatewayError::Config(e.to_string()))?;
     }
 
-    let shared = Shared::new(SharedInit {
+    let t_config = t_boot.elapsed().as_secs_f64() * 1000.0;
+
+    let (shared, outbound_clients_ms) = Shared::new_timed(SharedInit {
         dirs: opts.dirs.clone(),
         instance_id,
         key,
@@ -378,6 +392,7 @@ async fn start_inner(
         guard,
         safe_mode,
     })?;
+    let t_shared = t_boot.elapsed().as_secs_f64() * 1000.0;
     zenpie_x::logging::set_runtime_log_sink(Some(shared.logs.into_runtime_log_callback()));
     if let Some(q) = &startup.newly_quarantined {
         tracing::warn!(target: "gateway", plugin = %q.plugin_id, "上次初始化崩溃，已隔离");
@@ -405,6 +420,7 @@ async fn start_inner(
     }
     shared.refresh_plugins().await?;
     collect_allocator_memory();
+    let t_plugins = t_boot.elapsed().as_secs_f64() * 1000.0;
     if boot_cancelled.load(Ordering::SeqCst) {
         return Err(GatewayError::Invalid("启动过程中收到停机请求".into()));
     }
@@ -463,16 +479,19 @@ async fn start_inner(
             let s = Arc::clone(&shared);
             let r = router.clone();
             tasks.push(tokio::spawn(async move {
-                let _ = axum::serve(v6, r)
+                let _ = axum::serve(v6, r.into_make_service_with_connect_info::<SocketAddr>())
                     .with_graceful_shutdown(shutdown_signal(s))
                     .await;
             }));
         }
         let s = Arc::clone(&shared);
         tasks.push(tokio::spawn(async move {
-            let _ = axum::serve(listener, router)
-                .with_graceful_shutdown(shutdown_signal(s))
-                .await;
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(shutdown_signal(s))
+            .await;
         }));
     }
     let idle_allocator_purge_after = Duration::from_secs(10);
@@ -582,6 +601,27 @@ async fn start_inner(
     let ipc_task = cleanup.ipc_task.take();
 
     tracing::info!(target: "gateway", %inference_addr, %admin_addr, "zenpie 网关已启动");
+    if trace_boot {
+        let total = t_boot.elapsed().as_secs_f64() * 1000.0;
+        let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
+        let shared_total = t_shared - t_config;
+        eprintln!(
+            "{}",
+            zenpie_x::json::json!({
+                "event": "boot_phases",
+                "dirs_ms": r3(t_dirs),
+                "ipc_ms": r3(t_ipc - t_dirs),
+                "crash_guard_ms": r3(t_guard - t_ipc),
+                "config_ms": r3(t_config - t_guard),
+                "outbound_clients_ms": r3(outbound_clients_ms),
+                "shared_other_ms": r3((shared_total - outbound_clients_ms).max(0.0)),
+                "refresh_plugins_ms": r3(t_plugins - t_shared),
+                "tcp_bind_serve_ms": r3(total - t_plugins),
+                "total_ms": r3(total),
+            })
+        );
+    }
+
     Ok(RunningGateway {
         shared,
         inference_addr,
