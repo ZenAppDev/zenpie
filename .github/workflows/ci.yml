@@ -119,14 +119,12 @@ jobs:
   checks-macos:
     if: github.event_name == 'pull_request' || github.actor != 'github-actions[bot]'
     name: Checks (macOS UI, check, clippy)
-    runs-on: self-hosted
+    runs-on: zenappdev-macos-m4
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: apps/desktop-ui/package-lock.json
       - name: Build desktop UI
         run: |
           cd apps/desktop-ui
@@ -136,11 +134,6 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: pr-checks-macos
-          cache-on-failure: true
-          save-if: *cache-save-if
       - run: cargo check --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 

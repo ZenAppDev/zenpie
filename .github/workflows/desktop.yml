@@ -35,7 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: self-hosted, platform: macos, target: aarch64-apple-darwin}
+          - {os: zenappdev-macos-m4, platform: macos, target: aarch64-apple-darwin}
           - {os: windows-latest, platform: windows-x64, target: x86_64-pc-windows-msvc}
           - {os: windows-11-arm, platform: windows-arm64, target: aarch64-pc-windows-msvc}
           - {os: ubuntu-24.04, platform: linux-x64, target: x86_64-unknown-linux-gnu}
@@ -59,6 +59,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        if: matrix.os != 'zenappdev-macos-m4'
         with:
           shared-key: desktop-release-${{ matrix.platform }}
           save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -67,10 +68,15 @@ jobs:
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
+        if: matrix.os != 'zenappdev-macos-m4'
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: apps/desktop-ui/package-lock.json
+      - uses: actions/setup-node@v4
+        if: matrix.os == 'zenappdev-macos-m4'
+        with:
+          node-version: '22'
       - run: python -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
       - name: Build desktop UI
         run: |
