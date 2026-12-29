@@ -9,6 +9,9 @@ REPO_URL = "https://github.com/ZenAppDev/zenpie"
 OFFICIAL_REPO = "ZenAppDev/zenpie"
 DEFAULT_IMAGE = "ghcr.io/zenappdev/zenpie"
 MAC_TARGET = "aarch64-apple-darwin"
+WINDOWS_LOGO = "data:image/svg+xml;base64," + base64.b64encode(
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#fff"><path d="M0 0h11.4v11.4H0zm12.6 0H24v11.4H12.6zM0 12.6h11.4V24H0zm12.6 0H24V24H12.6z"/></svg>'
+).decode("ascii")
 FAMILY_BINARIES: Mapping[str, str] = {
     "zenpie-gateway": "zenpie",
     "zenpie-gui": "zenpie-gui",
@@ -658,24 +661,24 @@ def render_downloads(ver: str, repo: str, tag: str, modules: Sequence[str], imag
     if "desktop" in mods:
         desktop_cells["macOS"] = badge_link("macOS Desktop DMG Apple Silicon", "Desktop DMG", "Apple Silicon", "000000", f"{base}/{dmg_name(ver, bundled=True)}", logo="apple", logo_color="white")
         desktop_cells["Windows"] = "<br>".join([
-            badge_link("Windows Desktop Setup EXE x64", "Desktop Setup", "x64", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}"),
-            badge_link("Windows Desktop Setup EXE ARM64", "Desktop Setup", "ARM64", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}"),
+            badge_link("Windows Desktop Installer X64", "Desktop Installer", "X64", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}", logo=WINDOWS_LOGO),
+            badge_link("Windows Desktop Installer ARM64", "Desktop Installer", "ARM64", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}", logo=WINDOWS_LOGO),
         ])
         desktop_cells["Linux"] = "<br>".join([
-            badge_link("Linux Desktop DEB x64", "Desktop DEB", "x64", "D70A53", f"{base}/{deb_name(ver, 'x86_64-unknown-linux-gnu')}", logo="debian", logo_color="white"),
+            badge_link("Linux Desktop DEB X64", "Desktop DEB", "X64", "D70A53", f"{base}/{deb_name(ver, 'x86_64-unknown-linux-gnu')}", logo="debian", logo_color="white"),
             badge_link("Linux Desktop DEB ARM64", "Desktop DEB", "ARM64", "A80030", f"{base}/{deb_name(ver, 'aarch64-unknown-linux-gnu')}", logo="debian", logo_color="white"),
-            badge_link("Linux Desktop RPM x64", "Desktop RPM", "x64", "EE0000", f"{base}/{rpm_name(ver, 'x86_64-unknown-linux-gnu')}", logo="redhat", logo_color="white"),
+            badge_link("Linux Desktop RPM X64", "Desktop RPM", "X64", "EE0000", f"{base}/{rpm_name(ver, 'x86_64-unknown-linux-gnu')}", logo="redhat", logo_color="white"),
             badge_link("Linux Desktop RPM ARM64", "Desktop RPM", "ARM64", "CC0000", f"{base}/{rpm_name(ver, 'aarch64-unknown-linux-gnu')}", logo="redhat", logo_color="white"),
         ])
     if "gateway" in mods:
-        gateway_cells["macOS"] = badge_link("macOS Gateway tar.gz Apple Silicon", "Gateway tar.gz", "Apple Silicon", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, MAC_TARGET)}", logo="apple", logo_color="white")
+        gateway_cells["macOS"] = badge_link("macOS Gateway ZIP Apple Silicon", "Gateway ZIP", "Apple Silicon", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, MAC_TARGET)}", logo="apple", logo_color="white")
         gateway_cells["Windows"] = "<br>".join([
-            badge_link("Windows Gateway ZIP x64", "Gateway ZIP", "x64", "4A4A4A", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-pc-windows-msvc')}"),
-            badge_link("Windows Gateway ZIP ARM64", "Gateway ZIP", "ARM64", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-pc-windows-msvc')}"),
+            badge_link("Windows Gateway ZIP X64", "Gateway ZIP", "X64", "4A4A4A", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-pc-windows-msvc')}", logo=WINDOWS_LOGO),
+            badge_link("Windows Gateway ZIP ARM64", "Gateway ZIP", "ARM64", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-pc-windows-msvc')}", logo=WINDOWS_LOGO),
         ])
         gateway_cells["Linux"] = "<br>".join([
-            badge_link("Linux Gateway tar.gz x64 (musl)", "Gateway tar.gz", "x64 (musl)", "E95420", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-unknown-linux-musl')}", logo="linux"),
-            badge_link("Linux Gateway tar.gz ARM64 (musl)", "Gateway tar.gz", "ARM64 (musl)", "F28C28", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-unknown-linux-musl')}", logo="linux"),
+            badge_link("Linux Gateway ZIP X64 (musl)", "Gateway ZIP", "X64 (musl)", "E95420", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-unknown-linux-musl')}", logo="linux"),
+            badge_link("Linux Gateway ZIP ARM64 (musl)", "Gateway ZIP", "ARM64 (musl)", "F28C28", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-unknown-linux-musl')}", logo="linux"),
         ])
     rows: List[Tuple[str, str, str]] = []
     for os_name in ("macOS", "Windows", "Linux"):
@@ -690,7 +693,7 @@ def render_downloads(ver: str, repo: str, tag: str, modules: Sequence[str], imag
             "Docker",
             "—",
             "<br>".join([
-                badge_link("Docker Gateway amd64 / arm64", "Docker", "amd64 / arm64 (Gateway)", "2496ED", img_url, logo="docker", logo_color="white"),
+                badge_link("Gateway Docker AMD64 / ARM64", "Gateway Docker", "AMD64 / ARM64", "2496ED", img_url, logo="docker", logo_color="white"),
                 f"`{image}:v{ver}`",
             ]),
         ))
@@ -816,10 +819,16 @@ def write_sidecar(path: Path) -> str:
     return d
 
 
+def archive_ext(family: str, target: str) -> str:
+    if family not in FAMILY_BINARIES or target not in TARGETS:
+        raise ReleaseError(f"invalid archive args: {family} {target}")
+    return "zip" if family == "zenpie-gateway" else TARGETS[target]
+
+
 def archive_name(family: str, ver: str, target: str) -> str:
     if family not in FAMILY_BINARIES or target not in TARGETS or not VERSION_RE.match(ver):
         raise ReleaseError(f"invalid package args: {family} {ver} {target}")
-    return f"{family}-v{ver}-{target}.{TARGETS[target]}"
+    return f"{family}-v{ver}-{target}.{archive_ext(family, target)}"
 
 
 def dmg_name(ver: str, *, bundled: bool = False) -> str:
@@ -1142,8 +1151,9 @@ def cmd_package(args: argparse.Namespace) -> int:
         return 0
     if not args.family or not args.target or not args.bin_dir:
         raise ReleaseError("package requires --family, --target, and --bin-dir")
+    ext = archive_ext(args.family, args.target)
     name = archive_name(args.family, args.version, args.target)
-    top, exe = name[: -len("." + TARGETS[args.target])], ".exe" if "windows" in args.target else ""
+    top, exe = name[: -len("." + ext)], ".exe" if "windows" in args.target else ""
     bin_name = f"{FAMILY_BINARIES[args.family]}{exe}"
     bin_path = Path(args.bin_dir) / bin_name
     if not bin_path.is_file():
@@ -1151,7 +1161,7 @@ def cmd_package(args: argparse.Namespace) -> int:
     files = [(bin_name, bin_path.read_bytes(), 0o755), ("LICENSE", (ROOT / "LICENSE").read_bytes(), 0o644)]
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / name
-    if TARGETS[args.target] == "zip":
+    if ext == "zip":
         with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             for rel, data, mode in files:
                 info = zipfile.ZipInfo(f"{top}/{rel}", date_time=(1980, 1, 1, 0, 0, 0))

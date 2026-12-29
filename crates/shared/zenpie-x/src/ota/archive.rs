@@ -3,11 +3,9 @@ use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-#[cfg(any(windows, test))]
-use crate::archive::extract_zip_with;
 use crate::archive::{
     ArchiveError, ExtractOptions, ExtractSummary, ExtractTarget, STREAM_CHUNK_BYTES,
-    extract_tar_gz_with,
+    extract_tar_gz_with, extract_zip_with,
 };
 
 use super::{AssetFamily, MAX_CHECKSUM_BYTES, OtaError, io_path};
@@ -96,16 +94,7 @@ pub fn extract_verified_binaries(
     let expected_set: BTreeSet<&str> = expected.iter().map(String::as_str).collect();
     fs::create_dir_all(dest_dir).map_err(|e| io_path(dest_dir, e))?;
     let mut extracted = if is_zip {
-        #[cfg(windows)]
-        {
-            extract_zip(archive_path, &expected_set, dest_dir, max_binary_bytes)?
-        }
-        #[cfg(not(windows))]
-        {
-            return Err(OtaError::UnsafeArchive(
-                "当前平台仅支持 .tar.gz 更新归档".into(),
-            ));
-        }
+        extract_zip(archive_path, &expected_set, dest_dir, max_binary_bytes)?
     } else {
         extract_tar_gz(archive_path, &expected_set, dest_dir, max_binary_bytes)?
     };
@@ -199,7 +188,6 @@ fn extract_tar_gz(
     summary_to_binaries(summary)
 }
 
-#[cfg(any(windows, test))]
 fn extract_zip(
     archive_path: &Path,
     expected: &BTreeSet<&str>,

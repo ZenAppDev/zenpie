@@ -277,8 +277,12 @@ impl AssetFamily {
     }
 
     pub fn target_spec(self, os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
+        let unix_ext = match self {
+            Self::Gateway => "zip",
+            Self::Gui => "tar.gz",
+        };
         match (os, arch) {
-            ("macos", "aarch64") => Some(("aarch64-apple-darwin", "tar.gz")),
+            ("macos", "aarch64") => Some(("aarch64-apple-darwin", unix_ext)),
             ("windows", "x86_64") => Some(("x86_64-pc-windows-msvc", "zip")),
             ("windows", "aarch64") => Some(("aarch64-pc-windows-msvc", "zip")),
             ("linux", "x86_64") => Some((
@@ -286,14 +290,14 @@ impl AssetFamily {
                     Self::Gateway => "x86_64-unknown-linux-musl",
                     Self::Gui => "x86_64-unknown-linux-gnu",
                 },
-                "tar.gz",
+                unix_ext,
             )),
             ("linux", "aarch64") => Some((
                 match self {
                     Self::Gateway => "aarch64-unknown-linux-musl",
                     Self::Gui => "aarch64-unknown-linux-gnu",
                 },
-                "tar.gz",
+                unix_ext,
             )),
             _ => None,
         }
