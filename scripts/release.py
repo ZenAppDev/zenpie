@@ -51,6 +51,10 @@ WINDOWS_TARGETS = {
     "x86_64-pc-windows-msvc": "x64",
     "aarch64-pc-windows-msvc": "arm64",
 }
+LINUX_DESKTOP_TARGETS = {
+    "x86_64-unknown-linux-gnu": ("amd64", "x86_64"),
+    "aarch64-unknown-linux-gnu": ("arm64", "aarch64"),
+}
 TARGETS = {
     "aarch64-apple-darwin": "tar.gz",
     "x86_64-pc-windows-msvc": "zip",
@@ -85,6 +89,10 @@ PLATFORMS: Mapping[str, Tuple[Tuple[str, str], ...]] = {
 PLATFORM_WINDOWS_TARGET = {
     "windows-x64": "x86_64-pc-windows-msvc",
     "windows-arm64": "aarch64-pc-windows-msvc",
+}
+PLATFORM_LINUX_DESKTOP_TARGET = {
+    "linux-x64": "x86_64-unknown-linux-gnu",
+    "linux-arm64": "aarch64-unknown-linux-gnu",
 }
 BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
@@ -648,20 +656,16 @@ def render_downloads(ver: str, repo: str, tag: str, modules: Sequence[str], imag
     desktop_cells: Dict[str, str] = {}
     gateway_cells: Dict[str, str] = {}
     if "desktop" in mods:
-        desktop_cells["macOS"] = "<br>".join([
-            badge_link("macOS Desktop Bundle DMG Apple Silicon", "Desktop DMG", "Apple Silicon (GUI + Gateway)", "000000", f"{base}/{dmg_name(ver, bundled=True)}", logo="apple", logo_color="white"),
-            badge_link("macOS GUI DMG Apple Silicon", "GUI DMG", "Apple Silicon", "2563EB", f"{base}/{dmg_name(ver, bundled=False)}", logo="apple", logo_color="white"),
-            badge_link("macOS GUI tar.gz Apple Silicon", "GUI tar.gz", "Apple Silicon", "4A4A4A", f"{base}/{archive_name('zenpie-gui', ver, MAC_TARGET)}", logo="apple", logo_color="white"),
-        ])
+        desktop_cells["macOS"] = badge_link("macOS Desktop DMG Apple Silicon", "Desktop DMG", "Apple Silicon", "000000", f"{base}/{dmg_name(ver, bundled=True)}", logo="apple", logo_color="white")
         desktop_cells["Windows"] = "<br>".join([
-            badge_link("Windows Desktop Setup EXE x64", "Desktop Setup", "x64 (GUI + Gateway)", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}"),
-            badge_link("Windows Desktop Setup EXE ARM64", "Desktop Setup", "ARM64 (GUI + Gateway)", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}"),
-            badge_link("Windows GUI ZIP x64", "GUI ZIP", "x64", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-pc-windows-msvc')}"),
-            badge_link("Windows GUI ZIP ARM64", "GUI ZIP", "ARM64", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-pc-windows-msvc')}"),
+            badge_link("Windows Desktop Setup EXE x64", "Desktop Setup", "x64", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}"),
+            badge_link("Windows Desktop Setup EXE ARM64", "Desktop Setup", "ARM64", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}"),
         ])
         desktop_cells["Linux"] = "<br>".join([
-            badge_link("Linux GUI tar.gz x64 (glibc)", "GUI tar.gz", "x64 (glibc)", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-unknown-linux-gnu')}", logo="linux"),
-            badge_link("Linux GUI tar.gz ARM64 (glibc)", "GUI tar.gz", "ARM64 (glibc)", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-unknown-linux-gnu')}", logo="linux"),
+            badge_link("Linux Desktop DEB x64", "Desktop DEB", "x64", "D70A53", f"{base}/{deb_name(ver, 'x86_64-unknown-linux-gnu')}", logo="debian", logo_color="white"),
+            badge_link("Linux Desktop DEB ARM64", "Desktop DEB", "ARM64", "A80030", f"{base}/{deb_name(ver, 'aarch64-unknown-linux-gnu')}", logo="debian", logo_color="white"),
+            badge_link("Linux Desktop RPM x64", "Desktop RPM", "x64", "EE0000", f"{base}/{rpm_name(ver, 'x86_64-unknown-linux-gnu')}", logo="redhat", logo_color="white"),
+            badge_link("Linux Desktop RPM ARM64", "Desktop RPM", "ARM64", "CC0000", f"{base}/{rpm_name(ver, 'aarch64-unknown-linux-gnu')}", logo="redhat", logo_color="white"),
         ])
     if "gateway" in mods:
         gateway_cells["macOS"] = badge_link("macOS Gateway tar.gz Apple Silicon", "Gateway tar.gz", "Apple Silicon", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, MAC_TARGET)}", logo="apple", logo_color="white")
@@ -831,6 +835,24 @@ def setup_name(ver: str, target: str) -> str:
     return f"zenpie-desktop-v{ver}-{target}-setup.exe"
 
 
+def deb_name(ver: str, target: str) -> str:
+    if target not in LINUX_DESKTOP_TARGETS or not VERSION_RE.match(ver):
+        raise ReleaseError(f"invalid linux deb args: {ver} {target}")
+    return f"zenpie-desktop-v{ver}-{target}.deb"
+
+
+def rpm_name(ver: str, target: str) -> str:
+    if target not in LINUX_DESKTOP_TARGETS or not VERSION_RE.match(ver):
+        raise ReleaseError(f"invalid linux rpm args: {ver} {target}")
+    return f"zenpie-desktop-v{ver}-{target}.rpm"
+
+
+def linux_pkg_version(ver: str) -> str:
+    (major, minor, patch), rc = parse_rel_ver(ver)
+    base = f"{major}.{minor}.{patch}"
+    return f"{base}~rc.{rc}" if rc is not None else base
+
+
 def expected_platform_assets(ver: str, platforms: Iterable[str], family: str = "") -> Set[str]:
     names: Set[str] = set()
     for plat in platforms:
@@ -846,6 +868,10 @@ def expected_platform_assets(ver: str, platforms: Iterable[str], family: str = "
                 names.add(dmg_name(ver, bundled=True))
             elif plat in PLATFORM_WINDOWS_TARGET:
                 names.add(setup_name(ver, PLATFORM_WINDOWS_TARGET[plat]))
+            elif plat in PLATFORM_LINUX_DESKTOP_TARGET:
+                linux_target = PLATFORM_LINUX_DESKTOP_TARGET[plat]
+                names.add(deb_name(ver, linux_target))
+                names.add(rpm_name(ver, linux_target))
     return names
 
 
@@ -897,6 +923,207 @@ def cmd_windows_installer(args: argparse.Namespace) -> int:
     if not dest.is_file():
         raise ReleaseError(f"installer output not created: {dest}")
     print(f"{write_sidecar(dest)}  {dest}")
+    return 0
+
+
+def stage_linux_desktop_root(stage: Path, ver: str, gui_bin: Path, gateway_bin: Path) -> int:
+    desktop_src = (ROOT / "assets/installer/linux/zenpie.desktop").resolve()
+    launcher_src = (ROOT / "assets/installer/linux/zenpie-launcher.sh").resolve()
+    icon_png_src = (ROOT / "assets/brand/png/avatar/zenpie-avatar-graphite-light-square-512.png").resolve()
+    icon_svg_src = (ROOT / "assets/brand/svg/icon/zenpie-icon-graphite-light.svg").resolve()
+    license_src = (ROOT / "LICENSE").resolve()
+    for p in (gui_bin, gateway_bin, desktop_src, launcher_src, icon_png_src, icon_svg_src, license_src):
+        if not p.is_file():
+            raise ReleaseError(f"missing linux installer asset: {p}")
+
+    dirs = (
+        stage / "usr/bin",
+        stage / "usr/lib/zenpie",
+        stage / "usr/share/applications",
+        stage / "usr/share/icons/hicolor/512x512/apps",
+        stage / "usr/share/icons/hicolor/scalable/apps",
+        stage / "usr/share/licenses/zenpie",
+    )
+    for d in dirs:
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o755)
+
+    for src, dst in (
+        (gui_bin, stage / "usr/lib/zenpie/zenpie-gui"),
+        (gateway_bin, stage / "usr/lib/zenpie/zenpie"),
+    ):
+        shutil.copy2(src, dst)
+        os.chmod(dst, 0o755)
+
+    ver_file = stage / "usr/lib/zenpie/VERSION"
+    ver_file.write_text(f"{ver}\n", encoding="ascii", newline="\n")
+    os.chmod(ver_file, 0o644)
+
+    launcher_tpl = launcher_src.read_text(encoding="utf-8")
+    if "@TARGET_BIN@" not in launcher_tpl:
+        raise ReleaseError(f"launcher template missing @TARGET_BIN@ placeholder: {launcher_src}")
+    for name in ("zenpie-gui", "zenpie"):
+        wrapper = stage / "usr/bin" / name
+        wrapper.write_text(launcher_tpl.replace("@TARGET_BIN@", name), encoding="utf-8", newline="\n")
+        os.chmod(wrapper, 0o755)
+
+    for src, dst in (
+        (desktop_src, stage / "usr/share/applications/zenpie.desktop"),
+        (icon_png_src, stage / "usr/share/icons/hicolor/512x512/apps/zenpie.png"),
+        (icon_svg_src, stage / "usr/share/icons/hicolor/scalable/apps/zenpie.svg"),
+        (license_src, stage / "usr/share/licenses/zenpie/LICENSE"),
+    ):
+        shutil.copy2(src, dst)
+        os.chmod(dst, 0o644)
+
+    total_bytes = sum(p.stat().st_size for p in stage.rglob("*") if p.is_file())
+    return max(1, (total_bytes + 1023) // 1024)
+
+
+def build_deb_package(stage: Path, ver: str, target: str, installed_kb: int, out_dir: Path, work: Path) -> Path:
+    dpkg_deb = shutil.which("dpkg-deb")
+    if not dpkg_deb:
+        raise ReleaseError("dpkg-deb not found; install dpkg first")
+    deb_arch, _ = LINUX_DESKTOP_TARGETS[target]
+    pkg_ver = linux_pkg_version(ver)
+    pkg_root = work / "deb-root"
+    shutil.copytree(stage, pkg_root)
+    debian_dir = pkg_root / "DEBIAN"
+    debian_dir.mkdir(mode=0o755)
+    control = "\n".join([
+        "Package: zenpie",
+        f"Version: {pkg_ver}",
+        "Section: utils",
+        "Priority: optional",
+        f"Architecture: {deb_arch}",
+        "Maintainer: ZenAppDev <noreply@zenappdev.com>",
+        f"Homepage: {REPO_URL}",
+        f"Installed-Size: {installed_kb}",
+        "Depends: libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libayatana-appindicator3-1 | libappindicator3-1",
+        "Description: A lightweight desktop workspace for all your AI tools",
+        " ZenPie bundles the desktop GUI (zenpie-gui) and local AI gateway (zenpie)",
+        " with user-space binary seeding so both components support in-app OTA updates.",
+        "",
+    ])
+    control_path = debian_dir / "control"
+    control_path.write_text(control, encoding="utf-8", newline="\n")
+    os.chmod(control_path, 0o644)
+
+    hook = "\n".join([
+        "#!/bin/sh",
+        "set -e",
+        "if command -v update-desktop-database >/dev/null 2>&1; then",
+        "    update-desktop-database -q /usr/share/applications || true",
+        "fi",
+        "if command -v gtk-update-icon-cache >/dev/null 2>&1; then",
+        "    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true",
+        "fi",
+        "",
+    ])
+    for script_name in ("postinst", "postrm"):
+        sp = debian_dir / script_name
+        sp.write_text(hook, encoding="utf-8", newline="\n")
+        os.chmod(sp, 0o755)
+
+    dest = out_dir / deb_name(ver, target)
+    run_cmd([dpkg_deb, "--root-owner-group", "-Zxz", "-z9", "--build", str(pkg_root), str(dest)])
+    if not dest.is_file():
+        raise ReleaseError(f"deb package not created: {dest}")
+    print(f"{write_sidecar(dest)}  {dest}")
+    return dest
+
+
+def build_rpm_package(stage: Path, ver: str, target: str, out_dir: Path, work: Path) -> Path:
+    rpmbuild = shutil.which("rpmbuild")
+    if not rpmbuild:
+        raise ReleaseError("rpmbuild not found; install rpm first")
+    _, rpm_arch = LINUX_DESKTOP_TARGETS[target]
+    pkg_ver = linux_pkg_version(ver)
+    topdir = work / "rpmbuild"
+    for sub in ("BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"):
+        (topdir / sub).mkdir(parents=True, exist_ok=True)
+    spec_path = topdir / "SPECS/zenpie.spec"
+    spec = "\n".join([
+        "%define _build_id_links none",
+        "%define __strip /bin/true",
+        "%global debug_package %{nil}",
+        "",
+        "Name:           zenpie",
+        f"Version:        {pkg_ver}",
+        "Release:        1",
+        "Summary:        A lightweight desktop workspace for all your AI tools",
+        "License:        MIT",
+        f"URL:            {REPO_URL}",
+        "AutoReqProv:    no",
+        "Requires:       libgtk-3.so.0()(64bit)",
+        "Requires:       libwebkit2gtk-4.1.so.0()(64bit)",
+        "Requires:       (libayatana-appindicator3.so.1()(64bit) or libappindicator3.so.1()(64bit))",
+        "",
+        "%description",
+        "ZenPie bundles the desktop GUI (zenpie-gui) and local AI gateway (zenpie)",
+        "with user-space binary seeding so both components support in-app OTA updates.",
+        "",
+        "%install",
+        "mkdir -p %{buildroot}/usr",
+        f'cp -a "{stage}/usr/." "%{{buildroot}}/usr/"',
+        "",
+        "%files",
+        "%defattr(-,root,root,-)",
+        "/usr/bin/zenpie",
+        "/usr/bin/zenpie-gui",
+        "%dir /usr/lib/zenpie",
+        "/usr/lib/zenpie/VERSION",
+        "/usr/lib/zenpie/zenpie",
+        "/usr/lib/zenpie/zenpie-gui",
+        "/usr/share/applications/zenpie.desktop",
+        "/usr/share/icons/hicolor/512x512/apps/zenpie.png",
+        "/usr/share/icons/hicolor/scalable/apps/zenpie.svg",
+        "%dir /usr/share/licenses/zenpie",
+        "%license /usr/share/licenses/zenpie/LICENSE",
+        "",
+        "%post",
+        "if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database -q /usr/share/applications || true; fi",
+        "if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true; fi",
+        "",
+        "%postun",
+        "if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database -q /usr/share/applications || true; fi",
+        "if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true; fi",
+        "",
+    ])
+    spec_path.write_text(spec, encoding="utf-8", newline="\n")
+    run_cmd([
+        rpmbuild,
+        "--define", f"_topdir {topdir}",
+        "--define", "_binary_payload w9.xzdio",
+        "--target", rpm_arch,
+        "-bb", str(spec_path),
+    ])
+    built = list((topdir / "RPMS" / rpm_arch).glob("zenpie-*.rpm"))
+    if len(built) != 1:
+        raise ReleaseError(f"expected 1 rpm output under {topdir / 'RPMS' / rpm_arch}, got {built}")
+    dest = out_dir / rpm_name(ver, target)
+    shutil.copy2(built[0], dest)
+    print(f"{write_sidecar(dest)}  {dest}")
+    return dest
+
+
+def cmd_linux_packages(args: argparse.Namespace) -> int:
+    if args.target not in LINUX_DESKTOP_TARGETS or not SEMVER_RE.fullmatch(args.version):
+        raise ReleaseError(f"invalid linux packages args: {args.version!r} {args.target!r}")
+    gui_bin = Path(args.gui_bin).resolve()
+    gateway_bin = Path(args.gateway_bin).resolve()
+    out_dir = Path(args.out).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="zenpie-linux-pkg-")).resolve()
+    try:
+        stage = work / "stage"
+        installed_kb = stage_linux_desktop_root(stage, args.version, gui_bin, gateway_bin)
+        if args.format in ("all", "deb"):
+            build_deb_package(stage, args.version, args.target, installed_kb, out_dir, work)
+        if args.format in ("all", "rpm"):
+            build_rpm_package(stage, args.version, args.target, out_dir, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     return 0
 
 
@@ -1186,11 +1413,13 @@ def main() -> int:
     p.add_argument("--version", required=True); p.add_argument("--bin-dir", required=True); p.add_argument("--gateway-bin", default=""); p.add_argument("--out", default="dist"); p.add_argument("--skip-notarize", action="store_true")
     p = sub.add_parser("windows-installer")
     p.add_argument("--version", required=True); p.add_argument("--target", choices=sorted(WINDOWS_TARGETS), required=True); p.add_argument("--gui-bin", required=True); p.add_argument("--gateway-bin", required=True); p.add_argument("--out", default="dist")
+    p = sub.add_parser("linux-packages")
+    p.add_argument("--version", required=True); p.add_argument("--target", choices=sorted(LINUX_DESKTOP_TARGETS), required=True); p.add_argument("--gui-bin", required=True); p.add_argument("--gateway-bin", required=True); p.add_argument("--format", choices=("all", "deb", "rpm"), default="all"); p.add_argument("--out", default="dist")
     p = sub.add_parser("macos-sign")
     p.add_argument("action", choices=("setup", "sign-binaries", "notarize-binaries", "notarize-dmg", "cleanup")); p.add_argument("paths", nargs="*")
     args = ap.parse_args()
     try:
-        return {"plan": cmd_plan, "publish": cmd_publish, "advance-main": cmd_advance_main, "latest-docker-tag": cmd_latest_docker_tag, "package": cmd_package, "dmg": cmd_dmg, "windows-installer": cmd_windows_installer, "macos-sign": cmd_macos_sign}[args.cmd](args)
+        return {"plan": cmd_plan, "publish": cmd_publish, "advance-main": cmd_advance_main, "latest-docker-tag": cmd_latest_docker_tag, "package": cmd_package, "dmg": cmd_dmg, "windows-installer": cmd_windows_installer, "linux-packages": cmd_linux_packages, "macos-sign": cmd_macos_sign}[args.cmd](args)
     except ReleaseError as e:
         print(f"::error::release: {e}", file=sys.stderr)
         return 1

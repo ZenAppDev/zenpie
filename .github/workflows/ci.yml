@@ -143,3 +143,34 @@ jobs:
           save-if: *cache-save-if
       - run: cargo check --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  checks-windows:
+    if: github.event_name == 'pull_request' || github.actor != 'github-actions[bot]'
+    name: Checks (Windows UI, check, clippy)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: apps/desktop-ui/package-lock.json
+      - name: Build desktop UI
+        run: |
+          cd apps/desktop-ui
+          npm ci
+          npm run build
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: pr-checks-windows
+          cache-on-failure: true
+          save-if: *cache-save-if
+      - run: cargo check --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings

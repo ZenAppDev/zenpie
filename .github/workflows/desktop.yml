@@ -87,7 +87,8 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             libxdo-dev \
-            libssl-dev
+            libssl-dev \
+            rpm
       - name: Setup macOS code signing
         if: runner.os == 'macOS'
         env:
@@ -97,23 +98,29 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: python3 scripts/release.py macos-sign setup
-      - name: Build desktop and bundled gateway (macOS and Windows)
-        if: runner.os != 'Linux'
+      - name: Build desktop and bundled gateway
         run: |
           cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gateway --bin zenpie
           cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gui --bin zenpie-gui
-      - name: Build desktop (Linux)
-        if: runner.os == 'Linux'
-        run: cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gui --bin zenpie-gui
-      - name: Verify Linux desktop binary
+      - name: Verify Linux desktop binaries
         if: runner.os == 'Linux'
         run: |
           "target/$TARGET/$PROFILE/zenpie-gui" --version
+          "target/$TARGET/$PROFILE/zenpie" --version
       - name: Sign macOS binaries
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
         run: python3 scripts/release.py macos-sign sign-binaries "target/$TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui"
       - name: Package desktop archive
         run: python scripts/release.py package --family zenpie-gui --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+      - name: Package Linux desktop installers
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py linux-packages --version "$VERSION" --target "$TARGET" --gui-bin "target/$TARGET/$PROFILE/zenpie-gui" --gateway-bin "target/$TARGET/$PROFILE/zenpie" --out dist
+          dpkg-deb --info "dist/zenpie-desktop-v${VERSION}-${TARGET}.deb"
+          dpkg-deb --contents "dist/zenpie-desktop-v${VERSION}-${TARGET}.deb"
+          rpm -qpi "dist/zenpie-desktop-v${VERSION}-${TARGET}.rpm"
+          rpm -qpl "dist/zenpie-desktop-v${VERSION}-${TARGET}.rpm"
       - name: Package Windows desktop installer
         if: runner.os == 'Windows'
         run: |

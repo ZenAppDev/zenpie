@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=ZenPie
+GenericName=AI Tool Workspace
+Comment=A lightweight desktop workspace for all your AI tools
+Exec=/usr/bin/zenpie-gui
+Icon=zenpie
+Terminal=false
+Categories=Development;Utility;
+StartupNotify=true
+StartupWMClass=zenpie-gui

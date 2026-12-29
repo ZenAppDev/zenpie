@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
     WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::w;
 
 use super::process_link::{open_main_window_async, quit_gui_async};
 use super::single_instance::{TrayCommand, acquire_tray_instance};
