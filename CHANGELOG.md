@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.0-rc.10] - 2026-12-29
+
 ### Added
 
 - 在双二进制分离架构上集成 v0.4 桌面端 UI/UX（`apps/desktop-ui` + Tauri 2 C2 三层混合宿主 `zenpie-gui`）：支持 macOS 原生 AppKit 菜单栏浮窗（`ZenPieTray.app`）与 Windows 原生托盘回退、网关/桌面独立双通道 OTA、本机网关自动定位（`local_gateway`）及远程节点供应商额度展示与刷新。
@@ -700,7 +702,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.8...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0-rc.10...HEAD
+[0.4.0-rc.10]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0-rc.9...v0.4.0-rc.10
 [0.2.8]: https://github.com/ZenAppDev/zenpie/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/ZenAppDev/zenpie/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/ZenAppDev/zenpie/compare/v0.2.5...v0.2.6
