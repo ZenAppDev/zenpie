@@ -1,0 +1,15 @@
+[package]
+name = "zenpie-plugin"
+description = "插件作者 SDK：用纯 Rust 编写 ZenPie Core Wasm 插件"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish = true
+
+[dependencies]
+zenpie-abi.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,247 @@
+use zenpie_api::{
+    AddPeerRequest, AgentPoliciesDto, AgentRulesDto, ApplyUpdateResult, ClearCacheResult,
+    ClearLogsResult, ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus,
+    PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff,
+    PluginUpdateStatus, ProtocolConfig, ProtocolStatus, RemoteSkillMarkdownResponse,
+    RemoteSkillsResponse, RollbackResult, SourceInfo, SourcesList, StorageStats, SyncConfigDto,
+    SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
+    SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
+    SyncStatus, SyncTestRequest, SyncTestResult, UpdatePeerRequest, ZoneProfile, paths,
+};
+use zenpie_x::json::{Value, json};
+
+use super::{AdminClient, ClientError, encode_query, push_opt_param, query_path};
+
+impl AdminClient {
+    rest_get!(
+        pipeline => paths::PIPELINE => PipelineStatus,
+        sources => paths::SOURCES => SourcesList,
+        plugin_updates => paths::PLUGIN_UPDATES => Vec<PluginUpdateStatus>,
+        storage_stats => paths::STORAGE => StorageStats,
+        peers => paths::PEERS => Vec<PeerInfo>,
+        sync_status => paths::SYNC_STATUS => SyncStatus,
+        agent_rules => paths::AGENT_RULES => AgentRulesDto,
+        agent_policies => paths::AGENT_POLICIES => AgentPoliciesDto,
+    );
+
+    rest_post!(
+        add_zone_profile(profile: &ZoneProfile) => paths::ZONE_PROFILES => ZoneProfile,
+        sync_plugins(req: &PluginSyncRequest) => paths::PLUGIN_SYNC => PluginSyncResponse,
+        add_peer(req: &AddPeerRequest) => paths::PEERS => PeerInfo,
+        sync_test(req: &SyncTestRequest) => paths::SYNC_TEST => SyncTestResult,
+        sync_import(snapshot: &SyncGatewaySnapshot) => paths::SYNC_IMPORT => SyncImportResult,
+    );
+
+    rest_put!(
+        put_pipeline(cfg: &PipelineConfig) => paths::PIPELINE => PipelineStatus,
+        put_protocol(cfg: &ProtocolConfig) => paths::PROTOCOL => ProtocolStatus,
+        put_sync_config(cfg: &SyncConfigDto) => paths::SYNC_CONFIG => SyncConfigUpdateResponse,
+        put_agent_policies(policies: &AgentPoliciesDto) => paths::AGENT_POLICIES => AgentPoliciesDto,
+    );
+
+    rest_action!(
+        shutdown => paths::SHUTDOWN => Value,
+        clear_cache => paths::STORAGE_CLEAR_CACHE => ClearCacheResult,
+        clear_logs => paths::LOGS_CLEAR => ClearLogsResult,
+        sync_fetch => paths::SYNC_FETCH => SyncStatus,
+    );
+
+    pub async fn update_zone_profile(
+        &self,
+        profile: &ZoneProfile,
+    ) -> Result<ZoneProfile, ClientError> {
+        self.put(&paths::zone_profile(&encode_query(&profile.id)), profile)
+            .await
+    }
+
+    pub async fn remove_zone_profile(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&paths::zone_profile(&encode_query(id))).await
+    }
+
+    pub async fn flush_observer(&self, id: &str) -> Result<ObserverFlushResult, ClientError> {
+        self.post(&paths::observer_flush(&encode_query(id)), &json!({}))
+            .await
+    }
+
+    pub async fn add_source(
+        &self,
+        id: &str,
+        repository: &str,
+        index_url: Option<&str>,
+    ) -> Result<SourceInfo, ClientError> {
+        self.post(
+            paths::SOURCES,
+            &json!({"id": id, "repository": repository, "index_url": index_url}),
+        )
+        .await
+    }
+
+    pub async fn remove_source(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&format!("{}/{}", paths::SOURCES, encode_query(id)))
+            .await
+    }
+
+    pub async fn plugin_catalog(
+        &self,
+        source: Option<&str>,
+        mark_seen: bool,
+    ) -> Result<PluginCatalogResponse, ClientError> {
+        let mut qs = Vec::new();
+        push_opt_param(&mut qs, "source", source);
+        if mark_seen {
+            qs.push("mark_seen=true".into());
+        }
+        self.get(&query_path(paths::PLUGIN_CATALOG, qs)).await
+    }
+
+    pub async fn install_preview(
+        &self,
+        id: &str,
+        source: Option<&str>,
+    ) -> Result<PluginUpdateDiff, ClientError> {
+        self.post(paths::INSTALL, &json!({"id": id, "source": source}))
+            .await
+    }
+
+    pub async fn install_repo_preview(
+        &self,
+        repository: &str,
+        release_api_url: Option<&str>,
+    ) -> Result<PluginUpdateDiff, ClientError> {
+        self.post(
+            paths::INSTALL,
+            &json!({"repository": repository, "release_api_url": release_api_url}),
+        )
+        .await
+    }
+
+    pub async fn activate_exclusive(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(
+            &paths::plugin(&encode_query(id), "activate-exclusive"),
+            &json!({}),
+        )
+        .await
+    }
+
+    pub async fn update_peer(
+        &self,
+        id: &str,
+        req: &UpdatePeerRequest,
+    ) -> Result<PeerInfo, ClientError> {
+        self.put(&paths::peer(&encode_query(id)), req).await
+    }
+
+    pub async fn remove_peer(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&paths::peer(&encode_query(id))).await
+    }
+
+    pub async fn probe_peer(&self, id: &str) -> Result<PeerInfo, ClientError> {
+        self.post(&paths::peer_probe(&encode_query(id)), &json!({}))
+            .await
+    }
+
+    pub async fn update_preview(&self, id: &str) -> Result<PluginUpdateDiff, ClientError> {
+        self.post(
+            &paths::plugin(&encode_query(id), "update/preview"),
+            &json!({}),
+        )
+        .await
+    }
+
+    pub async fn update_apply_with_enable(
+        &self,
+        id: &str,
+        expected_combined_sha256: &str,
+        enable: Option<bool>,
+    ) -> Result<ApplyUpdateResult, ClientError> {
+        let mut body = json!({"expected_combined_sha256": expected_combined_sha256});
+        if let Some(flag) = enable {
+            body["enable"] = json!(flag);
+        }
+        self.post(&paths::plugin(&encode_query(id), "update/apply"), &body)
+            .await
+    }
+
+    pub async fn rollback_plugin(&self, id: &str) -> Result<RollbackResult, ClientError> {
+        self.post(&paths::plugin(&encode_query(id), "rollback"), &json!({}))
+            .await
+    }
+
+    pub async fn pin_plugin(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(&paths::plugin(&encode_query(id), "pin"), &json!({}))
+            .await
+    }
+
+    pub async fn unpin_plugin(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(&paths::plugin(&encode_query(id), "unpin"), &json!({}))
+            .await
+    }
+
+    pub async fn sync_export(
+        &self,
+        include_secrets: bool,
+    ) -> Result<SyncGatewaySnapshot, ClientError> {
+        let path = if include_secrets {
+            format!("{}?include_secrets=true", paths::SYNC_EXPORT)
+        } else {
+            paths::SYNC_EXPORT.to_string()
+        };
+        self.get(&path).await
+    }
+
+    pub async fn sync_pull(&self, apply: bool) -> Result<SyncPullResult, ClientError> {
+        self.post(paths::SYNC_PULL, &SyncPullRequest { apply })
+            .await
+    }
+
+    pub async fn sync_push(&self, message: Option<&str>) -> Result<SyncPushResult, ClientError> {
+        self.post(
+            paths::SYNC_PUSH,
+            &SyncPushRequest {
+                message: message.map(str::to_string),
+            },
+        )
+        .await
+    }
+
+    pub async fn sync_resolve(
+        &self,
+        path: &str,
+        choice: SyncResolutionChoice,
+    ) -> Result<SyncStatus, ClientError> {
+        self.post(
+            paths::SYNC_RESOLVE,
+            &SyncResolveRequest {
+                path: path.to_string(),
+                choice,
+            },
+        )
+        .await
+    }
+
+    pub async fn put_agent_rules(&self, content: &str) -> Result<AgentRulesDto, ClientError> {
+        self.put(
+            paths::AGENT_RULES,
+            &AgentRulesDto {
+                exists: true,
+                content: content.to_string(),
+            },
+        )
+        .await
+    }
+
+    pub async fn delete_remote_skill(&self, id: &str) -> Result<RemoteSkillsResponse, ClientError> {
+        self.delete(&paths::skill(&encode_query(id))).await
+    }
+
+    pub async fn remote_skill_markdown(&self, id: &str) -> Result<Option<String>, ClientError> {
+        match self
+            .get::<RemoteSkillMarkdownResponse>(&paths::skill_markdown(&encode_query(id)))
+            .await
+        {
+            Ok(resp) => Ok(Some(resp.content)),
+            Err(ClientError::Api { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}

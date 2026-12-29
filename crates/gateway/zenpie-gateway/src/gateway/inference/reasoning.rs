@@ -1,0 +1,480 @@
+use axum::body::Bytes;
+use axum::http::HeaderMap;
+use zenpie_host::bus::CallContext;
+use zenpie_x::json::{Value, json};
+
+use super::contains_subslice;
+use super::route_resolve::collect_forward_headers;
+use super::web_search::InboundWebSearchInfo;
+use crate::gateway::Shared;
+use crate::gateway::protocol::InboundProtocol;
+use crate::gateway::provider_models::{clamp_effort, is_canonical_effort, normalize_effort_list};
+use crate::gateway::routing::InboundRoutingFeatures;
+
+pub(super) fn body_mentions_reasoning(raw: &[u8], markers: &[String]) -> bool {
+    if !markers.is_empty() {
+        return markers
+            .iter()
+            .any(|m| !m.is_empty() && contains_subslice(raw, m.as_bytes()));
+    }
+    contains_subslice(raw, b"reasoning")
+        || contains_subslice(raw, b"thinking")
+        || contains_subslice(raw, b"output_config")
+        || contains_subslice(raw, b"thinkingConfig")
+        || contains_subslice(raw, b"enable_thinking")
+}
+
+pub(super) fn extract_fallback_inbound_effort(req: &Value) -> Option<String> {
+    let clean = |v: Option<&Value>| -> Option<String> {
+        v.and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && s != "default")
+    };
+    let format_budget = |budget: i64| -> Option<String> {
+        if budget == 0 {
+            Some("off".to_string())
+        } else if budget < 0 {
+            Some("auto".to_string())
+        } else if budget >= 1000 {
+            Some(format!("budget:{}k", budget / 1000))
+        } else {
+            Some(format!("budget:{budget}"))
+        }
+    };
+
+    for ptr in [
+        "/reasoning_effort",
+        "/reasoning/effort",
+        "/output_config/effort",
+        "/extra_body/reasoning_effort",
+        "/extra_body/reasoning/effort",
+        "/extra_body/output_config/effort",
+    ] {
+        if let Some(e) = clean(req.pointer(ptr)) {
+            return Some(e);
+        }
+    }
+
+    for ptr in ["/thinking", "/extra_body/thinking"] {
+        if let Some(thinking) = req.pointer(ptr).and_then(Value::as_object) {
+            match thinking.get("type").and_then(Value::as_str).map(str::trim) {
+                Some(ty) if ty.eq_ignore_ascii_case("disabled") => return Some("off".to_string()),
+                Some(ty) if ty.eq_ignore_ascii_case("adaptive") => {
+                    return clean(thinking.get("effort")).or_else(|| Some("auto".to_string()));
+                }
+                Some(ty) if ty.eq_ignore_ascii_case("enabled") => {
+                    return clean(thinking.get("effort"))
+                        .or_else(|| {
+                            thinking
+                                .get("budget_tokens")
+                                .and_then(Value::as_i64)
+                                .and_then(format_budget)
+                        })
+                        .or_else(|| Some("auto".to_string()));
+                }
+                None => {
+                    if let Some(e) = clean(thinking.get("effort")).or_else(|| {
+                        thinking
+                            .get("budget_tokens")
+                            .and_then(Value::as_i64)
+                            .and_then(format_budget)
+                    }) {
+                        return Some(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let enable_thinking = [
+        "/enable_thinking",
+        "/extra_body/enable_thinking",
+        "/chat_template_kwargs/enable_thinking",
+        "/extra_body/chat_template_kwargs/enable_thinking",
+    ]
+    .iter()
+    .find_map(|ptr| req.pointer(ptr).and_then(Value::as_bool));
+    let thinking_budget = [
+        "/thinking_budget",
+        "/extra_body/thinking_budget",
+        "/chat_template_kwargs/thinking_budget",
+        "/extra_body/chat_template_kwargs/thinking_budget",
+    ]
+    .iter()
+    .find_map(|ptr| req.pointer(ptr).and_then(Value::as_i64));
+    if let Some(enabled) = enable_thinking {
+        if !enabled {
+            return Some("off".to_string());
+        }
+        return thinking_budget
+            .filter(|&b| b > 0)
+            .and_then(format_budget)
+            .or_else(|| Some("auto".to_string()));
+    }
+    if let Some(b) = thinking_budget {
+        return format_budget(b);
+    }
+
+    for ptr in [
+        "/generationConfig/thinkingConfig",
+        "/generationConfig/thinking_config",
+        "/generation_config/thinking_config",
+        "/generation_config/thinkingConfig",
+        "/extra_body/google/thinking_config",
+        "/extra_body/google/thinkingConfig",
+        "/google/thinking_config",
+        "/google/thinkingConfig",
+    ] {
+        if let Some(tc) = req.pointer(ptr).and_then(Value::as_object) {
+            let include = tc
+                .get("includeThoughts")
+                .or_else(|| tc.get("include_thoughts"))
+                .and_then(Value::as_bool);
+            if include == Some(false) {
+                return Some("off".to_string());
+            }
+            if let Some(lvl) = clean(tc.get("thinkingLevel").or_else(|| tc.get("thinking_level"))) {
+                return Some(lvl);
+            }
+            if let Some(b) = tc
+                .get("thinkingBudget")
+                .or_else(|| tc.get("thinking_budget"))
+                .and_then(Value::as_i64)
+                .and_then(format_budget)
+            {
+                return Some(b);
+            }
+            if include == Some(true) {
+                return Some("auto".to_string());
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn model_capabilities_disable_reasoning(capabilities: Option<&Value>) -> bool {
+    capabilities
+        .and_then(|c| c.get("reasoning"))
+        .and_then(Value::as_bool)
+        == Some(false)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct ResolvedCandidateEffort {
+    pub(super) inject: Option<String>,
+    pub(super) sent: Option<String>,
+    pub(super) trace: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct CandidateEffortInput<'a> {
+    pub(super) inbound_effort: Option<&'a str>,
+    pub(super) policy_effort: Option<&'a str>,
+    pub(super) model_known: bool,
+    pub(super) model_disables_reasoning: bool,
+    pub(super) model_efforts: &'a [String],
+    pub(super) model_default_effort: Option<&'a str>,
+    pub(super) cached_clamp: Option<&'a [String]>,
+    pub(super) route_efforts: &'a [String],
+}
+
+fn effort_token_matches(a: &str, b: &str) -> bool {
+    let la = a.trim().to_ascii_lowercase();
+    let lb = b.trim().to_ascii_lowercase();
+    la == lb || (matches!(la.as_str(), "off" | "none") && matches!(lb.as_str(), "off" | "none"))
+}
+
+pub(super) fn effective_effort_pool(
+    route_efforts: &[String],
+    candidate_efforts: &[String],
+) -> Vec<String> {
+    let route_norm = normalize_effort_list(route_efforts);
+    if route_norm.is_empty() {
+        return candidate_efforts.to_vec();
+    }
+    if candidate_efforts.is_empty() {
+        return route_norm;
+    }
+    candidate_efforts
+        .iter()
+        .filter(|cand| route_norm.iter().any(|r| effort_token_matches(r, cand)))
+        .cloned()
+        .collect()
+}
+
+fn clamp_against_pool(desired: &str, pool: &[String], allow_disable_only: bool) -> Option<String> {
+    clamp_effort(desired, pool).or_else(|| {
+        (allow_disable_only && is_canonical_effort(desired))
+            .then(|| {
+                pool.iter()
+                    .find(|e| matches!(e.trim().to_ascii_lowercase().as_str(), "off" | "none"))
+                    .map(|e| e.trim().to_string())
+            })
+            .flatten()
+    })
+}
+
+fn clamp_with_route_and_candidate(
+    desired: &str,
+    route_norm: &[String],
+    candidate_pool: &[String],
+) -> Option<String> {
+    if route_norm.is_empty() {
+        return clamp_effort(desired, candidate_pool);
+    }
+    if candidate_pool.is_empty() {
+        return clamp_against_pool(desired, route_norm, true);
+    }
+    let overlap = effective_effort_pool(route_norm, candidate_pool);
+    if !overlap.is_empty() {
+        return clamp_against_pool(desired, &overlap, true);
+    }
+    let route_clamped = clamp_against_pool(desired, route_norm, true)?;
+    clamp_effort(&route_clamped, candidate_pool)
+}
+
+pub(super) fn resolve_candidate_reasoning_effort(
+    input: CandidateEffortInput<'_>,
+) -> ResolvedCandidateEffort {
+    let route_norm = normalize_effort_list(input.route_efforts);
+    let candidate_pool = input.cached_clamp.unwrap_or(input.model_efforts);
+    let allow_route_override = !input.model_disables_reasoning || !candidate_pool.is_empty();
+    let clean_default = input
+        .model_default_effort
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "default")
+        .filter(|d| route_norm.is_empty() || route_norm.iter().any(|r| effort_token_matches(r, d)));
+
+    if let Some(inb_raw) = input.inbound_effort {
+        let inb = inb_raw.trim().to_ascii_lowercase();
+        if !inb.is_empty() && inb != "default" {
+            if allow_route_override
+                && let Some(clamped) =
+                    clamp_with_route_and_candidate(&inb, &route_norm, candidate_pool)
+            {
+                let inject = (clamped != inb).then(|| clamped.clone());
+                return ResolvedCandidateEffort {
+                    inject,
+                    sent: Some(clamped.clone()),
+                    trace: Some(clamped),
+                };
+            }
+            return ResolvedCandidateEffort {
+                inject: None,
+                sent: Some(inb.clone()),
+                trace: Some(inb),
+            };
+        }
+    }
+
+    if let Some(desired_raw) = input.policy_effort {
+        let desired = desired_raw.trim().to_ascii_lowercase();
+        if !desired.is_empty() && desired != "default" {
+            if allow_route_override
+                && let Some(clamped) =
+                    clamp_with_route_and_candidate(&desired, &route_norm, candidate_pool)
+            {
+                return ResolvedCandidateEffort {
+                    inject: Some(clamped.clone()),
+                    sent: Some(clamped.clone()),
+                    trace: Some(clamped),
+                };
+            }
+            if route_norm.is_empty()
+                && !input.model_known
+                && !input.model_disables_reasoning
+                && is_canonical_effort(&desired)
+            {
+                return ResolvedCandidateEffort {
+                    inject: Some(desired.clone()),
+                    sent: Some(desired.clone()),
+                    trace: Some(desired),
+                };
+            }
+        }
+    }
+
+    let trace = clean_default.or_else(|| input.model_disables_reasoning.then(|| "off".to_string()));
+    ResolvedCandidateEffort {
+        inject: None,
+        sent: None,
+        trace,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct InboundInspection {
+    pub(super) reasoning_effort: Option<String>,
+    pub(super) web_search: Option<InboundWebSearchInfo>,
+    pub(super) routing_features: Option<InboundRoutingFeatures>,
+    pub(super) context_breakdown: Option<Value>,
+    pub(super) preview_sections: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct InspectOptions {
+    pub(super) include_context: bool,
+    pub(super) include_preview: bool,
+}
+
+pub(super) async fn inspect_inbound(
+    s: &Shared,
+    ctx: &CallContext,
+    protocol: &InboundProtocol,
+    url: &str,
+    headers: &HeaderMap,
+    body: &Bytes,
+    opts: InspectOptions,
+) -> InboundInspection {
+    let req_ctx = json!({
+        "schema_version": 1,
+        "protocol": protocol.as_str(),
+        "from_protocol": protocol.as_str(),
+        "include_context": opts.include_context,
+        "include_preview": opts.include_preview,
+    });
+    let Ok(Some(out)) = s
+        .protocol
+        .call_request_control_op(
+            s,
+            ctx,
+            crate::gateway::protocol::ControlRequestInput {
+                op: "inspect-inbound",
+                req_ctx,
+                url,
+                headers: collect_forward_headers(headers),
+                body: body.clone(),
+            },
+        )
+        .await
+    else {
+        return InboundInspection::default();
+    };
+    let reasoning_effort = out
+        .meta
+        .get("reasoning_effort")
+        .and_then(Value::as_str)
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty() && v != "default");
+    let web_search = out
+        .meta
+        .get("web_search")
+        .and_then(InboundWebSearchInfo::from_json);
+    let routing_features = out
+        .meta
+        .get("routing_features")
+        .and_then(|v| zenpie_x::json::from_value::<InboundRoutingFeatures>(v.clone()).ok());
+    let context_breakdown = out
+        .meta
+        .get("context_breakdown")
+        .filter(|v| !v.is_null())
+        .cloned();
+    let preview_sections = out
+        .meta
+        .get("preview_sections")
+        .filter(|v| !v.is_null())
+        .cloned();
+    InboundInspection {
+        reasoning_effort,
+        web_search,
+        routing_features,
+        context_breakdown,
+        preview_sections,
+    }
+}
+
+const PROTOCOL_THINKING_SAFETY_DISABLE_WARNINGS: &[&str] = &[
+    "disabled:thinking_with_forced_tool_choice",
+    "disabled:thinking_missing_history_signature",
+    "disabled:thinking_max_tokens_too_small",
+];
+
+fn is_enabling_reasoning_effort(effort: &str) -> bool {
+    let eff = effort.trim().to_ascii_lowercase();
+    !eff.is_empty() && !matches!(eff.as_str(), "default" | "off" | "none")
+}
+
+pub(super) fn has_protocol_thinking_safety_disable(warnings: &[String]) -> bool {
+    warnings.iter().any(|w| {
+        let trimmed = w.trim();
+        PROTOCOL_THINKING_SAFETY_DISABLE_WARNINGS
+            .iter()
+            .any(|code| {
+                trimmed == *code
+                    || trimmed
+                        .strip_prefix(code)
+                        .is_some_and(|rest| rest.starts_with(':') || rest.starts_with(' '))
+            })
+    })
+}
+
+pub(super) fn should_skip_post_translation_effort(warnings: &[String], effort: &str) -> bool {
+    has_protocol_thinking_safety_disable(warnings) && is_enabling_reasoning_effort(effort)
+}
+
+const MAX_EFFORT_CLAMP_ENTRIES: usize = 512;
+
+pub(super) fn effort_clamp_get(
+    s: &Shared,
+    provider_id: &str,
+    model_id: &str,
+) -> Option<Vec<String>> {
+    crate::gateway::lock(&s.effort_clamp)
+        .get(&(provider_id.to_string(), model_id.to_string()))
+        .cloned()
+}
+
+pub(super) fn effort_clamp_put(
+    s: &Shared,
+    provider_id: &str,
+    model_id: &str,
+    accepted: Vec<String>,
+) {
+    if accepted.is_empty() {
+        return;
+    }
+    let mut cache = crate::gateway::lock(&s.effort_clamp);
+    if cache.len() >= MAX_EFFORT_CLAMP_ENTRIES
+        && !cache.contains_key(&(provider_id.to_string(), model_id.to_string()))
+        && let Some(first_key) = cache.keys().next().cloned()
+    {
+        cache.remove(&first_key);
+    }
+    cache.insert((provider_id.to_string(), model_id.to_string()), accepted);
+}
+
+pub(super) async fn parse_effort_refusal_accepted(
+    s: &Shared,
+    ctx: &CallContext,
+    body: &[u8],
+    sent_effort: &str,
+) -> Option<Vec<String>> {
+    let resp_ctx = json!({
+        "schema_version": 1,
+        "sent_effort": sent_effort,
+    });
+    let Ok(Some(bytes)) = s
+        .protocol
+        .call_response_control_op(
+            s,
+            ctx,
+            "parse-effort-refusal",
+            resp_ctx,
+            Bytes::copy_from_slice(body),
+        )
+        .await
+    else {
+        return None;
+    };
+    let val: Value = zenpie_x::json::from_slice(&bytes).ok()?;
+    let raw: Vec<String> = val
+        .get("accepted")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let normalized = normalize_effort_list(&raw);
+    (!normalized.is_empty()).then_some(normalized)
+}

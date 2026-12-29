@@ -1,0 +1,836 @@
+pub mod archive;
+pub mod auto;
+pub mod driver;
+pub mod locks;
+mod reconcile;
+pub mod replace;
+mod stage;
+pub mod status;
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use deser::{Deserialize, Serialize};
+
+pub use auto::{
+    DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, MAX_AUTO_APPLY_FAILURES, UPDATE_PREFS_FILE,
+    UpdatePreferences, auto_apply_backoff, should_auto_apply_when_idle,
+};
+pub use driver::{DownloadPrep, OtaDriver};
+pub use locks::{
+    ExternalPackageManager, OtaLock, UPDATE_LOCK_FILE, detect_external_package_manager,
+};
+pub use reconcile::{
+    clean_staging_files, cleanup_previous_binaries, cleanup_stale_stages, reconcile_pending_update,
+    sync_windows_uninstall_version,
+};
+pub use stage::{
+    download_and_install_binary, download_and_stage, download_and_stage_with_progress,
+};
+pub use status::{
+    BlockedVersionEntry, BlockedVersions, InstalledReleaseNotes, OTA_BLOCKED_FILE,
+    OTA_PENDING_HEALTH_FILE, OTA_STATUS_FILE, OtaMachine, OtaPhase, OtaStatus, PendingHealth,
+    STALE_DOWNLOAD_GRACE_SECS, STARTUP_HEALTH_TIMEOUT_SECS,
+};
+
+pub const DEFAULT_API_BASE: &str = "https://api.github.com/repos/ZenAppDev/zenpie";
+pub const DEFAULT_DOWNLOAD_BASE: &str = "https://github.com/ZenAppDev/zenpie";
+pub const APPLY_ARG: &str = "--zenpie-apply-update";
+
+pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
+pub const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+pub const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const MAX_PENDING_ATTEMPTS: u32 = 3;
+pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 5 * 60;
+const OTA_CACHE_SCHEMA_VERSION: u32 = 3;
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum OtaError {
+    Http(String),
+    MissingAsset {
+        tag: String,
+        expected: String,
+    },
+    UntrustedUrl(String),
+    InvalidChecksum(String),
+    ChecksumMismatch {
+        what: String,
+        expected: String,
+        actual: String,
+    },
+    UnsafeArchive(String),
+    SizeLimitExceeded {
+        what: String,
+        limit: u64,
+    },
+    InvalidManifest(String),
+    TargetNotWritable(String),
+    ManagedExternally {
+        manager: String,
+        command: String,
+    },
+    Replace(String),
+    Io(String),
+}
+
+impl fmt::Display for OtaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http(v) => write!(f, "检查或下载更新失败：{v}"),
+            Self::MissingAsset { tag, expected } => write!(f, "发布版本 {tag} 缺少资产 {expected}"),
+            Self::UntrustedUrl(v) => write!(f, "更新下载地址不合法：{v}"),
+            Self::InvalidChecksum(v) => write!(f, "校验文件不合法：{v}"),
+            Self::ChecksumMismatch {
+                what,
+                expected,
+                actual,
+            } => write!(f, "{what} SHA-256 不匹配：期望 {expected}，实际 {actual}"),
+            Self::UnsafeArchive(v) => write!(f, "更新归档不安全：{v}"),
+            Self::SizeLimitExceeded { what, limit } => {
+                write!(f, "{what}超过体积上限（{limit} 字节）")
+            }
+            Self::InvalidManifest(v) => write!(f, "暂存更新清单无效：{v}"),
+            Self::TargetNotWritable(v) => f.write_str(v),
+            Self::ManagedExternally { manager, command } => {
+                write!(f, "当前安装由 {manager} 管理，请运行 `{command}` 更新")
+            }
+            Self::Replace(v) => write!(f, "更新替换失败：{v}"),
+            Self::Io(v) => write!(f, "IO 失败：{v}"),
+        }
+    }
+}
+
+impl std::error::Error for OtaError {}
+
+pub(crate) fn io_path(path: &Path, err: impl fmt::Display) -> OtaError {
+    OtaError::Io(format!("{}: {err}", path.display()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PreId {
+    Numeric(u64),
+    AlphaNum(String),
+}
+
+impl fmt::Display for PreId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Numeric(n) => write!(f, "{n}"),
+            Self::AlphaNum(s) => f.write_str(s),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub prerelease: Vec<PreId>,
+}
+
+fn parse_strict_u64(seg: &str) -> Option<u64> {
+    (!seg.is_empty()
+        && seg.bytes().all(|b| b.is_ascii_digit())
+        && (seg.len() == 1 || !seg.starts_with('0')))
+    .then(|| seg.parse().ok())
+    .flatten()
+}
+
+impl SemVer {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let s = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+        if s.is_empty() || s.contains('+') {
+            return None;
+        }
+        let (core, pre_opt) = s.split_once('-').map_or((s, None), |(c, p)| (c, Some(p)));
+        let mut parts = core.split('.');
+        let (major, minor, patch) = (
+            parse_strict_u64(parts.next()?)?,
+            parse_strict_u64(parts.next()?)?,
+            parse_strict_u64(parts.next()?)?,
+        );
+        if parts.next().is_some() {
+            return None;
+        }
+        let mut prerelease = Vec::new();
+        if let Some(pre) = pre_opt {
+            if pre.is_empty() {
+                return None;
+            }
+            for seg in pre.split('.') {
+                if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                    return None;
+                }
+                prerelease.push(if seg.bytes().all(|b| b.is_ascii_digit()) {
+                    PreId::Numeric(parse_strict_u64(seg)?)
+                } else {
+                    PreId::AlphaNum(seg.to_string())
+                });
+            }
+        }
+        Some(Self {
+            major,
+            minor,
+            patch,
+            prerelease,
+        })
+    }
+
+    pub fn is_prerelease(&self) -> bool {
+        !self.prerelease.is_empty()
+    }
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(
+                || match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                    (true, true) => Ordering::Equal,
+                    (true, false) => Ordering::Greater,
+                    (false, true) => Ordering::Less,
+                    (false, false) => self.prerelease.cmp(&other.prerelease),
+                },
+            )
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl fmt::Display for SemVer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        if !self.prerelease.is_empty() {
+            f.write_str("-")?;
+            for (i, id) in self.prerelease.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(".")?;
+                }
+                write!(f, "{id}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[deser(rename_all = "kebab-case")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Prerelease,
+}
+
+impl UpdateChannel {
+    pub const fn allows_prereleases(self) -> bool {
+        matches!(self, Self::Prerelease)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[deser(rename_all = "kebab-case")]
+pub enum AssetFamily {
+    Gateway,
+    Gui,
+}
+
+impl AssetFamily {
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::Gateway => "zenpie-gateway",
+            Self::Gui => "zenpie-gui",
+        }
+    }
+
+    pub const fn binary_stem(self) -> &'static str {
+        match self {
+            Self::Gateway => "zenpie",
+            Self::Gui => "zenpie-gui",
+        }
+    }
+
+    pub fn binary_name(self, os: &str) -> String {
+        format!(
+            "{}{}",
+            self.binary_stem(),
+            if os == "windows" { ".exe" } else { "" }
+        )
+    }
+
+    pub fn expected_binaries(self, os: &str) -> Vec<String> {
+        vec![self.binary_name(os)]
+    }
+
+    pub const fn supports_macos_dmg(self) -> bool {
+        matches!(self, Self::Gui)
+    }
+
+    pub fn target_spec(self, os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
+        match (os, arch) {
+            ("macos", "aarch64") => Some(("aarch64-apple-darwin", "tar.gz")),
+            ("windows", "x86_64") => Some(("x86_64-pc-windows-msvc", "zip")),
+            ("windows", "aarch64") => Some(("aarch64-pc-windows-msvc", "zip")),
+            ("linux", "x86_64") => Some((
+                match self {
+                    Self::Gateway => "x86_64-unknown-linux-musl",
+                    Self::Gui => "x86_64-unknown-linux-gnu",
+                },
+                "tar.gz",
+            )),
+            ("linux", "aarch64") => Some((
+                match self {
+                    Self::Gateway => "aarch64-unknown-linux-musl",
+                    Self::Gui => "aarch64-unknown-linux-gnu",
+                },
+                "tar.gz",
+            )),
+            _ => None,
+        }
+    }
+
+    pub fn update_dir(self, data_dir: &Path) -> PathBuf {
+        data_dir.join("update").join(self.prefix())
+    }
+}
+
+pub const MACOS_TRAY_HELPER_APP: &str = "ZenPieTray.app";
+pub const MACOS_TRAY_HELPER_BIN: &str = "zenpie-gui";
+
+pub fn resolve_main_app_exe(exe: &Path) -> PathBuf {
+    let resolved = (|| -> Option<PathBuf> {
+        let macos_dir = exe.parent()?;
+        if macos_dir.file_name()?.to_str()? != "MacOS" {
+            return None;
+        }
+        let helper_contents = macos_dir.parent()?;
+        if helper_contents.file_name()?.to_str()? != "Contents" {
+            return None;
+        }
+        let helper_app = helper_contents.parent()?;
+        if helper_app.file_name()?.to_str()? != MACOS_TRAY_HELPER_APP {
+            return None;
+        }
+        let helpers_dir = helper_app.parent()?;
+        if helpers_dir.file_name()?.to_str()? != "Helpers" {
+            return None;
+        }
+        let outer_contents = helpers_dir.parent()?;
+        if outer_contents.file_name()?.to_str()? != "Contents" {
+            return None;
+        }
+        let outer_app = outer_contents.parent()?;
+        if outer_app.extension()?.to_str()? != "app" {
+            return None;
+        }
+        let candidate = outer_contents.join("MacOS").join(MACOS_TRAY_HELPER_BIN);
+        if candidate.is_file() || outer_contents.join("Info.plist").is_file() {
+            Some(candidate)
+        } else {
+            None
+        }
+    })();
+    resolved.unwrap_or_else(|| exe.to_path_buf())
+}
+
+pub fn resolve_tray_helper_exe(exe: &Path) -> PathBuf {
+    let main_exe = resolve_main_app_exe(exe);
+    if let Some(bundle) = macos_app_bundle_root(&main_exe) {
+        let helper = bundle
+            .join("Contents")
+            .join("Helpers")
+            .join(MACOS_TRAY_HELPER_APP)
+            .join("Contents")
+            .join("MacOS")
+            .join(MACOS_TRAY_HELPER_BIN);
+        if helper.is_file() {
+            return helper;
+        }
+    }
+    exe.to_path_buf()
+}
+
+pub fn macos_app_bundle_root(exe: &Path) -> Option<PathBuf> {
+    let main_exe = resolve_main_app_exe(exe);
+    let macos_dir = main_exe.parent()?;
+    if macos_dir.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let app_dir = contents_dir.parent()?;
+    if app_dir.extension()?.to_str()? != "app" {
+        return None;
+    }
+    if !contents_dir.join("Info.plist").is_file() {
+        return None;
+    }
+    Some(app_dir.to_path_buf())
+}
+
+#[derive(Debug, Clone)]
+pub struct OtaConfig {
+    pub api_base: String,
+    pub download_base: String,
+    pub current_version: String,
+    pub family: AssetFamily,
+    pub os: String,
+    pub arch: String,
+    pub channel: UpdateChannel,
+    pub max_archive_bytes: u64,
+    pub max_binary_bytes: u64,
+    pub allow_http_for_tests: bool,
+    pub prefer_macos_dmg: bool,
+}
+
+impl OtaConfig {
+    pub fn official(family: AssetFamily, current_version: impl Into<String>) -> Self {
+        Self {
+            api_base: DEFAULT_API_BASE.into(),
+            download_base: DEFAULT_DOWNLOAD_BASE.into(),
+            current_version: current_version.into(),
+            family,
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            channel: UpdateChannel::Stable,
+            max_archive_bytes: MAX_ARCHIVE_BYTES,
+            max_binary_bytes: MAX_BINARY_BYTES,
+            allow_http_for_tests: false,
+            prefer_macos_dmg: false,
+        }
+    }
+
+    pub fn with_channel(mut self, channel: UpdateChannel) -> Self {
+        self.channel = channel;
+        self
+    }
+
+    pub fn with_prefer_macos_dmg_for_exe(mut self, current_exe: &Path) -> Self {
+        if self.family.supports_macos_dmg()
+            && cfg!(target_os = "macos")
+            && self.os == "macos"
+            && self.arch == "aarch64"
+            && macos_app_bundle_root(current_exe).is_some()
+        {
+            self.prefer_macos_dmg = true;
+        }
+        self
+    }
+}
+
+pub fn is_update_disabled() -> bool {
+    cfg!(debug_assertions)
+        || matches!(
+            std::env::var("ZENPIE_NO_UPDATE").ok().as_deref(),
+            Some("1" | "true" | "TRUE" | "yes")
+        )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseOffer {
+    pub version: String,
+    pub tag: String,
+    pub asset_name: String,
+    pub download_url: String,
+    pub checksum_url: String,
+    pub notes_url: Option<String>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub release_notes: Option<String>,
+    pub is_zip: bool,
+    #[deser(default)]
+    pub is_prerelease: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingBinary {
+    pub name: String,
+    pub pending_file: String,
+    pub target_path: PathBuf,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingAppBundle {
+    pub pending_dir: String,
+    pub target_bundle: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingManifest {
+    pub version: String,
+    pub family: AssetFamily,
+    pub entries: Vec<PendingBinary>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub app_bundle: Option<PendingAppBundle>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub relaunch_target: Option<PathBuf>,
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    pub relaunch_args: Vec<String>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub release_notes: Option<String>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub notes_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedUpdate {
+    pub version: String,
+    pub manifest_path: PathBuf,
+    pub manifest: PendingManifest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateState {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(ReleaseOffer),
+    Downloading {
+        version: String,
+    },
+    Applying {
+        version: String,
+    },
+    Ready(PreparedUpdate),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingUpdate {
+    Applied(String),
+    Armed(String),
+    None,
+}
+
+pub type HttpClient = crate::http::Client;
+
+pub fn http_client() -> Result<HttpClient, OtaError> {
+    http_client_with_extra_roots(&[])
+}
+
+pub fn http_client_with_extra_roots(extra_roots_pem: &[PathBuf]) -> Result<HttpClient, OtaError> {
+    http_client_with_network_config(
+        extra_roots_pem,
+        &crate::proxy::load_default_network_config(),
+    )
+}
+
+pub fn http_client_with_network_config(
+    extra_roots_pem: &[PathBuf],
+    network_cfg: &crate::proxy::NetworkConfig,
+) -> Result<HttpClient, OtaError> {
+    let extra_pems = extra_roots_pem
+        .iter()
+        .map(|p| fs::read(p).map_err(|e| io_path(p, e)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let slices: Vec<&[u8]> = extra_pems.iter().map(Vec::as_slice).collect();
+    let tls = crate::tls::client_config_with_options(true, true, &slices, false)
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    let builder = crate::http::Client::builder()
+        .use_preconfigured_tls(tls)
+        .connect_timeout(Duration::from_secs(10))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(2)
+        .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")));
+    let resolved = network_cfg.resolve_for_scope(crate::proxy::ProxyScope::OtaUpdate);
+    let (builder, _) = crate::proxy::try_apply_proxy_to_http(builder, &resolved)
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    builder
+        .build()
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))
+}
+
+pub(crate) fn brief(msg: &str) -> String {
+    let line = msg.lines().next().unwrap_or(msg).trim();
+    if line.chars().count() <= 160 {
+        line.to_string()
+    } else {
+        let mut s: String = line.chars().take(159).collect();
+        s.push('…');
+        s
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[deser(default)]
+    draft: bool,
+    #[deser(default)]
+    prerelease: bool,
+    #[deser(default)]
+    html_url: Option<String>,
+    #[deser(default)]
+    body: Option<String>,
+    #[deser(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+pub fn validate_download_url(
+    download_base: &str,
+    tag: &str,
+    expected_name: &str,
+    url: &str,
+    allow_http: bool,
+) -> Result<(), OtaError> {
+    let bad = |why: &str| OtaError::UntrustedUrl(format!("{url}：{why}"));
+    if !(url.starts_with("https://") || (allow_http && url.starts_with("http://"))) {
+        return Err(bad("必须使用 HTTPS"));
+    }
+    if url.contains(['?', '#', '\\', '%']) {
+        return Err(bad("包含 ? # \\ % 等禁止字符"));
+    }
+    let expected = format!(
+        "{}/releases/download/{tag}/{expected_name}",
+        download_base.trim_end_matches('/')
+    );
+    if url != expected {
+        return Err(bad(&format!("与白名单地址 {expected} 不一致")));
+    }
+    if url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest)
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(bad("包含空路径段或 . / .."));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct OtaLatestCache {
+    #[deser(default)]
+    schema_version: u32,
+    #[deser(default)]
+    channel: UpdateChannel,
+    #[deser(default)]
+    etag: Option<String>,
+    #[deser(default)]
+    fetched_at: u64,
+    #[deser(default)]
+    body: String,
+    #[deser(default)]
+    not_found: bool,
+}
+
+fn expected_asset_name(cfg: &OtaConfig, ver: &SemVer) -> Option<String> {
+    if cfg.prefer_macos_dmg
+        && cfg.family.supports_macos_dmg()
+        && cfg.os == "macos"
+        && cfg.arch == "aarch64"
+    {
+        return Some(format!(
+            "{}-v{ver}-aarch64-apple-darwin.dmg",
+            cfg.family.prefix()
+        ));
+    }
+    let (triple, ext) = cfg.family.target_spec(&cfg.os, &cfg.arch)?;
+    Some(format!("{}-v{ver}-{triple}.{ext}", cfg.family.prefix()))
+}
+
+fn parse_release_list_offer(
+    body: &[u8],
+    cfg: &OtaConfig,
+    current: &SemVer,
+) -> Result<Option<ReleaseOffer>, OtaError> {
+    let releases: Vec<GithubRelease> = crate::json::from_slice(body)
+        .map_err(|e| OtaError::Http(brief(&format!("解析 Release 列表 JSON 失败：{e}"))))?;
+    let Some((latest, expected_name, release)) = releases
+        .into_iter()
+        .filter_map(|r| {
+            let ver = (!r.draft).then(|| SemVer::parse(&r.tag_name)).flatten()?;
+            let is_pre = r.prerelease || ver.is_prerelease();
+            if ver <= *current || (is_pre && !cfg.channel.allows_prereleases()) {
+                return None;
+            }
+            let name = expected_asset_name(cfg, &ver)?;
+            r.assets
+                .iter()
+                .any(|a| a.name == name)
+                .then_some((ver, name, r))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+    else {
+        return Ok(None);
+    };
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == expected_name && !a.name.ends_with(".sha256"))
+        .ok_or_else(|| OtaError::MissingAsset {
+            tag: release.tag_name.clone(),
+            expected: expected_name.clone(),
+        })?;
+    validate_download_url(
+        &cfg.download_base,
+        &release.tag_name,
+        &expected_name,
+        &asset.browser_download_url,
+        cfg.allow_http_for_tests,
+    )?;
+    Ok(Some(ReleaseOffer {
+        version: latest.to_string(),
+        tag: release.tag_name,
+        is_zip: expected_name.ends_with(".zip"),
+        is_prerelease: release.prerelease || latest.is_prerelease(),
+        asset_name: expected_name,
+        checksum_url: format!("{}.sha256", asset.browser_download_url),
+        download_url: asset.browser_download_url.clone(),
+        notes_url: release.html_url,
+        release_notes: release
+            .body
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+    }))
+}
+
+fn parse_cached_offer(
+    cache: &OtaLatestCache,
+    cfg: &OtaConfig,
+    current: &SemVer,
+) -> Result<Option<ReleaseOffer>, OtaError> {
+    if cache.not_found {
+        Ok(None)
+    } else {
+        parse_release_list_offer(cache.body.as_bytes(), cfg, current)
+    }
+}
+
+fn persist_ota_cache(cache_path: &Path, cache: &OtaLatestCache) {
+    if let Ok(bytes) = crate::json::to_vec(cache) {
+        let _ = crate::atomic_write(cache_path, &bytes);
+    }
+}
+
+fn parse_current_semver(cfg: &OtaConfig) -> Result<SemVer, OtaError> {
+    SemVer::parse(&cfg.current_version)
+        .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))
+}
+
+fn releases_request(client: &crate::http::Client, cfg: &OtaConfig) -> crate::http::RequestBuilder {
+    let url = format!(
+        "{}/releases?per_page=20",
+        cfg.api_base.trim_end_matches('/')
+    );
+    client
+        .get(&url)
+        .header("accept", "application/vnd.github+json")
+        .timeout(DOWNLOAD_IDLE_TIMEOUT)
+}
+
+async fn read_http_error(resp: crate::http::Response, status: u16) -> OtaError {
+    let body = resp.text().await.unwrap_or_default();
+    OtaError::Http(brief(&format!("HTTP {status} {body}")))
+}
+
+pub async fn check_latest(
+    client: &crate::http::Client,
+    cfg: &OtaConfig,
+) -> Result<Option<ReleaseOffer>, OtaError> {
+    let current = parse_current_semver(cfg)?;
+    let resp = releases_request(client, cfg)
+        .send()
+        .await
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    let status = resp.status().as_u16();
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(read_http_error(resp, status).await);
+    }
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    parse_release_list_offer(&body, cfg, &current)
+}
+
+pub async fn check_latest_cached(
+    client: &crate::http::Client,
+    cfg: &OtaConfig,
+    cache_path: &Path,
+    force: bool,
+) -> Result<Option<ReleaseOffer>, OtaError> {
+    let current = parse_current_semver(cfg)?;
+    let now = crate::now_unix_secs();
+    let mut cache: OtaLatestCache = crate::load_cache_json(cache_path).unwrap_or_default();
+    if cache.schema_version < OTA_CACHE_SCHEMA_VERSION || cache.channel != cfg.channel {
+        cache = OtaLatestCache::default();
+    }
+    let has_cached = cache.schema_version >= OTA_CACHE_SCHEMA_VERSION
+        && cache.channel == cfg.channel
+        && (cache.not_found || !cache.body.is_empty());
+    if !force && has_cached && now.saturating_sub(cache.fetched_at) < OTA_CACHE_FRESH_TTL_SECS {
+        return parse_cached_offer(&cache, cfg, &current);
+    }
+    let mut req = releases_request(client, cfg);
+    if has_cached
+        && !cache.body.is_empty()
+        && let Some(etag) = cache.etag.as_deref()
+    {
+        req = req.header("if-none-match", etag);
+    }
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(_) if !force && has_cached => return parse_cached_offer(&cache, cfg, &current),
+        Err(e) => return Err(OtaError::Http(brief(&e.to_string()))),
+    };
+    let status = resp.status().as_u16();
+    cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
+    cache.channel = cfg.channel;
+    cache.fetched_at = now;
+    if status == 304 && has_cached && !cache.body.is_empty() {
+        persist_ota_cache(cache_path, &cache);
+        return parse_cached_offer(&cache, cfg, &current);
+    }
+    if status == 404 {
+        cache.not_found = true;
+        cache.body.clear();
+        cache.etag = None;
+        persist_ota_cache(cache_path, &cache);
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return if !force && has_cached {
+            parse_cached_offer(&cache, cfg, &current)
+        } else {
+            Err(read_http_error(resp, status).await)
+        };
+    }
+    let etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    let offer = parse_release_list_offer(&body, cfg, &current)?;
+    cache.etag = etag;
+    cache.not_found = false;
+    cache.body = String::from_utf8_lossy(&body).into_owned();
+    persist_ota_cache(cache_path, &cache);
+    Ok(offer)
+}

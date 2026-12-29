@@ -1,0 +1,477 @@
+use deser::{Deserialize, Serialize};
+
+use crate::{Cardinality, ManifestError, Slot};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[deser(rename_all = "kebab-case")]
+pub enum PluginKind {
+    Declarative,
+    Wasm,
+    RustDylib,
+}
+
+impl PluginKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PluginKind::Declarative => "declarative",
+            PluginKind::Wasm => "wasm",
+            PluginKind::RustDylib => "rust-dylib",
+        }
+    }
+
+    pub const fn entry_name(self) -> Option<&'static str> {
+        match self {
+            PluginKind::Declarative => None,
+            PluginKind::Wasm => Some("plugin.wasm"),
+            PluginKind::RustDylib => Some("plugin.dylib"),
+        }
+    }
+
+    pub const fn is_dylib(self) -> bool {
+        matches!(self, PluginKind::RustDylib)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[deser(rename_all = "snake_case")]
+pub enum Activation {
+    Eager,
+    Lazy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[deser(rename_all = "snake_case")]
+pub enum NavSlot {
+    Capability,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ui {
+    pub nav_slot: NavSlot,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub layout: Option<String>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub label: Option<String>,
+    #[deser(default = default_icon())]
+    pub icon: String,
+}
+
+fn default_icon() -> String {
+    "icon.svg".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleDecl {
+    pub slot: Slot,
+    pub name: String,
+    pub cardinality: Cardinality,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[deser(default)]
+pub struct Capabilities {
+    pub http_allow_hosts: Vec<String>,
+    pub allow_private_network: bool,
+    pub allow_local_http: bool,
+    pub mcp_stdio: bool,
+    pub use_slots: Vec<Slot>,
+    pub storage: bool,
+    pub agent_paths: Vec<String>,
+    pub local_import_paths: Vec<String>,
+    pub probe_binaries: Vec<String>,
+    #[deser(default)]
+    pub shell_wrapper: bool,
+}
+
+impl Capabilities {
+    pub fn is_empty(&self) -> bool {
+        self.http_allow_hosts.is_empty()
+            && !self.allow_private_network
+            && !self.allow_local_http
+            && !self.mcp_stdio
+            && self.use_slots.is_empty()
+            && !self.storage
+            && self.agent_paths.is_empty()
+            && self.local_import_paths.is_empty()
+            && self.probe_binaries.is_empty()
+            && !self.shell_wrapper
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[deser(default)]
+pub struct Limits {
+    pub max_memory_mb: Option<u32>,
+    pub call_timeout_ms: Option<u32>,
+    pub idle_reclaim_secs: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manifest {
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub abi_version: String,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub decl_version: Option<String>,
+    pub kind: PluginKind,
+    pub activation: Activation,
+    pub repository: String,
+    pub description: String,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub license: Option<String>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub min_host_version: Option<String>,
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    pub replaces: Vec<String>,
+    #[deser(default = Vec::new())]
+    pub modules: Vec<ModuleDecl>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub ui: Option<Ui>,
+    #[deser(default)]
+    pub capabilities: Capabilities,
+    #[deser(default)]
+    pub limits: Limits,
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    match bytes {
+        [] => false,
+        _ => {
+            let len_ok = (2..=63).contains(&bytes.len());
+            let head_ok = bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit();
+            let rest_ok = bytes[1..]
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
+            len_ok && head_ok && rest_ok
+        }
+    }
+}
+
+pub use zenpie_x::is_valid_allow_host as valid_allow_host;
+
+impl Manifest {
+    pub fn parse(text: &str) -> Result<Self, ManifestError> {
+        zenpie_x::toml_codec::from_str(text).map_err(ManifestError::Toml)
+    }
+
+    pub fn validate(&self, host: &HostPolicy) -> Result<(), ManifestError> {
+        if self.schema_version != crate::SCHEMA_VERSION {
+            return Err(ManifestError::UnsupportedSchemaVersion {
+                actual: self.schema_version,
+                expected: crate::SCHEMA_VERSION,
+            });
+        }
+        if !version_supported(&self.abi_version, crate::SUPPORTED_ABI_VERSIONS) {
+            return Err(ManifestError::IncompatibleAbiVersion {
+                actual: self.abi_version.clone(),
+                expected: crate::SUPPORTED_ABI_VERSIONS.join(" / "),
+            });
+        }
+        if let Some(decl) = &self.decl_version
+            && !version_supported(decl, crate::SUPPORTED_DECL_VERSIONS)
+        {
+            return Err(ManifestError::IncompatibleDeclVersion {
+                actual: decl.clone(),
+                expected: crate::SUPPORTED_DECL_VERSIONS.join(" / "),
+            });
+        }
+        if !valid_id(&self.id) {
+            return Err(ManifestError::InvalidId {
+                actual: self.id.clone(),
+                reason: "只允许小写字母、数字与连字符，且以字母或数字开头".to_string(),
+            });
+        }
+        for old_id in &self.replaces {
+            if !valid_id(old_id) || old_id == &self.id {
+                return Err(ManifestError::InvalidField {
+                    field: "replaces".to_string(),
+                    reason: format!("无效的替代目标插件 id `{old_id}`"),
+                });
+            }
+        }
+        if self.name.is_empty() || self.name.chars().count() > 64 {
+            return Err(ManifestError::InvalidField {
+                field: "name".to_string(),
+                reason: "长度必须在 1–64 字符之间".to_string(),
+            });
+        }
+        if self.description.is_empty() || self.description.chars().count() > 200 {
+            return Err(ManifestError::InvalidField {
+                field: "description".to_string(),
+                reason: "长度必须在 1–200 字符之间".to_string(),
+            });
+        }
+        if !self.repository.starts_with("https://") {
+            return Err(ManifestError::InvalidRepository {
+                actual: self.repository.clone(),
+            });
+        }
+        if self.modules.is_empty() {
+            return Err(ManifestError::NoModules);
+        }
+
+        let mut seen = std::collections::BTreeSet::new();
+        for module in &self.modules {
+            if !seen.insert(module.name.as_str()) {
+                return Err(ManifestError::DuplicateModuleName {
+                    name: module.name.clone(),
+                });
+            }
+            let expected = module.slot.cardinality();
+            if module.cardinality != expected {
+                return Err(ManifestError::CardinalityMismatch {
+                    slot: module.slot.as_str().to_string(),
+                    expected,
+                    actual: module.cardinality,
+                });
+            }
+        }
+
+        self.validate_ui()?;
+        self.validate_capabilities()?;
+        self.validate_limits(host)?;
+        Ok(())
+    }
+
+    fn validate_ui(&self) -> Result<(), ManifestError> {
+        let Some(ui) = &self.ui else {
+            return Ok(());
+        };
+        if ui.nav_slot == NavSlot::Capability {
+            let all_exclusive = self
+                .modules
+                .iter()
+                .all(|m| m.slot.cardinality() == Cardinality::Exclusive);
+            if !all_exclusive {
+                return Err(ManifestError::InvalidNavSlot {
+                    slot: self
+                        .modules
+                        .first()
+                        .map_or("unknown", |m| m.slot.as_str())
+                        .to_string(),
+                });
+            }
+            if ui.layout.is_none() {
+                return Err(ManifestError::InvalidField {
+                    field: "ui.layout".to_string(),
+                    reason: "进能力中心的插件必须声明页面模板".to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_capabilities(&self) -> Result<(), ManifestError> {
+        let local_only = [Slot::Skills, Slot::Agent];
+        let slots: Vec<Slot> = self.modules.iter().map(|m| m.slot).collect();
+        let has_local_slot = slots.iter().any(|s| local_only.contains(s));
+
+        for host in &self.capabilities.http_allow_hosts {
+            if !valid_allow_host(host) {
+                return Err(ManifestError::InvalidAllowHost { host: host.clone() });
+            }
+        }
+
+        if self.capabilities.allow_private_network
+            && let Some(slot) = slots.iter().find(|s| **s != Slot::Provider)
+        {
+            return Err(ManifestError::CapabilityNotAllowedForSlot {
+                capability: "allow_private_network".to_string(),
+                slot: slot.as_str().to_string(),
+                allowed: vec![Slot::Provider.as_str().to_string()],
+            });
+        }
+
+        for (enabled, capability) in [
+            (self.capabilities.allow_local_http, "allow_local_http"),
+            (self.capabilities.mcp_stdio, "mcp_stdio"),
+        ] {
+            if enabled && let Some(slot) = slots.iter().find(|s| **s != Slot::Mcp) {
+                return Err(ManifestError::CapabilityNotAllowedForSlot {
+                    capability: capability.to_string(),
+                    slot: slot.as_str().to_string(),
+                    allowed: vec![Slot::Mcp.as_str().to_string()],
+                });
+            }
+        }
+
+        if !self.capabilities.local_import_paths.is_empty()
+            && let Some(slot) = slots.iter().find(|s| **s != Slot::Provider)
+        {
+            return Err(ManifestError::CapabilityNotAllowedForSlot {
+                capability: "local_import_paths".to_string(),
+                slot: slot.as_str().to_string(),
+                allowed: vec![Slot::Provider.as_str().to_string()],
+            });
+        }
+
+        if self.capabilities.shell_wrapper
+            && let Some(slot) = slots.iter().find(|s| **s != Slot::Agent)
+        {
+            return Err(ManifestError::CapabilityNotAllowedForSlot {
+                capability: "shell_wrapper".to_string(),
+                slot: slot.as_str().to_string(),
+                allowed: vec![Slot::Agent.as_str().to_string()],
+            });
+        }
+
+        if !has_local_slot {
+            if !self.capabilities.agent_paths.is_empty() {
+                return Err(ManifestError::CapabilityNotAllowedForSlot {
+                    capability: "agent_paths".to_string(),
+                    slot: slots.first().map_or("unknown", |s| s.as_str()).to_string(),
+                    allowed: local_only.iter().map(|s| s.as_str().to_string()).collect(),
+                });
+            }
+            if !self.capabilities.probe_binaries.is_empty() {
+                return Err(ManifestError::CapabilityNotAllowedForSlot {
+                    capability: "probe_binaries".to_string(),
+                    slot: slots.first().map_or("unknown", |s| s.as_str()).to_string(),
+                    allowed: local_only.iter().map(|s| s.as_str().to_string()).collect(),
+                });
+            }
+        }
+
+        let has_skills_slot = slots.contains(&Slot::Skills);
+        for path in &self.capabilities.agent_paths {
+            if path.starts_with("$ZENPIE_SKILLS/") {
+                if !has_skills_slot {
+                    return Err(ManifestError::CapabilityNotAllowedForSlot {
+                        capability: "agent_paths($ZENPIE_SKILLS/)".to_string(),
+                        slot: slots.first().map_or("unknown", |s| s.as_str()).to_string(),
+                        allowed: vec![Slot::Skills.as_str().to_string()],
+                    });
+                }
+            } else {
+                let known = ["$HOME/", "~/", "$CONFIG_DIR/", "$WORKSPACE/"];
+                if !known.iter().any(|k| path.starts_with(k)) {
+                    return Err(ManifestError::InvalidAgentPath { path: path.clone() });
+                }
+            }
+            if path.contains("..") {
+                return Err(ManifestError::InvalidAgentPath { path: path.clone() });
+            }
+        }
+
+        for path in &self.capabilities.local_import_paths {
+            let known = [
+                "$HOME/",
+                "~/",
+                "$CONFIG_DIR/",
+                "$DATA_DIR/",
+                "$APPDATA/",
+                "$LOCALAPPDATA/",
+            ];
+            if !known.iter().any(|k| path.starts_with(k))
+                || path.contains("..")
+                || path.contains('*')
+                || path.contains('\0')
+            {
+                return Err(ManifestError::InvalidAgentPath { path: path.clone() });
+            }
+        }
+
+        for binary in &self.capabilities.probe_binaries {
+            if binary.contains('/') || binary.contains('\\') || binary.is_empty() {
+                return Err(ManifestError::InvalidProbeBinary {
+                    name: binary.clone(),
+                });
+            }
+        }
+
+        if let Some(first) = self.modules.first()
+            && self.modules.len() == 1
+            && self.capabilities.use_slots.contains(&first.slot)
+        {
+            return Err(ManifestError::CapabilityNotAllowedForSlot {
+                capability: "use_slots".to_string(),
+                slot: first.slot.as_str().to_string(),
+                allowed: vec!["其它槽位".to_string()],
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_limits(&self, host: &HostPolicy) -> Result<(), ManifestError> {
+        if let Some(0) = self.limits.max_memory_mb {
+            return Err(ManifestError::InvalidField {
+                field: "limits.max_memory_mb".to_string(),
+                reason: "必须大于 0".to_string(),
+            });
+        }
+        if let Some(0) = self.limits.call_timeout_ms {
+            return Err(ManifestError::InvalidField {
+                field: "limits.call_timeout_ms".to_string(),
+                reason: "必须大于 0".to_string(),
+            });
+        }
+        if host.allow_dylib_plugins {
+            return Ok(());
+        }
+        if self.kind.is_dylib() {
+            return Err(ManifestError::InvalidField {
+                field: "kind".to_string(),
+                reason: "当前宿主策略不允许 rust-dylib 插件".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn entry_files(&self) -> Vec<&'static str> {
+        let mut files = Vec::new();
+        if let Some(entry) = self.kind.entry_name() {
+            files.push(entry);
+        }
+        if self
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.nav_slot == NavSlot::Capability)
+        {
+            files.push("icon.svg");
+        }
+        files
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostPolicy {
+    pub allow_dylib_plugins: bool,
+}
+
+impl Default for HostPolicy {
+    fn default() -> Self {
+        Self {
+            allow_dylib_plugins: true,
+        }
+    }
+}
+
+impl HostPolicy {
+    pub const fn headless() -> Self {
+        Self {
+            allow_dylib_plugins: false,
+        }
+    }
+}
+
+pub fn version_supported(actual: &str, supported: &[&str]) -> bool {
+    let Some((major, minor)) = major_minor(actual) else {
+        return false;
+    };
+    major >= 1
+        && supported
+            .iter()
+            .filter_map(|s| major_minor(s))
+            .any(|(m, n)| m == major && minor <= n)
+}
+
+fn major_minor(v: &str) -> Option<(u32, u32)> {
+    let mut it = v.split('.');
+    let major = it.next()?.parse().ok()?;
+    let minor = it.next().map_or(Some(0), |s| s.parse().ok())?;
+    it.next().is_none().then_some((major, minor))
+}

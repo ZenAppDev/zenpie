@@ -1,0 +1,313 @@
+use std::sync::Arc;
+
+use zenpie_x::json::{Value, json};
+
+use super::{Shared, admin};
+
+fn ok(v: Value) -> Vec<u8> {
+    zenpie_x::json::to_vec(&json!({ "ok": v })).unwrap_or_default()
+}
+
+fn err(msg: impl std::fmt::Display) -> Vec<u8> {
+    zenpie_x::json::to_vec(&json!({ "err": msg.to_string() })).unwrap_or_default()
+}
+
+fn str_arg<'a>(req: &'a Value, name: &str) -> Result<&'a str, String> {
+    req.get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("缺少参数 {name}"))
+}
+
+pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
+    let req: Value = match zenpie_x::json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(e) => return err(format!("请求不是合法 JSON：{e}")),
+    };
+    let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or_default();
+    let result: Result<Value, String> = async {
+        match cmd {
+            "status" => {
+                let mut val = zenpie_x::json::to_value(s.status_snapshot()).unwrap_or(Value::Null);
+                let headless = !s.local_host_enabled;
+                let stdio_mcp = s.allow_stdio_mcp;
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("pid".into(), json!(std::process::id()));
+                    obj.insert("headless".into(), json!(headless));
+                    obj.insert("allow_stdio_mcp".into(), json!(stdio_mcp));
+                }
+                Ok(val)
+            }
+            "stop" => {
+                s.request_shutdown();
+                Ok(json!("stopping"))
+            }
+            "admin-key.add" => {
+                let label = req.get("label").and_then(Value::as_str).unwrap_or("cli");
+                admin::create_admin_key(&s, label)
+                    .map(|r| zenpie_x::json::to_value(r).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "admin-key.list" => Ok(json!(
+                s.config()
+                    .admin_keys
+                    .iter()
+                    .map(|k| json!({"id": k.id, "label": k.label, "created_at": k.created_at}))
+                    .collect::<Vec<_>>()
+            )),
+            "admin-key.remove" => admin::delete_admin_key(&s, str_arg(&req, "id")?, true)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "admin-key.rotate" => admin::rotate_admin_key(&s, str_arg(&req, "id")?)
+                .map(|r| zenpie_x::json::to_value(r).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "api-key.list" => Ok(json!(
+                s.config()
+                    .api_keys
+                    .iter()
+                    .map(|k| json!({
+                        "id": k.id,
+                        "label": k.label,
+                        "agent": k.agent,
+                        "models": k.models,
+                        "allowed_zones": k.allowed_zones,
+                        "allowed_envs": k.allowed_envs,
+                        "profile": k.profile,
+                        "created_at": k.created_at,
+                    }))
+                    .collect::<Vec<_>>()
+            )),
+            "api-key.add" => {
+                let label = req
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("cli")
+                    .to_string();
+                let agent = req.get("agent").and_then(Value::as_str).map(str::to_string);
+                let str_vec = |field: &str| {
+                    req.get(field)
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                admin::create_api_key(
+                    &s,
+                    admin::ApiKeySpec {
+                        label,
+                        agent,
+                        models: str_vec("models"),
+                        allowed_zones: str_vec("allowed_zones"),
+                        allowed_envs: str_vec("allowed_envs"),
+                        profile: req
+                            .get("profile")
+                            .and_then(Value::as_str)
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_string),
+                    },
+                )
+                .map(|r| zenpie_x::json::to_value(r).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string())
+            }
+            "api-key.remove" => admin::delete_api_key(&s, str_arg(&req, "id")?)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "api-key.rotate" => admin::rotate_api_key(&s, str_arg(&req, "id")?)
+                .map(|r| zenpie_x::json::to_value(r).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "plugins.list" => Ok(zenpie_x::json::to_value(s.plugin_infos()).unwrap_or(Value::Null)),
+            "plugins.confirm" => s
+                .confirm_plugin(str_arg(&req, "id")?, str_arg(&req, "sha256")?)
+                .await
+                .map(|()| json!("confirmed"))
+                .map_err(|e| e.to_string()),
+            "plugins.enable" | "plugins.disable" => s
+                .set_enabled(str_arg(&req, "id")?, cmd == "plugins.enable")
+                .await
+                .map(|()| json!("ok"))
+                .map_err(|e| e.to_string()),
+            "plugins.reload" => s
+                .reload_plugin(str_arg(&req, "id")?)
+                .await
+                .map(|()| json!("reloaded"))
+                .map_err(|e| e.to_string()),
+            "plugins.remove" => s
+                .remove_plugin(str_arg(&req, "id")?)
+                .await
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "sources.list" => s.sources().map(|v| json!(v)).map_err(|e| e.to_string()),
+            "sources.add" => s
+                .add_source(
+                    str_arg(&req, "id")?,
+                    str_arg(&req, "repository")?,
+                    req.get("index_url").and_then(Value::as_str),
+                )
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "sources.remove" => s
+                .remove_source(str_arg(&req, "id")?)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "plugins.discover" => s
+                .discover(
+                    req.get("source").and_then(Value::as_str),
+                    req.get("mark_seen")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                )
+                .await
+                .map_err(|e| e.to_string()),
+            "plugins.check-updates" => s
+                .check_updates()
+                .await
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "plugins.preview" => s
+                .preview(
+                    str_arg(&req, "id")?,
+                    req.get("source").and_then(Value::as_str),
+                )
+                .await
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "plugins.apply" => s
+                .apply_staged_with_options(
+                    str_arg(&req, "id")?,
+                    str_arg(&req, "sha256")?,
+                    req.get("enable").and_then(Value::as_bool),
+                )
+                .await
+                .map_err(|e| e.to_string()),
+            "plugins.update-unchanged" => super::discovery::safe_update::run_safe_batch_update(&s)
+                .await
+                .map(|r| zenpie_x::json::to_value(r).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "ota.reload-prefs" => {
+                let snap = s.ota.reload_prefs_and_emit(&s);
+                Ok(zenpie_x::json::to_value(snap).unwrap_or(Value::Null))
+            }
+            "plugins.rollback" => s
+                .rollback_plugin(str_arg(&req, "id")?)
+                .await
+                .map(|v| json!({"version": v}))
+                .map_err(|e| e.to_string()),
+            "plugins.pin" | "plugins.unpin" => s
+                .set_pinned(str_arg(&req, "id")?, cmd == "plugins.pin")
+                .map(|()| json!("ok"))
+                .map_err(|e| e.to_string()),
+            "plugins.switch" => s
+                .activate_exclusive(str_arg(&req, "id")?)
+                .await
+                .map_err(|e| e.to_string()),
+            "peers.list" => Ok(zenpie_x::json::to_value(s.list_peers()).unwrap_or(Value::Null)),
+            "peers.add" => {
+                let add: zenpie_api::AddPeerRequest =
+                    zenpie_x::json::from_value(req.get("peer").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| format!("参数 peer 不合法：{e}"))?;
+                s.add_peer(add)
+                    .await
+                    .map(|p| zenpie_x::json::to_value(p).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "peers.remove" => s
+                .remove_peer(str_arg(&req, "id")?)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "peers.probe" => s
+                .probe_peer(str_arg(&req, "id")?)
+                .await
+                .map(|p| zenpie_x::json::to_value(p).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "sync.status" => super::sync::sync_status(&s)
+                .await
+                .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "sync.test" => {
+                let test_req: zenpie_api::SyncTestRequest =
+                    zenpie_x::json::from_value(req.get("request").cloned().unwrap_or(Value::Null))
+                        .unwrap_or_default();
+                super::sync::sync_test(&s, test_req)
+                    .await
+                    .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "sync.config" => {
+                let cfg: zenpie_api::SyncConfigDto =
+                    zenpie_x::json::from_value(req.get("config").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| format!("参数 config 不合法：{e}"))?;
+                super::sync::update_sync_config(&s, cfg)
+                    .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "sync.fetch" => super::sync::sync_fetch(&s)
+                .await
+                .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "sync.pull" => {
+                let apply = req.get("apply").and_then(Value::as_bool).unwrap_or(false);
+                super::sync::sync_pull(&s, apply)
+                    .await
+                    .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "sync.push" => {
+                let message = req.get("message").and_then(Value::as_str);
+                super::sync::sync_push(&s, message)
+                    .await
+                    .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "sync.resolve" => {
+                let path = str_arg(&req, "path")?;
+                let choice = match str_arg(&req, "choice")? {
+                    "accept_remote" => zenpie_api::SyncResolutionChoice::AcceptRemote,
+                    "keep_local" => zenpie_api::SyncResolutionChoice::KeepLocal,
+                    other => {
+                        return Err(format!(
+                            "未知裁决选项 {other}（仅支持 keep_local / accept_remote）"
+                        ));
+                    }
+                };
+                super::sync::sync_resolve(&s, path, choice)
+                    .await
+                    .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            other => Err(format!("未知命令 {other}")),
+        }
+    }
+    .await;
+    match result {
+        Ok(v) => ok(v),
+        Err(e) => err(e),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct InitialBootstrap {
+    pub admin_key: zenpie_api::NewKeyResponse,
+    pub api_key: zenpie_api::NewKeyResponse,
+    pub zone: String,
+    pub env: Option<String>,
+}
+
+impl Shared {
+    pub fn bootstrap_initial_keys_if_empty(
+        &self,
+    ) -> Result<Option<InitialBootstrap>, super::GatewayError> {
+        Ok(
+            admin::bootstrap_initial_key_records(self)?.map(|(admin_key, api_key, zone, env)| {
+                InitialBootstrap {
+                    admin_key,
+                    api_key,
+                    zone,
+                    env,
+                }
+            }),
+        )
+    }
+}
