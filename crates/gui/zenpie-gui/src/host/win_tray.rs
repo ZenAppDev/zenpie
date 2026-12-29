@@ -106,14 +106,13 @@ fn show_context_menu(hwnd: HWND) -> usize {
 }
 
 fn drain_ipc_commands(hwnd: HWND, ctx: &mut TrayCtx) {
-    while let Ok(cmd) = ctx.cmd_rx.try_recv() {
+    if let Ok(cmd) = ctx.cmd_rx.try_recv() {
         match cmd {
             TrayCommand::Quit | TrayCommand::QuiesceForUpdate => {
                 delete_notify_icon(hwnd);
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                 }
-                return;
             }
         }
     }
