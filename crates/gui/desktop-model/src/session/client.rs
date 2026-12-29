@@ -32,10 +32,6 @@ impl SessionClient {
             .map_err(|_| "本地服务连接已断开".to_string())
     }
 
-    pub fn inner_tx(&self) -> &UnboundedSender<Command> {
-        &self.tx
-    }
-
     pub fn is_closed(&self) -> bool {
         self.tx.is_closed()
     }
@@ -69,10 +65,6 @@ impl<T> std::fmt::Debug for PendingReply<T> {
 }
 
 impl<T> PendingReply<T> {
-    pub fn try_recv(&self) -> Result<T, TryRecvError> {
-        self.rx.try_recv()
-    }
-
     pub fn poll(&self) -> Option<Result<T, ()>> {
         match self.rx.try_recv() {
             Ok(v) => Some(Ok(v)),

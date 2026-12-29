@@ -11,13 +11,15 @@ use desktop_model::oauth_loopback::{
 use desktop_model::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
 use desktop_model::session::Command;
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
+use zenpie_abi::json::{Map as AbiMap, Value as AbiValue};
 use zenpie_api::{
     FieldKind, FieldSpec, McpOAuthAuthorizeRequest, McpOAuthFinishRequest, ProbedLocalImport,
     ProviderFinishRequest,
 };
 
 use super::{AppActor, snapshot_locked};
+use crate::json_bridge::{abi_to_serde, serde_to_abi};
 use crate::snapshot::UiSnapshot;
 
 const SETTINGS_WAIT_TIMEOUT: Duration = Duration::from_secs(4);
@@ -210,9 +212,9 @@ pub enum UiMcpOAuthFinish {
     },
 }
 
-fn json_str(val: &Value, keys: &[&str]) -> Option<String> {
+fn json_str(val: &AbiValue, keys: &[&str]) -> Option<String> {
     keys.iter()
-        .find_map(|k| val.get(*k).and_then(Value::as_str))
+        .find_map(|k| val.get(*k).and_then(AbiValue::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
@@ -245,13 +247,13 @@ pub fn is_pending_auth_error(err: &str) -> bool {
             .any(|k| err.contains(k))
 }
 
-fn manifest_capabilities_of(capabilities: &Value) -> (Vec<String>, bool) {
+fn manifest_capabilities_of(capabilities: &AbiValue) -> (Vec<String>, bool) {
     let hosts = capabilities
         .get("http_allow_hosts")
-        .and_then(Value::as_array)
+        .and_then(AbiValue::as_array)
         .map(|arr| {
             arr.iter()
-                .filter_map(Value::as_str)
+                .filter_map(AbiValue::as_str)
                 .map(|s| s.trim().to_ascii_lowercase())
                 .filter(|s| !s.is_empty())
                 .collect()
@@ -259,7 +261,7 @@ fn manifest_capabilities_of(capabilities: &Value) -> (Vec<String>, bool) {
         .unwrap_or_default();
     let allow_private = capabilities
         .get("allow_private_network")
-        .and_then(Value::as_bool)
+        .and_then(AbiValue::as_bool)
         .unwrap_or(false);
     (hosts, allow_private)
 }
@@ -302,7 +304,7 @@ fn project_field(spec: &FieldSpec) -> Option<UiConfigField> {
         group: spec.group.clone(),
         kind: spec.kind.kind_str(),
         required: spec.required,
-        default: spec.default.clone(),
+        default: spec.default.as_ref().map(abi_to_serde),
         placeholder: spec.placeholder.clone(),
         advanced: spec.advanced,
         options,
@@ -310,7 +312,7 @@ fn project_field(spec: &FieldSpec) -> Option<UiConfigField> {
         max,
         visible_when: spec.visible_when.as_ref().map(|v| UiVisibleWhen {
             field: v.field.clone(),
-            equals: v.equals.clone(),
+            equals: abi_to_serde(&v.equals),
         }),
     })
 }
@@ -411,7 +413,7 @@ impl AppActor {
         let instructions = json_str(&val, &["instructions", "message"]);
         let interval_secs = val
             .get("interval")
-            .and_then(Value::as_u64)
+            .and_then(AbiValue::as_u64)
             .unwrap_or(5)
             .clamp(2, 15);
         let host_code_verifier = json_str(&val, &["host_code_verifier"]);
@@ -775,7 +777,7 @@ impl AppActor {
         if let Some(obj) = detail.settings.as_object() {
             for (k, v) in obj {
                 if allowed_keys.contains(k.as_str()) {
-                    values.insert(k.clone(), v.clone());
+                    values.insert(k.clone(), abi_to_serde(v));
                 }
             }
         }
@@ -818,10 +820,10 @@ impl AppActor {
         values: BTreeMap<String, Value>,
         granted_hosts: Option<Vec<String>>,
     ) -> Result<UiSnapshot, String> {
-        let mut map = Map::new();
+        let mut map = AbiMap::new();
         for (k, v) in values {
             if k != "granted_hosts" {
-                map.insert(k, v);
+                map.insert(k, serde_to_abi(&v));
             }
         }
         let (reply, rx) = std::sync::mpsc::channel();
@@ -831,7 +833,7 @@ impl AppActor {
                 host: PluginHost::Gateway,
                 module,
                 granted_hosts,
-                settings: Value::Object(map),
+                settings: AbiValue::Object(map),
             }),
             reply,
         }]);
@@ -867,16 +869,16 @@ impl AppActor {
             .ask_hub(Request::PluginUiAction {
                 plugin_id: plugin,
                 module: "default".into(),
-                call: json!({ "action": "test_connection" }),
+                call: zenpie_x::json::json!({ "action": "test_connection" }),
             })
             .await?;
         let Response::PluginUiAction(val) = resp else {
             return Err("测试连接响应异常".into());
         };
-        let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(true);
+        let ok = val.get("ok").and_then(AbiValue::as_bool).unwrap_or(true);
         let message = val
             .get("message")
-            .and_then(Value::as_str)
+            .and_then(AbiValue::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
@@ -1105,14 +1107,14 @@ mod tests {
 
     #[test]
     fn manifest_capabilities_extracts_hosts_and_private_network_flag() {
-        let (hosts, priv_net) = manifest_capabilities_of(&json!({
+        let (hosts, priv_net) = manifest_capabilities_of(&zenpie_x::json::json!({
             "http_allow_hosts": ["Ollama.com", " api.example.com ", ""],
             "allow_private_network": true
         }));
         assert_eq!(hosts, vec!["ollama.com", "api.example.com"]);
         assert!(priv_net);
 
-        let (empty_hosts, no_priv) = manifest_capabilities_of(&json!({}));
+        let (empty_hosts, no_priv) = manifest_capabilities_of(&zenpie_x::json::json!({}));
         assert!(empty_hosts.is_empty());
         assert!(!no_priv);
     }

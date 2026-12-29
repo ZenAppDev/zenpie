@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use serde::Deserialize;
+use deser::Deserialize;
 use zenpie_api::SearchHit;
 
 pub fn review_text(text: &str) -> String {
@@ -42,15 +42,15 @@ pub struct SkillTopicMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct SkillTopicRule {
     pub topic: String,
-    #[serde(default)]
+    #[deser(default)]
     pub keywords: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct SkillTopicRules {
-    #[serde(default)]
+    #[deser(default)]
     pub default_topic: String,
-    #[serde(default)]
+    #[deser(default)]
     pub rules: Vec<SkillTopicRule>,
 }
 
@@ -59,29 +59,29 @@ pub struct CuratedSkillMeta {
     pub repository: String,
     pub skill_id: String,
     pub name: String,
-    #[serde(default)]
+    #[deser(default)]
     pub topic: String,
-    #[serde(default)]
+    #[deser(default)]
     pub category: String,
-    #[serde(default)]
+    #[deser(default)]
     pub summary_zh: String,
-    #[serde(default)]
+    #[deser(default)]
     pub description: String,
-    #[serde(default)]
+    #[deser(default)]
     pub keywords: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkillsCuratedCatalogMeta {
-    #[serde(default)]
+    #[deser(default)]
     pub schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     pub topics: Vec<SkillTopicMeta>,
-    #[serde(default)]
+    #[deser(default)]
     pub topic_rules: SkillTopicRules,
-    #[serde(default = "default_fallback_summary_template")]
+    #[deser(default = default_fallback_summary_template())]
     pub fallback_summary_template: String,
-    #[serde(default)]
+    #[deser(default)]
     pub entries: Vec<CuratedSkillMeta>,
 }
 
@@ -250,7 +250,8 @@ pub fn enrich_skill_hit(
         topic_code,
         summary_zh,
         is_curated: known.is_some(),
-        installed: installed_ids.iter().any(|e| e.eq_ignore_ascii_case(id)),
+        installed: installed_ids.contains(id)
+            || installed_ids.iter().any(|e| e.eq_ignore_ascii_case(id)),
     }
 }
 

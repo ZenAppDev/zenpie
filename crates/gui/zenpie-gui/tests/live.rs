@@ -3,7 +3,7 @@
 use desktop_model::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use desktop_model::session::{Command, LiveAgentRow, Update};
 use zenpie_api::{InFlightRequest, InferenceModelItem, ModelProviderOrigin, RequestPhase};
-use zenpie_desktop::live::Live;
+use zenpie_gui::live::Live;
 
 const CLAUDE: &str = "agent-claude";
 const OPUS: &str = "anthropic/opus";
@@ -209,7 +209,7 @@ fn terminal_completed_and_failed_outcomes_hold_briefly_then_expire_or_clear_on_n
 #[test]
 fn snapshot_projects_live_usage_and_router_state_cleanly() {
     use zenpie_api::{RouterCandidateDto, RouterConfigDto, RouterRouteDto, UsageSummaryDto};
-    use zenpie_desktop::snapshot::UiSnapshot;
+    use zenpie_gui::snapshot::UiSnapshot;
 
     let mut live = live();
     live.receive(Update::UsageSummary(UsageSummaryDto {
@@ -253,10 +253,10 @@ fn snapshot_projects_live_usage_and_router_state_cleanly() {
 #[test]
 fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
     use zenpie_api::UsageSummaryDto;
-    use zenpie_desktop::snapshot::{
+    use zenpie_gui::snapshot::{
         UiInFlight, UiQuota, UiQuotaWindow, UiSnapshot, UiTraceRow, UiVendorRow,
     };
-    use zenpie_desktop::tray::{StatusTone, TrayQuotaDisplay, TraySummary, UsageRange};
+    use zenpie_gui::tray::{StatusTone, TrayQuotaDisplay, TraySummary, UsageRange};
 
     assert_eq!(UsageRange::Today.next(), UsageRange::Days7);
     assert_eq!(UsageRange::Days7.next(), UsageRange::Days30);
@@ -510,7 +510,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
     assert!(tray.usage.is_none());
 
     // Balance provider adapts cleanly to Balance primitive (zero fabricated percentage bar).
-    let (ds_entry, _) = zenpie_desktop::tray::adapt_vendor_quota(&snap.vendors[0]);
+    let (ds_entry, _) = zenpie_gui::tray::adapt_vendor_quota(&snap.vendors[0]);
     assert_eq!(ds_entry.display, TrayQuotaDisplay::Balance("¥86.40".into()));
 
     // Idle mode falls back to latest 2 traces with reroute, input/cache, and renders usage strip when requests > 0.
@@ -611,7 +611,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
 
 #[test]
 fn tray_resvg_rasterizes_plugin_svgs_and_detects_monochrome_tint() {
-    use zenpie_desktop::tray::{TraySummary, UsageRange, rasterize_svg_png};
+    use zenpie_gui::tray::{TraySummary, UsageRange, rasterize_svg_png};
 
     let mono_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="currentColor"/></svg>"##;
     let (mono_png, mono_template) =
@@ -627,9 +627,9 @@ fn tray_resvg_rasterizes_plugin_svgs_and_detects_monochrome_tint() {
 
     // Verify Layer-2 plugin SVG flows from UiSnapshot.marks into TraySummary.vendors.
     let base_live = live();
-    let mut snap = zenpie_desktop::snapshot::UiSnapshot::from_live(&base_live, None, Vec::new());
+    let mut snap = zenpie_gui::snapshot::UiSnapshot::from_live(&base_live, None, Vec::new());
     snap.marks.insert("siliconflow".into(), color_svg.into());
-    snap.vendors = vec![zenpie_desktop::snapshot::UiVendorRow {
+    snap.vendors = vec![zenpie_gui::snapshot::UiVendorRow {
         plugin: "provider-siliconflow".into(),
         id: "siliconflow".into(),
         name: "SiliconFlow".into(),
@@ -660,8 +660,8 @@ fn z4_normalized_anthropic_tokens_flow_through_snapshot_and_tray_without_double_
         BillingMode, ModelPricing, RequestTrace, UsageBucketDto, UsageCostInput, UsageSummaryDto,
         UsageTimePointDto, calculate_usage_cost,
     };
-    use zenpie_desktop::snapshot::UiSnapshot;
-    use zenpie_desktop::tray::{TraySummary, UsageRange};
+    use zenpie_gui::snapshot::UiSnapshot;
+    use zenpie_gui::tray::{TraySummary, UsageRange};
 
     // Real Z4 Anthropic normalized prompt contract:
     // raw uncached input = 7_600, cache_read = 32_400, cache_write = 2_000
@@ -810,8 +810,8 @@ fn z4_normalized_anthropic_tokens_flow_through_snapshot_and_tray_without_double_
 
 #[test]
 fn quota_adapter_handles_aside_only_clamping_iso_reset_and_used_only() {
-    use zenpie_desktop::snapshot::{UiQuota, UiQuotaWindow, UiVendorRow};
-    use zenpie_desktop::tray::{TrayQuotaDisplay, adapt_vendor_quota};
+    use zenpie_gui::snapshot::{UiQuota, UiQuotaWindow, UiVendorRow};
+    use zenpie_gui::tray::{TrayQuotaDisplay, adapt_vendor_quota};
 
     let mk_vendor = |name: &str, quota: UiQuota| UiVendorRow {
         plugin: "provider-test".into(),
@@ -975,13 +975,13 @@ fn quota_adapter_handles_aside_only_clamping_iso_reset_and_used_only() {
 #[test]
 fn snapshot_serialization_redacts_secrets_and_never_emits_plaintext_keys() {
     use desktop_model::matrix::{Capability, MatrixRow};
-    use serde_json::json;
+    use zenpie_x::json::json;
     use zenpie_api::{
         McpServerEnvInfo, McpServerInfo, PoolKeyStatus, PoolStatus, ProviderDescriptorInfo,
         SyncConfigDto, SyncStatus,
     };
     use zenpie_decl::{Assignment, LoadMode, Targets};
-    use zenpie_desktop::snapshot::UiSnapshot;
+    use zenpie_gui::snapshot::UiSnapshot;
 
     let raw_settings_secret = "sk-plain-provider-secret-do-not-leak-98765";
     let mcp_masked = "sk-mcp-***1234";
@@ -1124,7 +1124,7 @@ fn snapshot_serialization_redacts_secrets_and_never_emits_plaintext_keys() {
 fn notice_and_prefs_projection_covers_appearance_favorites_and_hide_accounts() {
     use desktop_model::prefs::DesktopPrefs;
     use desktop_model::tokens::AppearanceMode;
-    use zenpie_desktop::snapshot::UiSnapshot;
+    use zenpie_gui::snapshot::UiSnapshot;
 
     let mut live = live();
     assert_eq!(live.last_notice, None);
@@ -1140,14 +1140,15 @@ fn notice_and_prefs_projection_covers_appearance_favorites_and_hide_accounts() {
         favorite_models: vec![OPUS.into()],
         ..Default::default()
     };
-    let json = serde_json::to_string(&prefs).expect("serialize DesktopPrefs");
-    let decoded: DesktopPrefs = serde_json::from_str(&json).expect("deserialize DesktopPrefs");
+    let json = zenpie_x::json::to_string(&prefs).expect("serialize DesktopPrefs");
+    let decoded: DesktopPrefs = zenpie_x::json::from_str(&json).expect("deserialize DesktopPrefs");
     assert_eq!(decoded.appearance_mode, AppearanceMode::Dark);
     assert_eq!(decoded.favorite_models, vec![OPUS]);
     assert!(!decoded.close_to_tray);
     assert!(decoded.hide_accounts);
 
-    let default_json = serde_json::to_string(&DesktopPrefs::default()).expect("default prefs json");
+    let default_json =
+        zenpie_x::json::to_string(&DesktopPrefs::default()).expect("default prefs json");
     assert!(
         !default_json.contains("favorite_models"),
         "empty favorite_models should stay omitted for clean desktop.json"
@@ -1171,7 +1172,7 @@ fn notice_and_prefs_projection_covers_appearance_favorites_and_hide_accounts() {
 fn ota_and_remote_pairing_projection_covers_all_states() {
     use desktop_model::session::{OtaSnapshot, RemoteProbeReport};
     use zenpie_api::NetworkZone;
-    use zenpie_desktop::snapshot::UiSnapshot;
+    use zenpie_gui::snapshot::UiSnapshot;
     use zenpie_x::ota::{
         AssetFamily, OtaStatus, PendingManifest, PreparedUpdate, ReleaseOffer, UpdatePreferences,
         UpdateState,
@@ -1223,7 +1224,7 @@ fn ota_and_remote_pairing_projection_covers_all_states() {
         is_zip: false,
         is_prerelease: true,
     };
-    live.receive(Update::Ota(OtaSnapshot {
+    live.receive(Update::GuiOta(OtaSnapshot {
         prefs: UpdatePreferences::default(),
         state: UpdateState::Available(offer.clone()),
         status: OtaStatus::default(),
@@ -1232,13 +1233,14 @@ fn ota_and_remote_pairing_projection_covers_all_states() {
     }));
     let snap = UiSnapshot::from_live(&live, None, Vec::new());
     assert_eq!(snap.ota.state, "available");
+    assert_eq!(snap.ota.gui.state, "available");
     assert_eq!(snap.ota.available_version.as_deref(), Some("0.4.0-rc.2"));
     assert_eq!(
         snap.ota.notes_url.as_deref(),
         Some("https://example.com/releases/v0.4.0-rc.2")
     );
 
-    live.receive(Update::Ota(OtaSnapshot {
+    live.receive(Update::GuiOta(OtaSnapshot {
         prefs: UpdatePreferences::default(),
         state: UpdateState::Downloading {
             version: "0.4.0-rc.2".into(),
@@ -1257,14 +1259,14 @@ fn ota_and_remote_pairing_projection_covers_all_states() {
     assert_eq!(snap.ota.downloaded_bytes, 5_000_000);
     assert_eq!(snap.ota.total_bytes, Some(10_000_000));
 
-    live.receive(Update::Ota(OtaSnapshot {
+    live.receive(Update::GuiOta(OtaSnapshot {
         prefs: UpdatePreferences::default(),
         state: UpdateState::Ready(PreparedUpdate {
             version: "0.4.0-rc.2".into(),
             manifest_path: std::path::PathBuf::new(),
             manifest: PendingManifest {
                 version: "0.4.0-rc.2".into(),
-                family: AssetFamily::Zenpie,
+                family: AssetFamily::Gui,
                 entries: Vec::new(),
                 app_bundle: None,
                 relaunch_target: None,
@@ -1279,5 +1281,97 @@ fn ota_and_remote_pairing_projection_covers_all_states() {
     }));
     let snap = UiSnapshot::from_live(&live, None, Vec::new());
     assert_eq!(snap.ota.state, "ready");
+    assert_eq!(snap.ota.gui.state, "ready");
     assert_eq!(snap.ota.ready_version.as_deref(), Some("0.4.0-rc.2"));
+}
+
+#[test]
+fn remote_node_quotas_do_not_overwrite_local_vendor_quotas() {
+    use zenpie_api::{
+        NetworkZone, ProviderDescriptorInfo, ProviderQuotaEntry, ProviderQuotaResponse,
+        ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow, RemoteQuotaNodeStatus,
+    };
+    use zenpie_gui::snapshot::UiSnapshot;
+    use zenpie_gui::tray::{TraySummary, UsageRange};
+
+    let mut live = live();
+    live.receive(Update::Providers(vec![ProviderDescriptorInfo {
+        plugin_id: "provider-anthropic".into(),
+        provider_id: "anthropic".into(),
+        name: "Anthropic".into(),
+        auth: vec!["api_key".into()],
+        ..Default::default()
+    }]));
+    live.receive(Update::KeyPools(vec![zenpie_api::PoolStatus {
+        plugin: "provider-anthropic".into(),
+        pool: "anthropic".into(),
+        keys: vec![zenpie_api::PoolKeyStatus {
+            id: 1,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }]));
+    // Put remote entry BEFORE local entry to verify local quota matching ignores remote entries.
+    live.receive(Update::ProviderQuotas(ProviderQuotaResponse {
+        fetched_at: 100,
+        entries: vec![
+            ProviderQuotaEntry {
+                plugin_id: "provider-anthropic".into(),
+                provider_id: "anthropic".into(),
+                label: "Anthropic".into(),
+                status: ProviderQuotaStatus::Ok,
+                node_id: Some("mac-studio".into()),
+                node_name: Some("Mac Studio".into()),
+                node_zone: Some(NetworkZone::Intranet),
+                quota: Some(ProviderQuotaSnapshot {
+                    windows: vec![ProviderQuotaWindow {
+                        name: "5h".into(),
+                        usage_percent: Some(90.0),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ProviderQuotaEntry {
+                plugin_id: "provider-anthropic".into(),
+                provider_id: "anthropic".into(),
+                label: "Anthropic".into(),
+                status: ProviderQuotaStatus::Ok,
+                node_id: None,
+                quota: Some(ProviderQuotaSnapshot {
+                    windows: vec![ProviderQuotaWindow {
+                        name: "5h".into(),
+                        usage_percent: Some(20.0),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ],
+        remote_nodes: vec![RemoteQuotaNodeStatus {
+            node_id: "mac-studio".into(),
+            node_name: "Mac Studio".into(),
+            zone: NetworkZone::Intranet,
+            reachable: true,
+            fetched_at: 100,
+            error: None,
+        }],
+    }));
+
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    let local = snap
+        .vendors
+        .iter()
+        .find(|v| v.id == "anthropic")
+        .expect("local anthropic vendor");
+    assert_eq!(local.quota.as_ref().and_then(|q| q.used), Some(20.0));
+    assert_eq!(snap.remote_quotas.len(), 1);
+    assert_eq!(snap.remote_quotas[0].node_name, "Mac Studio");
+    assert_eq!(snap.remote_quotas[0].quota.used, Some(90.0));
+    assert_eq!(snap.remote_quota_nodes.len(), 1);
+
+    let tray = TraySummary::from_snapshot_with_range(&snap, UsageRange::Today);
+    assert!(tray.vendors.iter().any(|v| v.name.contains("Mac Studio")));
 }

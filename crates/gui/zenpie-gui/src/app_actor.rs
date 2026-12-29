@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use desktop_model::hub::{Request, Response};
 use desktop_model::plugins::PluginHost;
-use desktop_model::session::{Command, WorkspaceTarget, connect_with_waker_and_ui_busy};
+use desktop_model::session::{
+    Command, SessionStartOptions, WorkspaceTarget, connect_with_options_and_waker_and_ui_busy,
+};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -58,13 +60,21 @@ pub struct AppActor {
     state: Mutex<State>,
     commands: UnboundedSender<Command>,
     app: AppHandle,
+    home: Option<std::path::PathBuf>,
     next_undo: AtomicU64,
 }
 
 impl AppActor {
-    pub fn spawn(app: AppHandle) -> Arc<Self> {
-        let (commands, mut updates) =
-            connect_with_waker_and_ui_busy(Default::default(), Default::default());
+    pub fn spawn(
+        app: AppHandle,
+        home: Option<std::path::PathBuf>,
+        session_options: SessionStartOptions,
+    ) -> Arc<Self> {
+        let (commands, mut updates) = connect_with_options_and_waker_and_ui_busy(
+            session_options,
+            Default::default(),
+            Default::default(),
+        );
         let actor = Arc::new(Self {
             state: Mutex::new(State {
                 live: Live::default(),
@@ -76,6 +86,7 @@ impl AppActor {
             }),
             commands,
             app,
+            home,
             next_undo: AtomicU64::new(1),
         });
 
@@ -85,7 +96,7 @@ impl AppActor {
             if let Some(left) = extensions::scratch() {
                 let _ = std::fs::remove_dir_all(left);
             }
-            let there = zenpie_agent::programs_on_this_machine;
+            let there = zenpie_x::process::programs_on_this_machine;
             finder.mutate(|st| {
                 st.live.look_for_agents(there);
                 Vec::new()
@@ -448,8 +459,19 @@ impl AppActor {
 
     pub fn on_window_close(&self) {
         self.flush_pending_removals();
-        let should_shutdown = !self.lock_state().live.prefs().close_to_tray;
-        if should_shutdown {
+        let close_to_tray = self.lock_state().live.prefs().close_to_tray;
+        let runtime_dir = match self.home.as_deref() {
+            Some(h) => Ok(zenpie_x::dirs::Dirs::under(h).runtime),
+            None => zenpie_x::dirs::Dirs::resolve(None).map(|d| d.runtime),
+        };
+        if close_to_tray {
+            if let Ok(rt) = runtime_dir {
+                crate::host::process_link::ensure_tray_running(&rt, self.home.as_deref());
+            }
+        } else {
+            if let Ok(rt) = runtime_dir {
+                crate::host::process_link::signal_tray_quit(&rt);
+            }
             self.send_commands(vec![Command::ShutdownDaemon]);
             tauri::async_runtime::block_on(async {
                 let _ = tokio::time::timeout(Duration::from_millis(800), self.settle()).await;
@@ -831,19 +853,83 @@ impl AppActor {
         self.mutate(|_| vec![Command::OtaCheck])
     }
 
-    pub fn ota_download(&self) -> Result<UiSnapshot, String> {
-        let offer = {
+    pub fn ota_download(&self, target: Option<&str>) -> Result<UiSnapshot, String> {
+        let cmd = {
             let st = self.lock_state();
-            match st.live.ota.as_ref().map(|o| &o.state) {
-                Some(zenpie_x::ota::UpdateState::Available(offer)) => offer.clone(),
-                _ => return Err("当前没有可下载的新版本，请先检查更新".into()),
+            let gui_offer = match st.live.gui_ota.as_ref().map(|o| &o.state) {
+                Some(zenpie_x::ota::UpdateState::Available(offer)) => Some(offer.clone()),
+                _ => None,
+            };
+            let gw_offer = match st.live.gateway_ota.as_ref().map(|o| &o.state) {
+                Some(zenpie_x::ota::UpdateState::Available(offer)) => Some(offer.clone()),
+                _ => None,
+            };
+            match target {
+                Some("gui") => Command::OtaDownloadGui(
+                    gui_offer.ok_or("当前没有可下载的桌面端新版本，请先检查更新")?,
+                ),
+                Some("gateway") => Command::OtaDownloadGateway(
+                    gw_offer.ok_or("当前没有可下载的网关新版本，请先检查更新")?,
+                ),
+                _ => {
+                    if let Some(offer) = gui_offer {
+                        Command::OtaDownloadGui(offer)
+                    } else if let Some(offer) = gw_offer {
+                        Command::OtaDownloadGateway(offer)
+                    } else {
+                        return Err("当前没有可下载的新版本，请先检查更新".into());
+                    }
+                }
             }
         };
-        Ok(self.mutate(|_| vec![Command::OtaDownload(offer)]))
+        Ok(self.mutate(|_| vec![cmd]))
     }
 
-    pub fn ota_apply(&self) -> UiSnapshot {
-        self.mutate(|_| vec![Command::OtaRestartAndApply])
+    pub fn ota_apply(&self, target: Option<&str>) -> UiSnapshot {
+        let cmd = match target {
+            Some("gui") => Command::OtaRestartGui,
+            Some("gateway") => Command::OtaRestartGateway,
+            _ => {
+                let st = self.lock_state();
+                let gui_ready = matches!(
+                    st.live.gui_ota.as_ref().map(|o| &o.state),
+                    Some(zenpie_x::ota::UpdateState::Ready(_))
+                );
+                let gw_ready = matches!(
+                    st.live.gateway_ota.as_ref().map(|o| &o.state),
+                    Some(zenpie_x::ota::UpdateState::Ready(_))
+                );
+                if gui_ready && gw_ready {
+                    Command::OtaApplyBoth
+                } else if gui_ready {
+                    Command::OtaRestartGui
+                } else if gw_ready {
+                    Command::OtaRestartGateway
+                } else {
+                    Command::OtaApplyBoth
+                }
+            }
+        };
+        self.mutate(|_| vec![cmd])
+    }
+
+    pub fn install_local_gateway(&self) -> UiSnapshot {
+        self.mutate(|_| vec![Command::InstallLocalGateway])
+    }
+
+    pub fn skills_update_safe(&self) -> UiSnapshot {
+        self.mutate(|_| vec![Command::UpdateSkillsSafe])
+    }
+
+    pub fn recreate_windows_shortcuts(&self) -> UiSnapshot {
+        #[cfg(windows)]
+        {
+            self.mutate(|_| vec![Command::RecreateWindowsShortcuts])
+        }
+        #[cfg(not(windows))]
+        {
+            self.snapshot()
+        }
     }
 
     pub fn sync_action(&self, action: &str) -> UiSnapshot {

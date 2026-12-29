@@ -14,7 +14,7 @@ use super::super::plugin_sync::{
 use super::super::quota_cache::{QuotaFetchStamp, invalidate_quota_stamp, spawn_quota_refresh};
 use super::super::remote::RemoteHealthEntry;
 use super::super::runtime_views::{
-    active_usage_summary_query, apply_bootstrap_dto, push_runtime_views_scoped, push_traces,
+    active_usage_summary_query, apply_bootstrap_dto, push_runtime_views, push_traces,
     spawn_external_skills_scan, traces_have_forwarded_peer_hop,
 };
 use super::super::views::{
@@ -23,6 +23,7 @@ use super::super::views::{
 use super::super::{InstanceConnectionState, Update, WorkspaceTarget};
 use crate::client::AdminClient;
 use crate::federation::DesktopNodeRecord;
+use crate::local_gateway::LocalGatewayLocation;
 use crate::matrix::Matrix;
 use crate::plugins::PluginCenter;
 
@@ -31,6 +32,7 @@ pub(in crate::session) enum BgWorkerMsg {
         ws_gen: u64,
         remote_id: Option<String>,
         health: RemoteHealthEntry,
+        safe_mode: bool,
         revision: u64,
         active_inflight: BTreeSet<String>,
         notice: Option<String>,
@@ -47,12 +49,17 @@ pub(in crate::session) enum BgWorkerMsg {
         ws_gen: u64,
         active_inflight: Option<BTreeSet<String>>,
     },
+    InFlightReconciled {
+        ws_gen: u64,
+        active_inflight: BTreeSet<String>,
+    },
     FullRefreshFinished {
         ws_gen: u64,
         managed_nodes: Option<Vec<DesktopNodeRecord>>,
         local_peers: Option<Vec<PeerInfo>>,
         error: Option<String>,
     },
+    LocalGatewayInstalled(Result<LocalGatewayLocation, String>),
 }
 
 pub(super) struct FullRefreshParams {
@@ -61,7 +68,7 @@ pub(super) struct FullRefreshParams {
     pub(super) is_local: bool,
     pub(super) refresh_traces: bool,
     pub(super) admin: AdminClient,
-    pub(super) local_admin: AdminClient,
+    pub(super) local_admin: Option<AdminClient>,
     pub(super) matrix: Matrix,
     pub(super) plugins: PluginCenter,
     pub(super) data_dir: PathBuf,
@@ -112,6 +119,7 @@ fn send_bootstrap_err(p: &SwitchJobParams, err_msg: String) {
             version: None,
             last_error: Some(err_msg),
         },
+        safe_mode: false,
         revision: 0,
         active_inflight: BTreeSet::new(),
         notice: None,
@@ -167,10 +175,10 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
                     p.tx.send(Update::GlobalRules(rules_snapshot_from_dto(rules.clone())));
             }
         }
-        let (agents_res, snap_res, (_, _, active_inflight), ()) = tokio::join!(
+        let (agents_res, snap_res, (_, _, safe_mode, active_inflight), ()) = tokio::join!(
             fetch_agent_rows(&p.admin),
             snapshot(&p.admin, &p.matrix),
-            apply_bootstrap_dto(&p.admin, dto, is_local, &p.tx),
+            Box::pin(apply_bootstrap_dto(&p.admin, dto, &p.tx)),
             push_plugins_local(&p.plugins, false, &p.tx),
         );
         if !is_current(&p.workspace_gen, p.ws_gen) {
@@ -196,6 +204,7 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
             (Arc::clone(&p.workspace_gen), p.ws_gen),
             false,
             false,
+            is_local,
         );
         invalidate_models_fresh_stamp(&p.last_models_fresh_check);
         spawn_ensure_provider_models_fresh(
@@ -226,6 +235,7 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
                 version: Some(version),
                 last_error: None,
             },
+            safe_mode,
             revision,
             active_inflight,
             notice,
@@ -258,11 +268,13 @@ pub(super) fn spawn_full_refresh(p: FullRefreshParams) -> tokio::task::JoinHandl
         let (snap_res, agents, (), (), local_peers, ()) = tokio::join!(
             snapshot(&p.admin, &p.matrix),
             fetch_agent_rows(&p.admin),
-            push_runtime_views_scoped(&p.admin, p.is_local, &p.tx),
+            push_runtime_views(&p.admin, &p.tx),
             push_plugins_local(&p.plugins, false, &p.tx),
             async {
-                if p.is_local {
-                    p.local_admin.peers().await.ok()
+                if p.is_local
+                    && let Some(ref local_admin) = p.local_admin
+                {
+                    local_admin.peers().await.ok()
                 } else {
                     None
                 }

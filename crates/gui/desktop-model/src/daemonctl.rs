@@ -7,33 +7,30 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use deser::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
+use zenpie_x::json::{Value, json};
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub use self::lifecycle::stop_local_daemon_blocking;
+pub use self::lifecycle::stop_running_daemon;
 use self::lifecycle::{
     IpcProbe, StartingWait, any_loopback_port_in_use, collect_loopback_addrs,
     drain_stale_daemon_for_upgrade, ipc, is_ipc_endpoint_still_bound, probe_ipc_state, sleep_ms,
-    stop_daemon_on_endpoint, stop_target, try_ws_admin_shutdown, wait_for_endpoint_released,
+    stop_target, try_ws_admin_shutdown, wait_for_endpoint_released,
     wait_for_ports_or_daemon_before_spawn, wait_for_starting_daemon,
     wait_graceful_or_force_terminate,
 };
-pub use self::lifecycle::{
-    is_same_exe_as_current, is_windows_image_locked, stop_local_daemon_blocking,
-    stop_running_daemon,
-};
 pub use self::version::{
-    AlignOutcome, VersionAlignmentDecision, align_running_daemon_version,
-    align_running_daemon_version_blocking, decide_version_alignment, normalize_version,
-    parse_daemon_version_output, probe_binary_version,
+    VersionAlignmentDecision, normalize_version, probe_binary_version_blocking,
 };
 use self::version::{evaluate_version_alignment, mark_upgrade_attempted};
 use crate::client::AdminClient;
 
-pub const ADMIN_KEY_FILE: &str = "desktop-admin.key";
+pub const ADMIN_KEY_FILE: &str = zenpie_x::daemon::LOCAL_ADMIN_KEY_FILE;
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 const PRE_SPAWN_PORT_WAIT_BUDGET: Duration = Duration::from_secs(5);
 const MAX_START_ATTEMPTS: usize = 6;
@@ -92,7 +89,7 @@ impl DaemonOptions {
             env: Vec::new(),
             ready_timeout: Duration::from_secs(30),
             kill_on_drop: false,
-            expected_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            expected_version: None,
         }
     }
 }
@@ -122,14 +119,9 @@ fn is_port_conflict(tail: &str) -> bool {
 }
 
 fn is_transient_spawn_failure(tail: &str) -> bool {
-    [
-        "已有 zenpie 网关实例",
-        "已有 zenpied 网关实例",
-        "正在启动中",
-        "正在排空停止",
-    ]
-    .iter()
-    .any(|n| tail.contains(n))
+    ["已有 zenpie 网关实例", "正在启动中", "正在排空停止"]
+        .iter()
+        .any(|n| tail.contains(n))
         || is_port_conflict(tail)
 }
 
@@ -238,26 +230,6 @@ async fn spawn(
     }
 }
 
-async fn handle_legacy(legacy: &Endpoint, dirs: &Dirs, bin: &Path) -> Result<bool, DaemonError> {
-    match probe_ipc_state(legacy).await {
-        IpcProbe::Ready(st) => {
-            tracing::info!(legacy_version = ?st.get("version").and_then(serde_json::Value::as_str).and_then(normalize_version), endpoint = %legacy.display(), "legacy zenpied IPC daemon detected; draining before spawning updated zenpie");
-            drain_stale_daemon_for_upgrade(legacy, &st, &dirs.data, bin, DEFAULT_STOP_TIMEOUT)
-                .await?;
-            Ok(true)
-        }
-        IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
-            let _ = stop_daemon_on_endpoint(legacy, &dirs.runtime, Some(bin), DEFAULT_STOP_TIMEOUT)
-                .await;
-            Ok(true)
-        }
-        IpcProbe::NotRunning => {
-            legacy.cleanup_stale_socket().await;
-            Ok(false)
-        }
-    }
-}
-
 async fn wait_draining(
     ep: &Endpoint,
     addrs: &[std::net::SocketAddr],
@@ -318,19 +290,29 @@ async fn reclaim_ports(
 
 #[derive(Debug)]
 pub struct DaemonCtl {
-    dirs: Dirs,
     bin: PathBuf,
     endpoint: Endpoint,
     child: Option<Child>,
     admin: AdminClient,
     inference: String,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     attached: bool,
 }
 
 impl DaemonCtl {
-    pub fn current_binary() -> Option<PathBuf> {
-        let exe = zenpie_x::ota::resolve_main_app_exe(&std::env::current_exe().ok()?);
-        exe.is_file().then_some(exe)
+    pub fn locate_binary(dirs: &Dirs, explicit: Option<&Path>) -> Option<PathBuf> {
+        crate::local_gateway::LocalGatewayLocator::locate(dirs, explicit).map(|loc| loc.path)
+    }
+
+    pub async fn attach_running(dirs: &Dirs) -> Result<Option<Self>, DaemonError> {
+        let ep = Endpoint::for_runtime(&dirs.runtime);
+        let IpcProbe::Ready(status) = probe_ipc_state(&ep).await else {
+            return Ok(None);
+        };
+        let bin = Self::locate_binary(dirs, None).unwrap_or_default();
+        Self::finalize_connected(dirs, &bin, &ep, None, true, Some(status))
+            .await
+            .map(Some)
     }
 
     async fn finalize_connected(
@@ -366,24 +348,23 @@ impl DaemonCtl {
             format!("http://{}", addr("admin_addr")?),
             format!("http://{}", addr("inference_addr")?),
         );
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let _ = attached;
         let admin = Self::admin_client(dirs, ep, &admin_base).await?;
         Ok(Self {
-            dirs: dirs.clone(),
             bin: bin.to_path_buf(),
             endpoint: ep.clone(),
             child,
             admin,
             inference,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             attached,
         })
     }
 
     pub async fn start(opts: &DaemonOptions) -> Result<Self, DaemonError> {
         let dirs = dirs_of(opts.home.as_deref())?;
-        let (ep, legacy) = (
-            Endpoint::for_runtime(&dirs.runtime),
-            Endpoint::for_legacy_runtime(&dirs.runtime),
-        );
+        let ep = Endpoint::for_runtime(&dirs.runtime);
         let lock = start_lock_for(&ep);
         let _serial = lock.lock().await;
         let addrs =
@@ -407,6 +388,7 @@ impl DaemonCtl {
                             drain_stale_daemon_for_upgrade(
                                 &ep,
                                 &status,
+                                &dirs.runtime,
                                 &dirs.data,
                                 &opts.bin,
                                 DEFAULT_STOP_TIMEOUT,
@@ -451,9 +433,6 @@ impl DaemonCtl {
                     wait_draining(&ep, &addrs, &opts.bin, opts.ready_timeout).await;
                 }
                 IpcProbe::NotRunning => {
-                    if handle_legacy(&legacy, &dirs, &opts.bin).await? {
-                        continue;
-                    }
                     let Some(unowned) = reclaim_ports(
                         &ep,
                         &dirs.runtime,
@@ -488,10 +467,7 @@ impl DaemonCtl {
                                 sleep_ms(150).await;
                                 continue;
                             }
-                            if unowned
-                                && is_port_conflict(&tail)
-                                && matches!(probe_ipc_state(&legacy).await, IpcProbe::NotRunning)
-                            {
+                            if unowned && is_port_conflict(&tail) {
                                 return Err(DaemonError::NotReady(tail));
                             }
                             if can_retry && is_transient_spawn_failure(&tail) {
@@ -550,35 +526,26 @@ impl DaemonCtl {
     pub fn inference_url(&self) -> &str {
         &self.inference
     }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub fn attached(&self) -> bool {
         self.attached
     }
-    pub fn dirs(&self) -> &Dirs {
-        &self.dirs
-    }
-    pub async fn stop(self) -> Result<(), DaemonError> {
-        self.stop_inner(false).await
-    }
-    pub async fn stop_for_update(self) -> Result<(), DaemonError> {
-        self.stop_inner(true).await
-    }
-
-    async fn stop_inner(mut self, allow_stopped: bool) -> Result<(), DaemonError> {
+    pub async fn stop(mut self) -> Result<(), DaemonError> {
         let (deadline, started) = (DEFAULT_STOP_TIMEOUT, tokio::time::Instant::now());
         let prev = ipc(&self.endpoint, json!({"cmd": "status"})).await.ok();
         let (prev_addrs, prev_pid, _) = prev.as_ref().map(stop_target).unwrap_or_default();
         if prev.is_none() {
-            if !allow_stopped {
-                ipc(&self.endpoint, json!({"cmd": "stop"})).await?;
-            }
+            let stop_res = ipc(&self.endpoint, json!({"cmd": "stop"})).await;
             if let Some(mut c) = self.child.take()
-                && tokio::time::timeout(Duration::from_secs(5), c.wait())
-                    .await
-                    .is_err()
+                && (stop_res.is_err()
+                    || tokio::time::timeout(Duration::from_secs(5), c.wait())
+                        .await
+                        .is_err())
             {
                 let _ = c.start_kill();
                 let _ = c.wait().await;
             }
+            stop_res?;
             return wait_for_endpoint_released(
                 &self.endpoint,
                 &[],
@@ -589,46 +556,58 @@ impl DaemonCtl {
             )
             .await;
         }
+        let mut stop_err: Option<DaemonError> = None;
         if let Err(err) = ipc(&self.endpoint, json!({"cmd": "stop"})).await {
             let http_ok = matches!(
                 tokio::time::timeout(Duration::from_secs(3), self.admin.shutdown()).await,
                 Ok(Ok(_))
             );
-            if !http_ok
-                && (!allow_stopped || ipc(&self.endpoint, json!({"cmd": "status"})).await.is_ok())
-            {
-                return Err(err);
+            if !http_ok {
+                stop_err = Some(err);
             }
         }
         let mut waited_child = false;
         if let Some(mut c) = self.child.take() {
-            let st = match tokio::time::timeout(Duration::from_secs(4).min(deadline), c.wait())
-                .await
-            {
-                Ok(Ok(s)) => Some(s),
-                Ok(Err(e)) => return Err(io(e)),
-                Err(_) => {
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(2), self.admin.shutdown()).await;
-                    if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(2), c.wait()).await
-                    {
-                        Some(s)
-                    } else {
-                        let _ = c.start_kill();
-                        let _ = c.wait().await;
-                        None
+            let st = if stop_err.is_some() {
+                let _ = c.start_kill();
+                let _ = c.wait().await;
+                None
+            } else {
+                match tokio::time::timeout(Duration::from_secs(4).min(deadline), c.wait()).await {
+                    Ok(Ok(s)) => Some(s),
+                    Ok(Err(e)) => return Err(io(e)),
+                    Err(_) => {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), self.admin.shutdown())
+                            .await;
+                        if let Ok(Ok(s)) =
+                            tokio::time::timeout(Duration::from_secs(2), c.wait()).await
+                        {
+                            Some(s)
+                        } else {
+                            let _ = c.start_kill();
+                            let _ = c.wait().await;
+                            None
+                        }
                     }
                 }
             };
             if !is_ipc_endpoint_still_bound(&self.endpoint).await {
-                if let Some(s) = st
-                    && !allow_stopped
+                if stop_err.is_none()
+                    && let Some(s) = st
                     && !s.success()
                 {
                     return Err(DaemonError::Spawn(format!("zenpie 网关退出码 {s}")));
                 }
                 waited_child = true;
             }
+        }
+        if stop_err.is_some()
+            && !waited_child
+            && let Some(pid) = prev_pid
+        {
+            let _ =
+                tokio::task::spawn_blocking(move || zenpie_x::process::force_terminate_pid(pid))
+                    .await;
         }
         wait_graceful_or_force_terminate(
             &self.endpoint,

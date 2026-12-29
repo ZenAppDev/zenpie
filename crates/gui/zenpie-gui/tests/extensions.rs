@@ -3,10 +3,10 @@
 use desktop_model::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use desktop_model::matrix::{Capability, MatrixRow};
 use desktop_model::session::{Command, LiveAgentRow, Update};
-use serde_json::json;
 use zenpie_decl::{Assignment, LoadMode, Targets};
-use zenpie_desktop::live::{ExtId, Kind, Kit, Live, Target, server_from_command};
-use zenpie_desktop::snapshot::UiSnapshot;
+use zenpie_gui::live::{ExtId, Kind, Kit, Live, Target, server_from_command};
+use zenpie_gui::snapshot::UiSnapshot;
+use zenpie_x::json::json;
 
 const CLAUDE: &str = "agent-claude";
 const PI: &str = "agent-pi";

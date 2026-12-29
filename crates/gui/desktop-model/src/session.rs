@@ -10,37 +10,40 @@ mod runtime_views;
 mod views;
 mod worker;
 
-pub use client::{HubStream, HubStreamEvent, PendingReply, SessionClient};
+pub use client::{HubStream, PendingReply, SessionClient};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub use views::active_mcp_plugin_id;
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_api::{
-    AddPeerRequest, AdoptExternalSkillRequest, BudgetStatusDto, ExternalSkill, FlowMetricsDto,
-    InFlightRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo,
-    McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone, NewKeyRequest, PeerInfo,
-    PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus,
-    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaEntry,
-    ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto, RouterStatus,
-    Status as GatewayStatus, StatusView, StorageStats, SyncConfigDto, SyncResolutionChoice,
-    SyncStatus, SyncTestRequest, SyncTestResult, TraceDetailDto, TracePreviewDto,
-    UpdateProviderCustomModelsRequest, UpdateProviderModelsSelectionRequest, UsageStatusDto,
-    UsageSummaryDto, UsageSummaryQuery, UsageTracesQuery, WebSearchMode, WebSearchPolicyDto,
-    ZoneProfile,
+    AddPeerRequest, AdoptExternalSkillRequest, BudgetStatusDto, CliInstallInfoDto, ExternalSkill,
+    FlowMetricsDto, InFlightRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo,
+    McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone,
+    NewKeyRequest, PeerInfo, PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus,
+    ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
+    ProviderModelsResponse, ProviderQuotaEntry, ProviderQuotaResponse, ReflectedToolInfo,
+    RouterConfigDto, RouterStatus, Status as GatewayStatus, StatusView, StorageStats,
+    SyncConfigDto, SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult,
+    TraceDetailDto, TracePreviewDto, UpdateProviderCustomModelsRequest,
+    UpdateProviderModelsSelectionRequest, UsageStatusDto, UsageSummaryDto, UsageSummaryQuery,
+    UsageTracesQuery, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_x::ota::{OtaStatus, ReleaseOffer, UpdateState};
 
-pub use crate::agent_labels::{AgentCapabilities, AgentModelSupport};
+pub use crate::agent_labels::AgentCapabilities;
 use crate::agent_sync::{
     AgentLaunchUiStatus, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
 };
-use crate::cli_install::CliInstallInfo;
 use crate::federation::TraceRow;
 use crate::hub::CustomProviderPresetsMeta;
+use crate::local_gateway::LocalGatewayAvailability;
 use crate::matrix::MatrixRow;
 use crate::matrix::catalog::McpCuratedCatalogMeta;
 use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
+use crate::oauth_loopback::{OAuthLoopbackEvent, OAuthLoopbackStartRequest};
 use crate::plugins::{
     ApprovalDialogModel, LocalPluginsSnapshot, PluginDrawerRequest, PluginDrawerResponse,
     PluginHost, RemoteCatalogSnapshot,
@@ -49,8 +52,22 @@ use crate::prefs::DesktopPrefs;
 use crate::protocol_meta::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
 use crate::shell::CapabilityPlugin;
 use crate::updater::UpdatePreferences;
-use crate::win_install::InstallInfo;
-pub use views::active_mcp_plugin_id;
+
+#[derive(Debug, Clone, Default)]
+pub struct SessionStartOptions {
+    pub gateway_bin: Option<PathBuf>,
+    pub connect_url: Option<String>,
+    pub connect_key: Option<String>,
+    pub pairing_uri: Option<String>,
+    pub no_local_gateway: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogSource {
+    #[default]
+    Gateway,
+    Gui,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InstanceConnectionState {
@@ -60,6 +77,7 @@ pub enum InstanceConnectionState {
     SafeMode,
     Stopped,
     Disconnected,
+    NotInstalled,
 }
 
 impl InstanceConnectionState {
@@ -67,7 +85,9 @@ impl InstanceConnectionState {
         match self {
             Self::Running => crate::pages::Status::Ok,
             Self::SafeMode => crate::pages::Status::Warn,
-            Self::Connecting | Self::Stopped => crate::pages::Status::Idle,
+            Self::Connecting | Self::Stopped | Self::NotInstalled => {
+                crate::pages::Status::Idle
+            }
             Self::Disconnected => crate::pages::Status::Error,
         }
     }
@@ -78,10 +98,14 @@ impl InstanceConnectionState {
             Self::Connecting => "连接中",
             Self::Stopped => "已停止",
             Self::Disconnected => "未连接",
+            Self::NotInstalled => "未安装",
         }
     }
     pub fn is_online(self) -> bool {
         matches!(self, Self::Running | Self::SafeMode)
+    }
+    pub fn is_not_installed(self) -> bool {
+        matches!(self, Self::NotInstalled)
     }
     pub fn from_safe_mode(safe_mode: bool) -> Self {
         if safe_mode {
@@ -251,7 +275,7 @@ pub struct LiveOverview {
     pub healthy_keys: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OtaSnapshot {
     pub prefs: UpdatePreferences,
     pub state: UpdateState,
@@ -260,21 +284,21 @@ pub struct OtaSnapshot {
     pub auto_disabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandScope {
-    /// Desktop client / local OS operations: ALWAYS route to local disk or `rt.local_admin`,
-    /// never `rt.admin` (even when a remote workspace is active).
-    AppLocal,
-    /// Workstation-host operations: ALWAYS fail closed when `!rt.active_workspace.is_local()`.
-    LocalHostOnly,
-    /// Active gateway context operations: route to `rt.admin`.
-    ContextScoped,
+impl OtaSnapshot {
+    pub fn has_pending_or_available(&self) -> bool {
+        matches!(
+            self.state,
+            UpdateState::Available(_) | UpdateState::Ready(_)
+        )
+    }
 }
 
 #[derive(Debug)]
 pub enum Command {
     SelectWorkspaceScope(WorkspaceTarget),
     RefreshWorkspaceServers,
+    InstallLocalGateway,
+    ConnectByPairingUri(String),
     ProbeManagedServer {
         id: String,
     },
@@ -302,21 +326,11 @@ pub enum Command {
     },
     ReadSkillMarkdown {
         skill_id: String,
-        rel_path_hint: Option<String>,
         reply: Sender<Option<String>>,
-    },
-    PreviewAgentChanges {
-        plugin_id: String,
-        policy: AgentSyncPolicy,
-        applied: bool,
-        reply:
-            tokio::sync::oneshot::Sender<Result<zenpie_api::AgentPreviewChangesResponse, String>>,
-    },
-    Settle {
-        reply: tokio::sync::oneshot::Sender<()>,
     },
     RefreshProviderQuotas,
     RefreshProviderQuota {
+        node_id: Option<String>,
         plugin_id: String,
         provider_id: String,
     },
@@ -332,7 +346,7 @@ pub enum Command {
     ApplySafePluginUpdates,
     SaveDesktopPrefs(DesktopPrefs),
     ClearCache,
-    ClearLogs,
+    ClearLogs(LogSource),
     PreviewUpdate {
         id: String,
         host: PluginHost,
@@ -370,10 +384,6 @@ pub enum Command {
         id: String,
         host: PluginHost,
         pinned: bool,
-    },
-    SwitchPluginToRegistrySource {
-        id: String,
-        host: PluginHost,
     },
     ReloadPlugin {
         id: String,
@@ -447,7 +457,6 @@ pub enum Command {
     DeleteMcpServer {
         id: String,
     },
-    SaveRouterSettings(serde_json::Value),
     SavePipeline(PipelineConfig),
     SaveProtocol(ProtocolConfig),
     FlushObserver {
@@ -465,6 +474,15 @@ pub enum Command {
         policy: AgentSyncPolicy,
         fingerprint: u64,
     },
+    PreviewAgentChanges {
+        plugin_id: String,
+        policy: AgentSyncPolicy,
+        applied: bool,
+        reply: tokio::sync::oneshot::Sender<Result<zenpie_api::AgentPreviewChangesResponse, String>>,
+    },
+    Settle {
+        reply: tokio::sync::oneshot::Sender<()>,
+    },
     RollbackAgentSync {
         plugin_id: String,
         snapshot: String,
@@ -476,8 +494,13 @@ pub enum Command {
     SetAutostart(bool),
     SetUpdatePrefs(UpdatePreferences),
     OtaCheck,
-    OtaDownload(ReleaseOffer),
-    OtaRestartAndApply,
+    OtaCheckGui,
+    OtaCheckGateway,
+    OtaDownloadGui(ReleaseOffer),
+    OtaDownloadGateway(ReleaseOffer),
+    OtaRestartGui,
+    OtaRestartGateway,
+    OtaApplyBoth,
     SyncFetch,
     SyncPull {
         apply: bool,
@@ -516,8 +539,10 @@ pub enum Command {
         target: Option<zenpie_api::ProxyTargetDto>,
         proxy_url: Option<String>,
     },
-    LoadLogFiles,
+    SetLogSource(LogSource),
+    LoadLogFiles(LogSource),
     LoadLogTail {
+        source: LogSource,
         file: String,
         lines: usize,
     },
@@ -533,9 +558,10 @@ pub enum Command {
     InvokePluginAction {
         plugin_id: String,
         action_id: String,
-        payload: serde_json::Value,
+        payload: zenpie_x::json::Value,
     },
     ScanExternalSkills,
+    UpdateSkillsSafe,
     AdoptExternalSkill(AdoptExternalSkillRequest),
     ImportSkillFiles {
         request: zenpie_api::ImportSkillFilesRequest,
@@ -556,12 +582,12 @@ pub enum Command {
     },
     ProbeLocalImport {
         plugin_id: String,
-        authorize_response: serde_json::Value,
+        authorize_response: zenpie_x::json::Value,
         reply: Sender<Result<Option<zenpie_api::ProbedLocalImport>, String>>,
     },
     StartOAuthLoopback {
-        request: zenpie_api::OAuthLoopbackStartRequest,
-        reply: Sender<crate::oauth_loopback::OAuthLoopbackEvent>,
+        request: OAuthLoopbackStartRequest,
+        reply: Sender<OAuthLoopbackEvent>,
     },
     CancelOAuthLoopback {
         session_id: String,
@@ -569,142 +595,9 @@ pub enum Command {
     RefreshCliInstall,
     InstallCli,
     UninstallCli,
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     RecreateWindowsShortcuts,
     CloseForTray,
-}
-
-impl Command {
-    /// Exhaustive 3-bucket locality scope classification for every `Command`.
-    /// Adding a new command variant without declaring its scope is a compile error.
-    pub fn scope(&self) -> CommandScope {
-        match self {
-            // Bucket 1: AppLocal — always local disk / rt.local_admin, never rt.admin.
-            Self::SaveDesktopPrefs(_)
-            | Self::SetAutostart(_)
-            | Self::InstallCli
-            | Self::UninstallCli
-            | Self::RefreshCliInstall
-            | Self::OpenLogsDir
-            | Self::ClearLogs
-            | Self::OtaCheck
-            | Self::OtaDownload(_)
-            | Self::OtaRestartAndApply
-            | Self::CloseForTray => CommandScope::AppLocal,
-            #[cfg(target_os = "windows")]
-            Self::RecreateWindowsShortcuts => CommandScope::AppLocal,
-
-            // Bucket 2: LocalHostOnly — always fail closed when active workspace is remote.
-            Self::PreviewAgentChanges { .. }
-            | Self::SaveAgentSyncPolicy { .. }
-            | Self::ProbeAgentPending { .. }
-            | Self::RollbackAgentSync { .. }
-            | Self::CopyAgentLaunchCmd { .. }
-            | Self::RedetectAgents
-            | Self::ScanExternalSkills
-            | Self::AdoptExternalSkill(_)
-            | Self::ImportSkillFiles { .. }
-            | Self::RemoveBrokenExternalLink(_)
-            | Self::RemoveInvalidLocalSkill(_)
-            | Self::DeleteExternalSkill { .. }
-            | Self::ProbeLocalImport { .. }
-            | Self::StartOAuthLoopback { .. }
-            | Self::CancelOAuthLoopback { .. }
-            | Self::RestartDaemon
-            | Self::ShutdownDaemon => CommandScope::LocalHostOnly,
-
-            // Hub delegates to the exhaustive `hub::Request::scope`.
-            Self::Hub { request, .. } => request.scope(),
-
-            // Bucket 3: ContextScoped — operates on active workspace (`rt.admin`).
-            Self::SelectWorkspaceScope(_)
-            | Self::RefreshWorkspaceServers
-            | Self::ProbeManagedServer { .. }
-            | Self::ProbeRemoteServer { .. }
-            | Self::ConnectRemoteServer(_)
-            | Self::UpdateRemoteServer(_)
-            | Self::RemoveRemoteServer { .. }
-            | Self::SaveMatrix(_)
-            | Self::SaveMatrixBatch(_)
-            | Self::RemoveMatrixEntry { .. }
-            | Self::DeleteRemoteSkill { .. }
-            | Self::ReadSkillMarkdown { .. }
-            | Self::Settle { .. }
-            | Self::RefreshProviderQuotas
-            | Self::RefreshProviderQuota { .. }
-            | Self::EnsureProviderQuotasFresh
-            | Self::EnsureProviderModelsFresh
-            | Self::SyncPlugins { .. }
-            | Self::InstallRecommendedPlugins { .. }
-            | Self::ApplySafePluginUpdates
-            | Self::ClearCache
-            | Self::PreviewUpdate { .. }
-            | Self::PreviewInstall { .. }
-            | Self::ConfirmApply { .. }
-            | Self::Rollback { .. }
-            | Self::RemovePlugin { .. }
-            | Self::SetPluginEnabled { .. }
-            | Self::SwitchExclusive { .. }
-            | Self::SetPluginPinned { .. }
-            | Self::SwitchPluginToRegistrySource { .. }
-            | Self::ReloadPlugin { .. }
-            | Self::ConfirmPlugin { .. }
-            | Self::PluginAction { .. }
-            | Self::LoadUsageSummary(_)
-            | Self::LoadUsageTraces(_)
-            | Self::LoadUsageBudget { .. }
-            | Self::LoadTraceDetail { .. }
-            | Self::LoadTracePreview { .. }
-            | Self::ClearUsageHistory
-            | Self::ProbePeer { .. }
-            | Self::AddPeer(_)
-            | Self::RemovePeer { .. }
-            | Self::CreateApiKey(_)
-            | Self::RemoveApiKey { .. }
-            | Self::CreateAdminKey { .. }
-            | Self::RemoveAdminKey { .. }
-            | Self::AddZoneProfile(_)
-            | Self::UpdateZoneProfile(_)
-            | Self::RemoveZoneProfile { .. }
-            | Self::SetPoolStrategy { .. }
-            | Self::RemovePoolKey { .. }
-            | Self::RefreshProviderModels { .. }
-            | Self::TestMcpServer { .. }
-            | Self::DeleteMcpServer { .. }
-            | Self::SaveRouterSettings(_)
-            | Self::SavePipeline(_)
-            | Self::SaveProtocol(_)
-            | Self::FlushObserver { .. }
-            | Self::SaveGlobalRules { .. }
-            | Self::SetUpdatePrefs(_)
-            | Self::SyncFetch
-            | Self::SyncPull { .. }
-            | Self::SyncPush { .. }
-            | Self::SyncResolve { .. }
-            | Self::SyncUpdateConfig(_)
-            | Self::SyncTestConnection { .. }
-            | Self::SyncExportSnapshot { .. }
-            | Self::SyncImportSnapshot { .. }
-            | Self::SaveRouterConfig(_)
-            | Self::UpdateProviderModelsSelection(_)
-            | Self::UpdateProviderCustomModels(_)
-            | Self::SetProviderProtocol(_)
-            | Self::SaveModelPolicy(_)
-            | Self::SetWebSearchMode(_)
-            | Self::LoadNetworkConfig
-            | Self::SaveNetworkConfig(_)
-            | Self::TestNetworkProxy { .. }
-            | Self::LoadLogFiles
-            | Self::LoadLogTail { .. }
-            | Self::LoadPluginUi(_)
-            | Self::LoadMcpCuratedMeta(_)
-            | Self::LoadSkillsCuratedMeta(_)
-            | Self::LoadProtocolMeta { .. }
-            | Self::LoadCustomProviderPresets(_)
-            | Self::InvokePluginAction { .. }
-            | Self::SkillsBatchInstall { .. } => CommandScope::ContextScoped,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -718,6 +611,7 @@ pub enum Update {
         state: InstanceConnectionState,
         version: Option<String>,
     },
+    LocalGatewayAvailability(LocalGatewayAvailability),
     ActiveConnectionLost,
     RemoteProbeTesting(bool),
     RemoteProbeResult(Result<RemoteProbeReport, String>),
@@ -741,21 +635,23 @@ pub enum Update {
     ProviderModelsRefreshing(bool),
     McpServers(Vec<McpServerInfo>),
     ReflectedTools(Vec<ReflectedToolInfo>),
-    McpSettings(serde_json::Value),
+    McpSettings(zenpie_x::json::Value),
     McpServerTested(McpServerTestResult),
-    RouterSettings(serde_json::Value),
+    RouterSettings(zenpie_x::json::Value),
     RouterConfig(RouterConfigDto),
     RouterStatus(RouterStatus),
-    ProviderStdSettings(serde_json::Value),
+    ProviderStdSettings(zenpie_x::json::Value),
     ModelPolicy(ModelPolicyDto),
     WebSearchPolicy(WebSearchPolicyDto),
     DetailedModels(Vec<InferenceModelItem>),
     NetworkConfig(NetworkConfigDto),
     NetworkTesting(bool),
     NetworkTestResult(Result<zenpie_api::NetworkTestResultDto, String>),
-    LogFiles(Vec<LogFileInfo>),
+    GatewayLogFiles(Vec<LogFileInfo>),
+    GuiLogFiles(Vec<LogFileInfo>),
     LogTailLoading(bool),
     LogTail {
+        source: LogSource,
         file: String,
         content: String,
     },
@@ -776,7 +672,7 @@ pub enum Update {
     PluginActionResult {
         plugin_id: String,
         action_id: String,
-        result: serde_json::Value,
+        result: zenpie_x::json::Value,
     },
     McpCuratedMeta {
         plugin_id: Option<String>,
@@ -795,9 +691,12 @@ pub enum Update {
         plugin_id: Option<String>,
         meta: Option<CustomProviderPresetsMeta>,
     },
-    InstallInfo(InstallInfo),
-    CliInstallInfo(CliInstallInfo),
+    CliInstallInfo(CliInstallInfoDto),
     CliInstallBusy(bool),
+    #[cfg(windows)]
+    WindowsShortcuts(crate::win_shortcuts::WindowsShortcutsInfo),
+    #[cfg(windows)]
+    WindowsShortcutsBusy(bool),
     Peers(Vec<PeerInfo>),
     ApiKeys(Vec<KeySummary>),
     AdminKeys(Vec<KeySummary>),
@@ -822,6 +721,7 @@ pub enum Update {
     ProviderQuotas(ProviderQuotaResponse),
     ProviderQuotasLoading(bool),
     ProviderQuotaRefreshing {
+        node_id: Option<String>,
         plugin_id: String,
         provider_id: String,
         loading: bool,
@@ -830,7 +730,8 @@ pub enum Update {
     Pipeline(PipelineStatus),
     Protocol(ProtocolStatus),
     Autostart(bool),
-    Ota(OtaSnapshot),
+    GuiOta(OtaSnapshot),
+    GatewayOta(OtaSnapshot),
     QuitApp,
     Saved(MatrixRow),
     SavedBatch(Vec<MatrixRow>),
@@ -839,6 +740,7 @@ pub enum Update {
     CatalogIcons(std::collections::BTreeMap<String, String>),
     CatalogSyncing(bool),
     SafePluginUpdatesRunning(bool),
+    SkillsUpdating(bool),
     PluginUpdating {
         plugin_id: String,
         updating: bool,
@@ -893,44 +795,8 @@ pub fn notify_wake_slot(slot: &SessionWakeSlot) {
     }
 }
 
-pub fn connect_with_waker_and_ui_busy(
-    wake_slot: SessionWakeSlot,
-    ui_busy: UiBusyFlag,
-) -> (UnboundedSender<Command>, UnboundedReceiver<Update>) {
-    let (commands, requests) = unbounded_channel();
-    let (raw_events, mut raw_rx) = unbounded_channel();
-    let (events, updates) = unbounded_channel();
-    let spawn_res = std::thread::Builder::new().name("zenpie-session".into()).stack_size(8 * 1024 * 1024).spawn(move || {
-        let result = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string()).and_then(|rt| {
-            let (fwd_ev, fwd_wake, wrk_wake) = (events.clone(), wake_slot.clone(), wake_slot.clone());
-            rt.block_on(async move {
-                let forwarder = tokio::spawn(async move {
-                    loop {
-                        tokio::select! {
-                            _ = fwd_ev.closed() => break,
-                            ev = raw_rx.recv() => match ev {
-                                Some(u) => { if fwd_ev.send(u).is_err() { break; } notify_wake_slot(&fwd_wake); }
-                                None => break,
-                            }
-                        }
-                    }
-                });
-                let res = Box::pin(worker::run(requests, &raw_events, ui_busy, wrk_wake)).await;
-                drop(raw_events);
-                let _ = forwarder.await;
-                res
-            })
-        });
-        if let Err(msg) = result { let _ = events.send(Update::Error(msg)); notify_wake_slot(&wake_slot); }
-        crate::tray_memory::collect_allocator_memory();
-    });
-    if let Err(err) = spawn_res {
-        tracing::error!("failed to spawn zenpie-session thread: {err}");
-    }
-    (commands, updates)
-}
-
-pub fn connect_client_with_waker_and_ui_busy(
+pub fn connect_client_with_options(
+    options: SessionStartOptions,
     wake_slot: SessionWakeSlot,
     ui_busy: UiBusyFlag,
 ) -> (SessionClient, std::sync::mpsc::Receiver<Update>) {
@@ -957,8 +823,14 @@ pub fn connect_client_with_waker_and_ui_busy(
                                 notify_wake_slot(&fwd_wake);
                             }
                         });
-                        let res =
-                            Box::pin(worker::run(requests, &raw_events, ui_busy, wrk_wake)).await;
+                        let res = Box::pin(worker::run(
+                            options,
+                            requests,
+                            &raw_events,
+                            ui_busy,
+                            wrk_wake,
+                        ))
+                        .await;
                         drop(raw_events);
                         let _ = forwarder.await;
                         res
@@ -974,4 +846,64 @@ pub fn connect_client_with_waker_and_ui_busy(
         tracing::error!("failed to spawn zenpie-session thread: {err}");
     }
     (SessionClient::new(commands), updates)
+}
+
+pub fn connect_with_options_and_waker_and_ui_busy(
+    options: SessionStartOptions,
+    wake_slot: SessionWakeSlot,
+    ui_busy: UiBusyFlag,
+) -> (UnboundedSender<Command>, UnboundedReceiver<Update>) {
+    let (commands, requests) = unbounded_channel();
+    let (events, updates) = unbounded_channel();
+    let spawn_res = std::thread::Builder::new()
+        .name("zenpie-session".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| {
+                    let (fwd_ev, fwd_wake, wrk_wake) =
+                        (events.clone(), wake_slot.clone(), wake_slot.clone());
+                    let (raw_events, mut raw_rx) = unbounded_channel();
+                    rt.block_on(async move {
+                        let forwarder = tokio::spawn(async move {
+                            while let Some(u) = raw_rx.recv().await {
+                                if fwd_ev.send(u).is_err() {
+                                    break;
+                                }
+                                notify_wake_slot(&fwd_wake);
+                            }
+                        });
+                        let res = Box::pin(worker::run(
+                            options,
+                            requests,
+                            &raw_events,
+                            ui_busy,
+                            wrk_wake,
+                        ))
+                        .await;
+                        drop(raw_events);
+                        let _ = forwarder.await;
+                        res
+                    })
+                });
+            if let Err(msg) = result {
+                let _ = events.send(Update::Error(msg));
+                notify_wake_slot(&wake_slot);
+            }
+            crate::tray_memory::collect_allocator_memory();
+        });
+    if let Err(err) = spawn_res {
+        tracing::error!("failed to spawn zenpie-session thread: {err}");
+    }
+    (commands, updates)
+}
+
+pub fn connect_with_waker_and_ui_busy(
+    wake_slot: SessionWakeSlot,
+    ui_busy: UiBusyFlag,
+) -> (UnboundedSender<Command>, UnboundedReceiver<Update>) {
+    connect_with_options_and_waker_and_ui_busy(SessionStartOptions::default(), wake_slot, ui_busy)
 }

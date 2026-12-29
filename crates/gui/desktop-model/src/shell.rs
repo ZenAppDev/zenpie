@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_decl::PageLayout;
 
 const SETTINGS_META: &[(SettingsSection, &str, &str)] = &[
@@ -37,7 +37,7 @@ const SLOT_META: &[(&str, PluginCategory, &str)] = &[
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum SettingsSection {
     #[default]
     General,
@@ -77,7 +77,7 @@ impl SettingsSection {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum PluginSection {
     #[default]
     Installed,
@@ -85,7 +85,6 @@ pub enum PluginSection {
 }
 
 impl PluginSection {
-    pub const ALL: &'static [Self] = &[Self::Installed, Self::Marketplace];
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::Installed => "installed",
@@ -95,18 +94,12 @@ impl PluginSection {
     pub const fn key(self) -> &'static str {
         self.as_key()
     }
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Installed => "已安装",
-            Self::Marketplace => "插件市场",
-        }
-    }
 }
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum PluginCategory {
     #[default]
     All,
@@ -278,18 +271,63 @@ impl PageId {
         }
     }
 
-    pub fn is_local_only(&self) -> bool {
-        matches!(
-            self,
-            PageId::GlobalRules
-                | PageId::Capability(_)
-                | PageId::Settings(
-                    SettingsSection::Appearance
-                        | SettingsSection::General
-                        | SettingsSection::RemoteServers
-                        | SettingsSection::About
-                )
-        ) || self.parent_group().is_some_and(NavGroupId::is_local_only)
+    pub fn availability(&self) -> PageAvailability {
+        match self {
+            PageId::Overview
+            | PageId::Logs
+            | PageId::Settings(
+                SettingsSection::Appearance
+                | SettingsSection::General
+                | SettingsSection::RemoteServers
+                | SettingsSection::About,
+            ) => PageAvailability::Always,
+            PageId::Agents
+            | PageId::AgentDefaults
+            | PageId::GlobalRules
+            | PageId::Capability(_) => PageAvailability::GatewayLocalHost,
+            PageId::Mcp
+            | PageId::Skills
+            | PageId::Providers
+            | PageId::Routing
+            | PageId::Gateway
+            | PageId::Usage
+            | PageId::Requests
+            | PageId::Plugins
+            | PageId::Settings(SettingsSection::Network | SettingsSection::Sync) => {
+                PageAvailability::ConnectedGateway
+            }
+        }
+    }
+
+    pub fn is_available(&self, ctx: WorkspaceContext) -> bool {
+        self.availability().is_available(ctx)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageAvailability {
+    Always,
+    ConnectedGateway,
+    GatewayLocalHost,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WorkspaceContext {
+    pub is_local_workspace: bool,
+    pub gateway_connected: bool,
+    pub gateway_has_host_local_fs: bool,
+    pub has_local_gateway_binary: bool,
+}
+
+impl PageAvailability {
+    pub const fn is_available(self, ctx: WorkspaceContext) -> bool {
+        match self {
+            Self::Always => true,
+            Self::ConnectedGateway => ctx.gateway_connected,
+            Self::GatewayLocalHost => {
+                ctx.gateway_connected && ctx.is_local_workspace && ctx.gateway_has_host_local_fs
+            }
+        }
     }
 }
 
@@ -321,20 +359,8 @@ pub enum NavGroupId {
 }
 
 impl NavGroupId {
-    pub const fn as_key(self) -> &'static str {
-        match self {
-            Self::Agents => "agents",
-            Self::Capabilities => "capabilities",
-            Self::ModelsGateway => "models_gateway",
-            Self::Insights => "insights",
-            Self::Settings => "settings",
-        }
-    }
     pub const fn default_expanded(self) -> bool {
         !matches!(self, Self::Settings)
-    }
-    pub const fn is_local_only(self) -> bool {
-        matches!(self, Self::Agents)
     }
 }
 
@@ -359,13 +385,16 @@ impl NavGroup {
     pub fn contains_page(&self, page: &PageId) -> bool {
         self.children.iter().any(|c| &c.page == page)
     }
-    pub fn default_page_for(&self, is_remote: bool) -> PageId {
-        if !is_remote || !self.default_page.is_local_only() {
+    pub fn is_available(&self, ctx: WorkspaceContext) -> bool {
+        self.children.iter().any(|c| c.page.is_available(ctx))
+    }
+    pub fn default_page_for(&self, ctx: WorkspaceContext) -> PageId {
+        if self.default_page.is_available(ctx) {
             return self.default_page.clone();
         }
         self.children
             .iter()
-            .find(|c| !c.page.is_local_only())
+            .find(|c| c.page.is_available(ctx))
             .map_or_else(|| self.default_page.clone(), |c| c.page.clone())
     }
 }

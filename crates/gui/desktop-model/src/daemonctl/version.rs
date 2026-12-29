@@ -4,16 +4,9 @@ use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use serde_json::Value;
 use tokio::process::Command;
-use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
-
-use super::DaemonError;
-use super::lifecycle::{
-    IpcProbe, block_on_current_thread, drain_stale_daemon_for_upgrade, probe_ipc_state,
-    stop_daemon_on_endpoint, wait_for_endpoint_released,
-};
+use zenpie_x::json::Value;
 
 const BINARY_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 static UPGRADE_ATTEMPTS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
@@ -35,17 +28,6 @@ pub enum VersionAlignmentDecision {
         running: String,
         expected: String,
     },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AlignOutcome {
-    NotRunning,
-    UpToDate,
-    DrainedStale {
-        from_version: String,
-        to_version: String,
-    },
-    Skipped(VersionAlignmentDecision),
 }
 
 pub fn normalize_version(raw: &str) -> Option<&str> {
@@ -148,6 +130,25 @@ pub fn mark_upgrade_attempted(endpoint: &Endpoint, expected_version: &str) {
     });
 }
 
+pub fn probe_binary_version_blocking(bin: &Path) -> Option<String> {
+    if !bin.is_file() {
+        return None;
+    }
+    let mut cmd = std::process::Command::new(bin);
+    zenpie_x::process::configure_no_window(&mut cmd);
+    let out = cmd
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| parse_daemon_version_output(&String::from_utf8_lossy(&out.stdout)))
+        .flatten()
+}
+
 pub async fn probe_binary_version(bin: &Path) -> Option<String> {
     if !bin.is_file() {
         return None;
@@ -189,113 +190,4 @@ pub async fn evaluate_version_alignment(
     }
     let bv = probe_binary_version(bin).await;
     decide_version_alignment(Some(run), Some(exp), bv.as_deref(), false)
-}
-
-async fn drain_stale_outcome(
-    ep: &Endpoint,
-    status: &Value,
-    data_dir: &Path,
-    bin: &Path,
-    deadline: Duration,
-    from_version: String,
-    to_version: String,
-) -> Result<AlignOutcome, DaemonError> {
-    mark_upgrade_attempted(ep, &to_version);
-    drain_stale_daemon_for_upgrade(ep, status, data_dir, bin, deadline).await?;
-    Ok(AlignOutcome::DrainedStale {
-        from_version,
-        to_version,
-    })
-}
-
-pub async fn align_running_daemon_version(
-    dirs: &Dirs,
-    bin: &Path,
-    expected_version: &str,
-    deadline: Duration,
-) -> Result<AlignOutcome, DaemonError> {
-    let (ep, legacy) = (
-        Endpoint::for_runtime(&dirs.runtime),
-        Endpoint::for_legacy_runtime(&dirs.runtime),
-    );
-    let (probed, status, is_legacy) = match probe_ipc_state(&ep).await {
-        IpcProbe::Ready(s) => {
-            legacy.cleanup_stale_socket().await;
-            (ep, s, false)
-        }
-        IpcProbe::Stopping | IpcProbe::Busy => {
-            let _ = wait_for_endpoint_released(
-                &ep,
-                &[],
-                None,
-                Some(bin),
-                deadline.min(Duration::from_secs(5)),
-                false,
-            )
-            .await;
-            return Ok(AlignOutcome::NotRunning);
-        }
-        IpcProbe::Starting => return Ok(AlignOutcome::NotRunning),
-        IpcProbe::NotRunning => match probe_ipc_state(&legacy).await {
-            IpcProbe::Ready(s) => (legacy, s, true),
-            IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
-                let _ = stop_daemon_on_endpoint(
-                    &legacy,
-                    &dirs.runtime,
-                    Some(bin),
-                    deadline.min(Duration::from_secs(5)),
-                )
-                .await;
-                return Ok(AlignOutcome::NotRunning);
-            }
-            IpcProbe::NotRunning => {
-                legacy.cleanup_stale_socket().await;
-                return Ok(AlignOutcome::NotRunning);
-            }
-        },
-    };
-    let decision = evaluate_version_alignment(&probed, &status, Some(expected_version), bin).await;
-    match decision {
-        VersionAlignmentDecision::SkipCheck | VersionAlignmentDecision::AttachMatches
-            if !is_legacy =>
-        {
-            Ok(AlignOutcome::UpToDate)
-        }
-        VersionAlignmentDecision::RestartToUpgrade { running, expected } => {
-            tracing::info!(running_version = %running, expected_version = %expected, legacy_ipc = is_legacy, bin = %bin.display(), "detected stale local zenpie on startup; draining so desktop spawns updated version");
-            drain_stale_outcome(
-                &probed, &status, &dirs.data, bin, deadline, running, expected,
-            )
-            .await
-        }
-        VersionAlignmentDecision::SkipCheck | VersionAlignmentDecision::AttachMatches => {
-            let exp_norm = norm_or(expected_version);
-            if !has_attempted_upgrade(&probed, &exp_norm) && bin.is_file() {
-                let from = status_ver(&status).unwrap_or("legacy").to_string();
-                return drain_stale_outcome(
-                    &probed, &status, &dirs.data, bin, deadline, from, exp_norm,
-                )
-                .await;
-            }
-            Ok(AlignOutcome::Skipped(decision))
-        }
-        other => {
-            tracing::warn!(decision = ?other, bin = %bin.display(), "skipping automatic local zenpie restart");
-            Ok(AlignOutcome::Skipped(other))
-        }
-    }
-}
-
-pub fn align_running_daemon_version_blocking(
-    dirs: &Dirs,
-    bin: &Path,
-    expected_version: &str,
-    deadline: Duration,
-) -> Result<AlignOutcome, DaemonError> {
-    block_on_current_thread(align_running_daemon_version(
-        dirs,
-        bin,
-        expected_version,
-        deadline,
-    ))
 }

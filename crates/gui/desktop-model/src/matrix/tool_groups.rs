@@ -1,58 +1,36 @@
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::collections::BTreeSet;
 
-use serde_json::Value;
-use zenpie_api::{FederationMcpService, McpServerInfo, PeerInfo, ReflectedToolInfo};
-use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use zenpie_api::McpServerInfo;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub use zenpie_api::{
+    DETACHED_PLUGIN_SUFFIX, REMOVED_PEER_SUFFIX, peer_service_assignment_id,
+    strip_detached_plugin_suffix,
+};
+pub use zenpie_api::{
+    PEER_PREFIX, TOOL_PREFIX, find_peer_service, friendly_tool_plugin_label,
+    merge_tool_assignments, parse_peer_service_assignment_id, reflected_tool_plugin_id,
+    strip_removed_peer_suffix, tool_plugin_id, unified_tool_assignment_id,
+};
+use zenpie_api::{PeerInfo, ReflectedToolInfo};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use zenpie_decl::assignments_of;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use zenpie_x::json::Value;
 
 use super::catalog::non_empty_or;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use super::{
-    Capability, MatrixRow, assignment_for_entry, assignment_is_unassigned, canonical_agent_id,
-    default_assignment, rows_with_peers_and_tools, unassigned,
+    Capability, MatrixRow, assignment_for_entry, assignment_is_unassigned, default_assignment,
+    rows_with_peers_and_tools,
 };
-
-pub const PEER_PREFIX: &str = "peer:";
-pub const TOOL_PREFIX: &str = "tool:";
-pub const DETACHED_PLUGIN_SUFFIX: &str = "（插件未启用）";
-pub const REMOVED_PEER_SUFFIX: &str = "（已移除）";
-
-fn strip_suffix_rep<'a>(label: &'a str, suffix: &str) -> &'a str {
-    let mut s = label.trim();
-    while let Some(r) = s.strip_suffix(suffix) {
-        s = r.trim();
-    }
-    s
-}
-
-pub fn strip_removed_peer_suffix(label: &str) -> &str {
-    strip_suffix_rep(label, REMOVED_PEER_SUFFIX)
-}
-pub fn strip_detached_plugin_suffix(label: &str) -> &str {
-    strip_suffix_rep(label, DETACHED_PLUGIN_SUFFIX)
-}
-
-pub fn parse_peer_service_assignment_id(id: &str) -> Option<(&str, &str)> {
-    let (p, s) = id.trim().strip_prefix(PEER_PREFIX)?.split_once('/')?;
-    let (p, s) = (p.trim(), s.trim());
-    (!p.is_empty() && !s.is_empty()).then_some((p, s))
-}
-
-pub fn peer_service_assignment_id(peer_id: &str, service_id: &str) -> String {
-    format!("{PEER_PREFIX}{}/{}", peer_id.trim(), service_id.trim())
-}
 
 pub fn peer_display_name(peer: &PeerInfo) -> &str {
     non_empty_or(&peer.name, &peer.id)
 }
 
-pub fn find_peer_service<'a>(
-    peers: &'a [PeerInfo],
-    peer_id: &str,
-    service_id: &str,
-) -> Option<(&'a PeerInfo, &'a FederationMcpService)> {
-    let p = peers.iter().find(|p| p.id == peer_id && p.enabled)?;
-    Some((p, p.mcp_services.iter().find(|s| s.id == service_id)?))
-}
-
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveMcpCapability {
     pub id: String,
@@ -61,29 +39,7 @@ pub struct ActiveMcpCapability {
     pub is_tool_plugin: bool,
 }
 
-pub fn tool_plugin_id(assignment_id: &str) -> Option<&str> {
-    assignment_id
-        .trim()
-        .strip_prefix(TOOL_PREFIX)?
-        .split("::")
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-pub fn unified_tool_assignment_id(plugin_id: &str) -> String {
-    format!("{TOOL_PREFIX}{}", plugin_id.trim())
-}
-
-pub fn reflected_tool_plugin_id(tool: &ReflectedToolInfo) -> &str {
-    let t = tool.plugin_id.trim();
-    if t.is_empty() {
-        tool_plugin_id(&tool.tool_id).unwrap_or_default()
-    } else {
-        t
-    }
-}
-
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) fn plugin_tools_for<'a>(
     tools: &'a [ReflectedToolInfo],
     pid: &str,
@@ -96,35 +52,6 @@ pub(super) fn plugin_tools_for<'a>(
 
 fn single_tool_name(t: &ReflectedToolInfo) -> String {
     non_empty_or(t.title.as_deref().unwrap_or(""), t.name.trim()).into()
-}
-
-pub fn friendly_tool_plugin_label(
-    plugin_id: &str,
-    plugin_name: &str,
-    tools: &[&ReflectedToolInfo],
-) -> String {
-    let cleaned = strip_detached_plugin_suffix(plugin_name);
-    if !cleaned.is_empty() && cleaned != plugin_id {
-        return cleaned.into();
-    }
-    if let Some(cat) = tools.iter().find_map(|t| {
-        t.category_label
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    }) {
-        return cat.into();
-    }
-    if let Some(pn) = tools.iter().find_map(|t| {
-        let s = strip_detached_plugin_suffix(&t.plugin_name);
-        (!s.is_empty() && s != plugin_id).then_some(s)
-    }) {
-        return pn.into();
-    }
-    if let [single] = tools {
-        return single_tool_name(single);
-    }
-    plugin_id.strip_prefix("tools-").unwrap_or(plugin_id).into()
 }
 
 pub fn reflected_tool_summary(_plugin_id: &str, tools: &[&ReflectedToolInfo]) -> String {
@@ -154,91 +81,7 @@ pub fn reflected_tool_summary(_plugin_id: &str, tools: &[&ReflectedToolInfo]) ->
     }
 }
 
-pub fn merge_tool_assignments(
-    canonical_id: &str,
-    default_label: &str,
-    candidates: &[&Assignment],
-    prefer_unified_label: bool,
-) -> Assignment {
-    if candidates.is_empty() {
-        return unassigned(canonical_id, default_label);
-    }
-    let prefix = format!("{canonical_id}::");
-    let per_tool: Vec<&Assignment> = candidates
-        .iter()
-        .copied()
-        .filter(|a| a.id.starts_with(&prefix))
-        .collect();
-    let exact = candidates.iter().copied().find(|a| a.id == canonical_id);
-    if per_tool.is_empty()
-        && let Some(e) = exact
-    {
-        let cleaned = strip_detached_plugin_suffix(&e.label);
-        let label = if cleaned.is_empty() || prefer_unified_label {
-            default_label
-        } else {
-            cleaned
-        };
-        return Assignment {
-            id: canonical_id.into(),
-            label: label.into(),
-            ..e.clone()
-        };
-    }
-    let pool = if per_tool.is_empty() {
-        candidates.to_vec()
-    } else {
-        per_tool
-    };
-    let enabled = pool.iter().any(|a| a.enabled);
-    let active: Vec<&Assignment> = if enabled {
-        pool.into_iter().filter(|a| a.enabled).collect()
-    } else {
-        pool
-    };
-    let targets = if active.iter().any(|a| matches!(a.targets, Targets::Global)) {
-        Targets::Global
-    } else {
-        let mut union = BTreeSet::new();
-        for a in &active {
-            if let Targets::Specific { agents } = &a.targets {
-                union.extend(
-                    agents
-                        .iter()
-                        .map(|x| canonical_agent_id(x))
-                        .filter(|x| !x.is_empty()),
-                );
-            }
-        }
-        Targets::Specific {
-            agents: union.into_iter().collect(),
-        }
-    };
-    let load_mode = if active.iter().any(|a| a.load_mode == LoadMode::Dynamic) {
-        LoadMode::Dynamic
-    } else {
-        LoadMode::Static
-    };
-    let label = if prefer_unified_label {
-        default_label.into()
-    } else {
-        exact
-            .into_iter()
-            .chain(active)
-            .map(|a| strip_detached_plugin_suffix(&a.label))
-            .find(|s| !s.is_empty())
-            .unwrap_or(default_label)
-            .into()
-    };
-    Assignment {
-        id: canonical_id.into(),
-        label,
-        enabled,
-        targets,
-        load_mode,
-    }
-}
-
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn mcp_rows_with_servers(
     mcp_hub_id: &str,
     mcp_settings: &Value,
@@ -272,6 +115,7 @@ pub fn mcp_rows_with_servers(
     rows
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn active_mcp_capabilities(
     mcp_hub_id: &str,
     mcp_settings: &Value,

@@ -1,22 +1,25 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+use deser::{Deserialize, Serialize};
 
 pub mod fonts;
 mod surfaces;
 
 pub use fonts::{
-    DEFAULT_TEXT_SCALE, MAX_TEXT_SCALE, MIN_TEXT_SCALE, TEXT_SCALE_STEPS, clamp_text_scale,
-    format_text_scale, grid_columns, sidebar_collapsed, size, step_text_scale, type_scale,
+    DEFAULT_TEXT_SCALE, TEXT_SCALE_STEPS, clamp_text_scale, format_text_scale, grid_columns,
+    sidebar_collapsed, size, step_text_scale, type_scale,
 };
 
-use surfaces::{
-    SURFACE_GOOGLE_BLUE_DARK, SURFACE_GOOGLE_BLUE_LIGHT, compose_palette, surface_for_preset,
-};
+use surfaces::{compose_palette, surface_for_preset};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WindowBackdrop {
     #[default]
     Opaque,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     Transparent,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     Blurred,
 }
 
@@ -36,8 +39,11 @@ pub struct ShadowLayerSpec {
     pub alpha: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[deser(
+    serialize_as = deser::adapters::DisplayFromStr,
+    deserialize_as = deser::adapters::DefaultOnError<deser::adapters::DisplayFromStr>
+)]
 pub enum ThemePreset {
     #[default]
     GoogleBlue,
@@ -52,10 +58,17 @@ pub enum ThemePreset {
     ForestMoss,
 }
 
-impl<'de> Deserialize<'de> for ThemePreset {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Ok(Self::parse(&raw).unwrap_or_default())
+impl fmt::Display for ThemePreset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_key())
+    }
+}
+
+impl FromStr for ThemePreset {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or("unknown theme preset")
     }
 }
 
@@ -158,7 +171,7 @@ impl ThemePreset {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum AppearanceMode {
     System,
     #[default]
@@ -229,9 +242,6 @@ pub struct Palette {
     pub dark: bool,
     pub backdrop: WindowBackdrop,
 }
-
-pub const LIGHT: Palette = compose_palette(SURFACE_GOOGLE_BLUE_LIGHT);
-pub const DARK: Palette = compose_palette(SURFACE_GOOGLE_BLUE_DARK);
 
 impl Palette {
     pub const fn resolve(preset: ThemePreset, dark: bool) -> Self {
@@ -331,13 +341,6 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
-    pub const fn palette(self) -> &'static Palette {
-        match self {
-            ThemeMode::Light => &LIGHT,
-            ThemeMode::Dark => &DARK,
-        }
-    }
-
     pub const fn default_preset(self) -> ThemePreset {
         ThemePreset::GoogleBlue
     }

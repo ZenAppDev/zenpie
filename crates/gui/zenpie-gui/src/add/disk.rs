@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use desktop_model::matrix::paste::ParsedMcpServerItem;
-use zenpie_agent::look_into_skill_folder;
 use zenpie_x::archive::{ExtractOptions, ExtractTarget, extract_tar_gz_to_dir, extract_zip_with};
+use zenpie_x::skill_folder::look_into_skill_folder;
 use zenpie_x::tmp::TempDir;
 
 use super::bundle::Bundle;

@@ -16,6 +16,7 @@ use desktop_model::agent_sync::{
 use desktop_model::cli_install::CliInstallInfo;
 use desktop_model::federation::TraceRow;
 use desktop_model::hub::CustomProviderPreset;
+use desktop_model::local_gateway::LocalGatewayAvailability;
 use desktop_model::matrix::{MatrixRow, canonical_agent_id};
 use desktop_model::model_names::{agent_title, bare_id};
 use desktop_model::plugins::{CatalogPluginRow, InstalledPluginRow};
@@ -24,12 +25,12 @@ use desktop_model::session::{
     Command, InstanceConnectionState, LiveAgentRow, OtaSnapshot, RemoteProbeReport, Update,
     WorkspaceServerSummary, WorkspaceTarget,
 };
-use serde_json::Value;
+use zenpie_abi::json::Value;
 use zenpie_api::{
     BudgetStatusDto, FlowMetricsDto, InFlightRequest, InferenceModelItem, McpServerInfo,
     ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, PluginUiDescribe, PoolStatus,
-    ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaEntry, RequestPhase,
-    RouterConfigDto, RouterStatus, SyncStatus, UsageStatusDto, UsageSummaryDto,
+    ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaEntry, RemoteQuotaNodeStatus,
+    RequestPhase, RouterConfigDto, RouterStatus, SyncStatus, UsageStatusDto, UsageSummaryDto,
 };
 use zenpie_decl::Assignment;
 
@@ -37,8 +38,8 @@ pub use extensions::{ExtId, Extension, Kind, Kit, Tried, add_server, server_from
 pub use needs::Need;
 pub use plugins::{Getting, NewAgent, NewPlugin};
 pub use vendors::{
-    Addable, AuthMethod, Fetch, Offer, Plan, Quota, Removal, VendorId, VendorRow, protocol_of,
-    protocol_text, save_address,
+    Addable, AuthMethod, Fetch, Offer, Plan, Quota, RemoteQuotaRow, Removal, VendorId, VendorRow,
+    protocol_of, protocol_text, save_address,
 };
 
 /// How long a requested change is shown before the backend's own answer wins.
@@ -90,6 +91,8 @@ pub struct Live {
     descriptors: Vec<ProviderDescriptorInfo>,
     pools: Vec<PoolStatus>,
     quotas: Vec<ProviderQuotaEntry>,
+    pub remote_quota_nodes: Vec<RemoteQuotaNodeStatus>,
+    pub local_gateway: LocalGatewayAvailability,
     /// The plugin that takes a typed-in address, its settings, and the addresses it suggests.
     address_plugin: Option<String>,
     addresses: Value,
@@ -138,7 +141,8 @@ pub struct Live {
     pub remote_probe_result: Option<Result<RemoteProbeReport, String>>,
     pub remote_connect_busy: bool,
     pub remote_connect_result: Option<Result<String, String>>,
-    pub ota: Option<OtaSnapshot>,
+    pub gui_ota: Option<OtaSnapshot>,
+    pub gateway_ota: Option<OtaSnapshot>,
     pub autostart: bool,
     pub cli_install: Option<CliInstallInfo>,
     pub cli_busy: bool,
@@ -219,7 +223,9 @@ impl Live {
                 self.remote_connect_busy = false;
                 self.remote_connect_result = Some(res);
             }
-            Update::Ota(ota) => self.ota = Some(ota),
+            Update::LocalGatewayAvailability(avail) => self.local_gateway = avail,
+            Update::GuiOta(ota) => self.gui_ota = Some(ota),
+            Update::GatewayOta(ota) => self.gateway_ota = Some(ota),
             Update::Autostart(on) => self.autostart = on,
             Update::CliInstallInfo(info) => self.cli_install = Some(info),
             Update::CliInstallBusy(busy) => self.cli_busy = busy,
@@ -233,7 +239,10 @@ impl Live {
                 self.pools = all;
                 self.settle_vendors();
             }
-            Update::ProviderQuotas(all) => self.quotas = all.entries,
+            Update::ProviderQuotas(all) => {
+                self.quotas = all.entries;
+                self.remote_quota_nodes = all.remote_nodes;
+            }
             Update::ProviderStdSettings(addresses) => {
                 self.addresses = addresses;
                 self.settle_vendors();

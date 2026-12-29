@@ -439,6 +439,7 @@ export function UsagePage({
   const summary = snapshot.usageSummary;
   const budget = snapshot.usageBudget;
   const quotedVendors = snapshot.vendors.filter((v) => v.quota !== null);
+  const remoteQuotas = snapshot.remoteQuotas ?? [];
   const usageMissing = Boolean(snapshot.usageStatus && !snapshot.usageStatus.available);
   const rows = !summary
     ? []
@@ -505,7 +506,7 @@ export function UsagePage({
         </Notice>
       ) : null}
 
-      {quotedVendors.length > 0 ? (
+      {quotedVendors.length > 0 || remoteQuotas.length > 0 ? (
         <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {quotedVendors.map((v) => {
             const q = v.quota!;
@@ -518,6 +519,68 @@ export function UsagePage({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="truncate text-[13.5px] font-medium">{v.name}</span>
+                    {q.plan ? (
+                      <span className="shrink-0 text-[12px] text-muted-foreground">{q.plan}</span>
+                    ) : null}
+                  </div>
+                  {windows.length > 1 ? (
+                    <div className="mt-2 space-y-1.5 tabular-nums">
+                      {windows.map((w) => {
+                        const rem = Math.max(0, Math.min(100, Math.round(w.remaining ?? 0)));
+                        const low = rem < 20;
+                        return (
+                          <div key={w.name} className="flex items-center justify-between gap-2 text-[12px]">
+                            <span className="truncate text-muted-foreground">
+                              {w.name}
+                              {w.resetsAt ? <span className="ml-1 text-[12px] opacity-75">{w.resetsAt}</span> : null}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <span className="h-[5px] w-16 overflow-hidden rounded-[2px] bg-foreground/10">
+                                <span
+                                  className={`block h-full rounded-[2px] ${low ? 'bg-destructive' : 'bg-foreground/80'}`}
+                                  style={{ width: `${Math.max(rem, rem > 0 ? 5 : 0)}%` }}
+                                />
+                              </span>
+                              <span className={`w-9 text-right font-mono text-[12px] ${low ? 'font-semibold text-destructive' : 'text-foreground'}`}>
+                                {rem}%
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : q.balanceText && q.remaining == null ? (
+                    <div className="mt-1 font-mono text-[15px] font-semibold text-foreground tabular-nums">
+                      {q.balanceText}
+                    </div>
+                  ) : (
+                    <div className="mt-1">
+                      <QuotaBar quota={q} />
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {remoteQuotas.map((rq) => {
+            const q = rq.quota;
+            const windows = (q.windows ?? []).filter((w) => w.remaining != null);
+            return (
+              <div
+                key={`remote:${rq.nodeId}:${rq.plugin}:${rq.id}`}
+                className="flex items-start gap-3 rounded-xl border px-3.5 py-3"
+              >
+                <span className="mt-0.5 shrink-0">
+                  <BrandLogo hint={rq.name} w={19} marks={snapshot.marks} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-[13.5px] font-medium">{rq.name}</span>
+                      <span className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                        {rq.nodeName}
+                      </span>
+                    </div>
                     {q.plan ? (
                       <span className="shrink-0 text-[12px] text-muted-foreground">{q.plan}</span>
                     ) : null}

@@ -9,14 +9,21 @@ use crate::client::AdminClient;
 use crate::federation::trace_row;
 use crate::session::Update;
 
-pub(crate) async fn apply_bootstrap_dto(
-    admin: &AdminClient,
+struct BootstrapMetaTargets {
+    active_mcp: Option<String>,
+    active_skills: Option<String>,
+    active_proto_pid: Option<String>,
+    custom_pid: Option<String>,
+    inference_url: String,
+}
+
+fn apply_bootstrap_sync(
     dto: WorkspaceBootstrapDto,
-    is_local: bool,
     tx: &UnboundedSender<Update>,
-) -> (u64, String, BTreeSet<String>) {
+) -> (u64, String, bool, BTreeSet<String>, BootstrapMetaTargets) {
     let revision = dto.status.revision;
     let version = dto.status.version.clone();
+    let safe_mode = dto.status.safe_mode;
     let active_gateway_skills = has_active_gateway_skills_plugin(&dto.plugins);
     let active_ids: BTreeSet<String> = dto
         .inflight
@@ -33,19 +40,10 @@ pub(crate) async fn apply_bootstrap_dto(
     if !dto.catalog_icons.is_empty() {
         let _ = tx.send(Update::CatalogIcons(dto.catalog_icons));
     }
-    // App-Local desktop state (OTA, autostart, CLI install) belongs strictly to the local host.
-    // DesktopPrefs is owned exclusively by local disk (`worker.rs` startup + `SaveDesktopPrefs`)
-    // and must never be overwritten by remote or stale bootstrap snapshots.
-    if is_local {
-        if let Some(ota) = dto.ota {
-            let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
-        }
-        if let Some(autostart) = dto.autostart {
-            let _ = tx.send(Update::Autostart(autostart));
-        }
-        if let Some(cli) = dto.cli_install {
-            let _ = tx.send(Update::CliInstallInfo(cli));
-        }
+    if let Some(ota) = dto.ota {
+        let _ = tx.send(Update::GatewayOta(
+            crate::updater::ota_snapshot_from_dto(ota),
+        ));
     }
     let _ = tx.send(Update::InFlightSnapshot(dto.inflight));
     let inference_url = crate::federation::normalize_http_url(&dto.status.inference_addr);
@@ -74,7 +72,7 @@ pub(crate) async fn apply_bootstrap_dto(
                     matches!(p.state, PluginState::Active { .. })
                         && p.capabilities
                             .get("supports_custom_instances")
-                            .and_then(serde_json::Value::as_bool)
+                            .and_then(zenpie_x::json::Value::as_bool)
                             == Some(true)
                 })
                 .map(|p| p.id.clone())
@@ -104,7 +102,7 @@ pub(crate) async fn apply_bootstrap_dto(
     {
         dto.router_settings
     } else {
-        zenpie_x::json::to_value_direct(&dto.router_config).unwrap_or(serde_json::Value::Null)
+        zenpie_x::json::to_value_direct(&dto.router_config).unwrap_or(zenpie_x::json::Value::Null)
     };
     let _ = tx.send(Update::RouterSettings(router_settings));
     if !dto.provider_std_settings.is_null() {
@@ -117,19 +115,19 @@ pub(crate) async fn apply_bootstrap_dto(
     let _ = tx.send(Update::ModelPolicy(dto.model_policy));
     let _ = tx.send(Update::NetworkConfig(dto.network_config));
     let _ = tx.send(Update::Logs(dto.logs));
-    let _ = tx.send(Update::LogFiles(dto.log_files));
+    let _ = tx.send(Update::GatewayLogFiles(dto.log_files));
     if let Some(rules) = dto.agent_rules {
         let _ = tx.send(Update::GlobalRules(rules_snapshot_from_dto(rules)));
     }
-    if !dto.agents.is_empty() {
-        let rows: Vec<_> = dto
-            .agents
-            .into_iter()
-            .map(live_agent_row_from_dto)
-            .collect();
+    let rows: Vec<_> = dto
+        .agents
+        .into_iter()
+        .map(live_agent_row_from_dto)
+        .collect();
+    if !rows.is_empty() {
         crate::agent_labels::sync_from_live_agent_rows(&rows);
-        let _ = tx.send(Update::Agents(rows));
     }
+    let _ = tx.send(Update::Agents(rows));
     let _ = tx.send(Update::Pipeline(dto.pipeline));
     let active_proto_pid = dto
         .protocol
@@ -142,7 +140,7 @@ pub(crate) async fn apply_bootstrap_dto(
     if let Some(stats) = dto.storage {
         let _ = tx.send(Update::Storage(stats));
     }
-    if is_local && let Some(sync) = dto.sync {
+    if let Some(sync) = dto.sync {
         let _ = tx.send(Update::Sync(sync));
     }
     if super::active_usage_traces_query().is_none() {
@@ -166,24 +164,59 @@ pub(crate) async fn apply_bootstrap_dto(
         let _ = tx.send(Update::FlowMetrics(fm));
     }
     let _ = tx.send(Update::DetailedModels(dto.detailed_models));
+    (
+        revision,
+        version,
+        safe_mode,
+        active_ids,
+        BootstrapMetaTargets {
+            active_mcp,
+            active_skills,
+            active_proto_pid,
+            custom_pid,
+            inference_url,
+        },
+    )
+}
 
+async fn fetch_bootstrap_curated_meta(
+    admin: &AdminClient,
+    targets: BootstrapMetaTargets,
+    tx: &UnboundedSender<Update>,
+) {
+    let BootstrapMetaTargets {
+        active_mcp,
+        active_skills,
+        active_proto_pid,
+        custom_pid,
+        inference_url,
+    } = targets;
     let (mcp_meta, skills_meta, proto_meta, custom_presets) = tokio::join!(
         async {
             match active_mcp.as_deref() {
-                Some(pid) => crate::session::plugin_ui::fetch_mcp_curated_meta(admin, pid).await,
+                Some(pid) => {
+                    crate::session::plugin_ui::fetch_mcp_curated_meta(admin, pid).await
+                }
                 None => Default::default(),
             }
         },
         async {
             match active_skills.as_deref() {
-                Some(pid) => crate::session::plugin_ui::fetch_skills_curated_meta(admin, pid).await,
+                Some(pid) => {
+                    crate::session::plugin_ui::fetch_skills_curated_meta(admin, pid).await
+                }
                 None => Default::default(),
             }
         },
         async {
             match active_proto_pid.as_deref() {
                 Some(pid) => {
-                    crate::session::plugin_ui::fetch_protocol_meta(admin, pid, &inference_url).await
+                    crate::session::plugin_ui::fetch_protocol_meta(
+                        admin,
+                        pid,
+                        &inference_url,
+                    )
+                    .await
                 }
                 None => (None, None),
             }
@@ -191,7 +224,8 @@ pub(crate) async fn apply_bootstrap_dto(
         async {
             match custom_pid.as_deref() {
                 Some(pid) => {
-                    crate::session::plugin_ui::fetch_custom_provider_presets(admin, pid).await
+                    crate::session::plugin_ui::fetch_custom_provider_presets(admin, pid)
+                        .await
                 }
                 None => None,
             }
@@ -214,13 +248,20 @@ pub(crate) async fn apply_bootstrap_dto(
         plugin_id: custom_pid,
         meta: custom_presets,
     });
+}
 
-    (revision, version, active_ids)
+pub(crate) async fn apply_bootstrap_dto(
+    admin: &AdminClient,
+    dto: WorkspaceBootstrapDto,
+    tx: &UnboundedSender<Update>,
+) -> (u64, String, bool, BTreeSet<String>) {
+    let (revision, version, safe_mode, active_ids, targets) = apply_bootstrap_sync(dto, tx);
+    fetch_bootstrap_curated_meta(admin, targets, tx).await;
+    (revision, version, safe_mode, active_ids)
 }
 
 pub(crate) fn apply_monitor_dto(
     dto: WorkspaceMonitorDto,
-    is_local: bool,
     tx: &UnboundedSender<Update>,
 ) -> BTreeSet<String> {
     let active_ids: BTreeSet<String> = dto
@@ -229,18 +270,20 @@ pub(crate) fn apply_monitor_dto(
         .filter(|f| !f.phase.is_terminal() && !f.request_id.trim().is_empty())
         .map(|f| f.request_id.clone())
         .collect();
-    if is_local && let Some(ota) = dto.ota {
-        let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
+    if let Some(ota) = dto.ota {
+        let _ = tx.send(Update::GatewayOta(
+            crate::updater::ota_snapshot_from_dto(ota),
+        ));
     }
-    if !dto.agents.is_empty() {
-        let rows: Vec<_> = dto
-            .agents
-            .into_iter()
-            .map(live_agent_row_from_dto)
-            .collect();
+    let rows: Vec<_> = dto
+        .agents
+        .into_iter()
+        .map(live_agent_row_from_dto)
+        .collect();
+    if !rows.is_empty() {
         crate::agent_labels::sync_from_live_agent_rows(&rows);
-        let _ = tx.send(Update::Agents(rows));
     }
+    let _ = tx.send(Update::Agents(rows));
     let active_gateway_skills = dto.status.skills_enabled;
     let _ = tx.send(Update::Overview(build_live_overview(
         dto.status,
@@ -272,76 +315,4 @@ pub(crate) fn apply_monitor_dto(
         let _ = tx.send(Update::FlowMetrics(fm));
     }
     active_ids
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use zenpie_api::{CliInstallInfoDto, OtaSnapshotDto, SyncStatus};
-
-    #[tokio::test]
-    async fn remote_bootstrap_and_monitor_never_overwrite_app_local_state() {
-        let admin = AdminClient::new("http://127.0.0.1:1", String::new()).expect("dummy admin");
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let dto = WorkspaceBootstrapDto {
-            prefs: Some(serde_json::json!({ "appearance_mode": "light" })),
-            ota: Some(OtaSnapshotDto::default()),
-            autostart: Some(true),
-            cli_install: Some(CliInstallInfoDto::default()),
-            sync: Some(SyncStatus::default()),
-            ..Default::default()
-        };
-
-        let _ = apply_bootstrap_dto(&admin, dto.clone(), false, &tx).await;
-        let _ = apply_monitor_dto(
-            WorkspaceMonitorDto {
-                ota: Some(OtaSnapshotDto::default()),
-                ..Default::default()
-            },
-            false,
-            &tx,
-        );
-
-        let mut remote_updates = Vec::new();
-        while let Ok(u) = rx.try_recv() {
-            remote_updates.push(u);
-        }
-        assert!(
-            !remote_updates.iter().any(|u| matches!(
-                u,
-                Update::DesktopPrefs(_)
-                    | Update::Ota(_)
-                    | Update::Autostart(_)
-                    | Update::CliInstallInfo(_)
-                    | Update::Sync(_)
-            )),
-            "remote bootstrap/monitor must never emit App-Local updates"
-        );
-
-        // Local bootstrap hydrates host-local OTA/autostart/CLI/sync, while still leaving
-        // DesktopPrefs owned solely by local disk (no stale race overwrite).
-        let _ = apply_bootstrap_dto(&admin, dto, true, &tx).await;
-        let mut local_updates = Vec::new();
-        while let Ok(u) = rx.try_recv() {
-            local_updates.push(u);
-        }
-        assert!(
-            !local_updates
-                .iter()
-                .any(|u| matches!(u, Update::DesktopPrefs(_))),
-            "bootstrap must never overwrite local-disk DesktopPrefs"
-        );
-        assert!(local_updates.iter().any(|u| matches!(u, Update::Ota(_))));
-        assert!(
-            local_updates
-                .iter()
-                .any(|u| matches!(u, Update::Autostart(true)))
-        );
-        assert!(
-            local_updates
-                .iter()
-                .any(|u| matches!(u, Update::CliInstallInfo(_)))
-        );
-        assert!(local_updates.iter().any(|u| matches!(u, Update::Sync(_))));
-    }
 }

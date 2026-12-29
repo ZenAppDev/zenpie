@@ -12,9 +12,8 @@ use std::sync::Arc;
 use desktop_model::matrix::paste::ParsedMcpServerItem;
 use serde::Serialize;
 use serde_json::Value;
-use zenpie_agent::SkillFolder;
-use zenpie_agent::skills_discovery::Finding;
 use zenpie_api::{RepositorySkillsDto, SkillFindingDto, SkillReviewDto};
+use zenpie_x::skill_folder::{Finding, SkillFolder};
 use zenpie_x::tmp::TempDir;
 
 use crate::live::Kind;

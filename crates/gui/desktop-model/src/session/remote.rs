@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -8,6 +9,7 @@ use zenpie_api::{
     Status, UpdatePeerRequest,
 };
 
+use super::quota_cache::{invalidate_quota_stamp, spawn_quota_refresh};
 use super::views::{load_managed_nodes, push_runtime_views};
 use super::worker::WorkspaceRuntime;
 use super::{
@@ -230,7 +232,7 @@ pub struct ConnectedRemoteOutcome {
 
 pub async fn connect_remote_server(
     data_dir: &Path,
-    local_admin: &AdminClient,
+    local_admin: Option<&AdminClient>,
     req: ConnectRemoteRequest,
 ) -> Result<ConnectedRemoteOutcome, String> {
     let probe = probe_remote_server(&req.admin_url, &req.admin_key).await?;
@@ -272,7 +274,9 @@ pub async fn connect_remote_server(
     .map_err(|e| e.to_string())??;
 
     let mut forwarding_warning = None;
-    if req.allow_local_forwarding {
+    if req.allow_local_forwarding
+        && let Some(local_admin) = local_admin
+    {
         let already_exists = local_admin
             .peers()
             .await
@@ -296,6 +300,7 @@ pub async fn connect_remote_server(
                         env: None,
                         inference_url: Some(inference_url),
                         admin_url: Some(probe.admin_url.clone()),
+                        admin_key: None,
                         api_key: api_key_for_peer,
                         proxy: None,
                         enabled: Some(true),
@@ -314,6 +319,7 @@ pub async fn connect_remote_server(
                     env: None,
                     inference_url,
                     admin_url: Some(probe.admin_url.clone()),
+                    admin_key: None,
                     api_key: secret,
                     proxy: None,
                     extra_roots: Vec::new(),
@@ -406,7 +412,7 @@ pub fn apply_desktop_node_update(
 
 pub async fn update_remote_server(
     data_dir: &Path,
-    local_admin: &AdminClient,
+    local_admin: Option<&AdminClient>,
     req: UpdateRemoteServerRequest,
 ) -> Result<UpdatedRemoteOutcome, String> {
     let inference_url = req.inference_url.trim().trim_end_matches('/').to_string();
@@ -422,12 +428,15 @@ pub async fn update_remote_server(
     .await
     .map_err(|e| e.to_string())??;
 
-    let matched_peer = local_admin
-        .peers()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .find(|p| p.id == req.id);
+    let matched_peer = match local_admin {
+        Some(adm) => adm
+            .peers()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|p| p.id == req.id),
+        None => None,
+    };
     let name = {
         let trimmed = req.name.trim();
         if !trimmed.is_empty() {
@@ -456,53 +465,60 @@ pub async fn update_remote_server(
         }
     };
 
-    if matched_peer.is_some() {
-        let update_req = UpdatePeerRequest {
-            name: Some(name.clone()),
-            zone: req.zone,
-            env: Some(env_opt.unwrap_or_default()),
-            inference_url: Some(inference_url),
-            admin_url: Some(admin_url_opt.unwrap_or_default()),
-            api_key: api_key_opt,
-            proxy: Some(proxy_opt.unwrap_or_default()),
-            enabled: Some(req.enabled),
-            allow_insecure_http: Some(req.allow_insecure_http),
-        };
-        if let Err(err) = local_admin.update_peer(&req.id, &update_req).await {
-            warn_or_err(err.to_string(), &mut forwarding_warning)?;
-        }
-    } else if req.enabled || api_key_opt.is_some() {
-        let resolved_api_key = match api_key_opt {
-            Some(secret) => Some(secret),
-            None if req.enabled => match saved_record.as_ref().and_then(record_admin_creds) {
-                Some((url, key)) => issue_forwarding_key(url, key).await,
-                None => None,
-            },
-            None => None,
-        };
-        if let Some(api_key) = resolved_api_key {
-            let add_req = AddPeerRequest {
-                id: req.id.clone(),
-                name: name.clone(),
+    if let Some(local_admin) = local_admin {
+        if matched_peer.is_some() {
+            let update_req = UpdatePeerRequest {
+                name: Some(name.clone()),
                 zone: req.zone,
-                env: env_opt,
-                inference_url: inference_url.clone(),
-                admin_url: admin_url_opt,
-                api_key,
-                proxy: proxy_opt,
-                extra_roots: Vec::new(),
-                allow_insecure_http: req.allow_insecure_http
-                    || inference_url.starts_with("http://"),
-                enabled: req.enabled,
+                env: Some(env_opt.unwrap_or_default()),
+                inference_url: Some(inference_url),
+                admin_url: Some(admin_url_opt.unwrap_or_default()),
+                admin_key: None,
+                api_key: api_key_opt,
+                proxy: Some(proxy_opt.unwrap_or_default()),
+                enabled: Some(req.enabled),
+                allow_insecure_http: Some(req.allow_insecure_http),
             };
-            if let Err(err) = local_admin.add_peer(&add_req).await {
+            if let Err(err) = local_admin.update_peer(&req.id, &update_req).await {
                 warn_or_err(err.to_string(), &mut forwarding_warning)?;
             }
-        } else if req.enabled {
-            warn_or_err(
-                "未能自动获取远程服务器的 AI 调用密钥，请填写 AI 调用密钥后再开启本机调用".into(),
-                &mut forwarding_warning,
-            )?;
+        } else if req.enabled || api_key_opt.is_some() {
+            let resolved_api_key = match api_key_opt {
+                Some(secret) => Some(secret),
+                None if req.enabled => match saved_record.as_ref().and_then(record_admin_creds) {
+                    Some((url, key)) => issue_forwarding_key(url, key).await,
+                    None => None,
+                },
+                None => None,
+            };
+            if let Some(api_key) = resolved_api_key {
+                let add_req = AddPeerRequest {
+                    id: req.id.clone(),
+                    name: name.clone(),
+                    zone: req.zone,
+                    env: env_opt,
+                    inference_url: inference_url.clone(),
+                    admin_url: admin_url_opt,
+                    admin_key: None,
+                    api_key,
+                    proxy: proxy_opt,
+                    extra_roots: Vec::new(),
+                    allow_insecure_http: req.allow_insecure_http
+                        || inference_url.starts_with("http://"),
+                    enabled: req.enabled,
+                };
+                if let Err(err) = local_admin.add_peer(&add_req).await {
+                    warn_or_err(err.to_string(), &mut forwarding_warning)?;
+                }
+            } else if req.enabled {
+                warn_or_err(
+                    "未能自动获取远程服务器的 AI 调用密钥，请填写 AI 调用密钥后再开启本机调用"
+                        .into(),
+                    &mut forwarding_warning,
+                )?;
+            }
+        } else if !touched_desktop {
+            return Err(format!("未找到远程服务器 {}", req.id));
         }
     } else if !touched_desktop {
         return Err(format!("未找到远程服务器 {}", req.id));
@@ -680,7 +696,7 @@ pub async fn handle_update_remote_server(
     req: UpdateRemoteServerRequest,
     tx: &UnboundedSender<Update>,
 ) {
-    match update_remote_server(&rt.data_dir, &rt.local_admin, req).await {
+    match update_remote_server(&rt.data_dir, rt.local_admin.as_ref(), req).await {
         Ok(outcome) => {
             rt.managed_nodes = outcome.managed_nodes;
             if let Some(entry) = outcome.health {
@@ -688,8 +704,21 @@ pub async fn handle_update_remote_server(
             }
             rt.refresh_local_peers().await;
             rt.emit_workspace_state(tx);
-            if rt.active_workspace.is_local() {
-                push_runtime_views(&rt.admin, tx).await;
+            if rt.active_workspace.is_local()
+                && let Some(admin) = rt.active_admin().cloned()
+            {
+                push_runtime_views(&admin, tx).await;
+                invalidate_quota_stamp(&rt.last_quota_fetch);
+                spawn_quota_refresh(
+                    admin,
+                    tx.clone(),
+                    Arc::clone(&rt.quota_in_flight),
+                    Arc::clone(&rt.last_quota_fetch),
+                    (Arc::clone(&rt.workspace_gen), rt.current_gen()),
+                    false,
+                    false,
+                    true,
+                );
             }
             let msg = match outcome.forwarding_warning {
                 Some(warn) => format!(
@@ -711,12 +740,15 @@ pub async fn handle_probe_peer(
     id: String,
     tx: &UnboundedSender<Update>,
 ) {
+    let Some(admin) = rt.require_active_admin(tx) else {
+        return;
+    };
     let _ = tx.send(Update::RemoteServerProbing {
         id: id.clone(),
         testing: true,
     });
     rt.wake_ui();
-    match rt.admin.probe_peer(&id).await {
+    match admin.probe_peer(&id).await {
         Ok(info) => {
             if rt.active_workspace.is_local()
                 && let Some(rec) = rt.managed_nodes.iter().find(|r| r.id == id).cloned()
@@ -733,7 +765,7 @@ pub async fn handle_probe_peer(
                 rt.refresh_local_peers().await;
                 rt.emit_workspace_state(tx);
             }
-            push_runtime_views(&rt.admin, tx).await;
+            push_runtime_views(&admin, tx).await;
         }
         Err(e) => {
             let _ = tx.send(Update::Error(e.to_string()));

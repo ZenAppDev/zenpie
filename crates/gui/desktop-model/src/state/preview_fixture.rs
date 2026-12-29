@@ -3,14 +3,15 @@ pub mod data;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use serde_json::json;
 use zenpie_api::{
-    BillingMode, ContextBreakdownDto, ContextItemDto, ContextPartDto, KeySummary, McpServerInfo,
-    ModelPolicyDto, NetworkZone, PeerInfo, ReflectedToolInfo, RouterStatus,
-    Status as GatewayStatus, StorageStats, SyncConfigDto, SyncStatus, TraceDetailDto, UsagePurpose,
-    UsageStatusDto, UsageTraceSummaryDto, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
+    ADMIN_PROTOCOL_VERSION, BillingMode, ContextBreakdownDto, ContextItemDto, ContextPartDto,
+    GatewayCapabilities, KeySummary, McpServerInfo, ModelPolicyDto, NetworkZone, PeerInfo,
+    ReflectedToolInfo, RouterStatus, Status as GatewayStatus, StorageStats, SyncConfigDto,
+    SyncStatus, TraceDetailDto, UsagePurpose, UsageStatusDto, UsageTraceSummaryDto, WebSearchMode,
+    WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_decl::{Assignment, LoadMode, PageLayout, Targets};
+use zenpie_x::json::json;
 use zenpie_x::ota::{OtaStatus, ReleaseOffer, UpdateState};
 
 use super::LiveMatrix;
@@ -18,6 +19,9 @@ use super::usage_state::LiveUsageState;
 use crate::agent_labels::{AgentAuthDelivery, AgentCapabilities, AgentModelSupport};
 use crate::agent_sync::{
     AgentOwnershipMode, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
+};
+use crate::local_gateway::{
+    LocalGatewayAvailability, LocalGatewayLocation, LocalGatewaySource,
 };
 use crate::matrix::{Capability, MatrixRow};
 use crate::prefs::DesktopPrefs;
@@ -280,10 +284,20 @@ pub fn preview_live_matrix(page: &PageId, drawer: bool) -> (LiveMatrix, Vec<Capa
     let (local_plugins, remote_catalog) = preview_plugins();
     let ver = env!("CARGO_PKG_VERSION");
     let now_secs = zenpie_x::now_unix_secs();
+    let capabilities_dto = GatewayCapabilities {
+        protocol_version: ADMIN_PROTOCOL_VERSION,
+        gateway_os: std::env::consts::OS.into(),
+        gateway_arch: std::env::consts::ARCH.into(),
+        host_local_fs: true,
+        ota_supported: true,
+        sync_supported: true,
+        plugins_supported: true,
+    };
     let status = GatewayStatus {
         version: s(ver),
         instance_id: s("inst_local_preview"),
         zone: NetworkZone::Local,
+        capabilities: capabilities_dto.clone(),
         inference_addr: s("127.0.0.1:3625"),
         admin_addr: s("127.0.0.1:3626"),
         uptime_secs: 7_420,
@@ -382,6 +396,11 @@ pub fn preview_live_matrix(page: &PageId, drawer: bool) -> (LiveMatrix, Vec<Capa
     };
     let pool_len = prov.keypools.len();
     let live = LiveMatrix {
+        local_gateway: LocalGatewayAvailability::Available(LocalGatewayLocation {
+            path: PathBuf::from("~/.zenpie/bin/zenpie"),
+            source: LocalGatewaySource::HomeBin,
+        }),
+        gateway_capabilities: capabilities_dto,
         local_connection: local_conn,
         local_version: Some(s(ver)),
         workspace_servers: vec![WorkspaceServerSummary {
@@ -466,7 +485,8 @@ pub fn preview_live_matrix(page: &PageId, drawer: bool) -> (LiveMatrix, Vec<Capa
             allowed_envs: sv(&["prod"]),
         }],
         logs: tel.logs,
-        log_files: tel.log_files,
+        gateway_log_files: tel.log_files,
+        gui_log_files: Vec::new(),
         selected_log_file: Some(s("zenpie-2026-12-11.jsonl")),
         log_tail_content: tel.log_tail,
         traces: tel.traces,
@@ -496,11 +516,18 @@ pub fn preview_live_matrix(page: &PageId, drawer: bool) -> (LiveMatrix, Vec<Capa
         pipeline,
         protocol,
         autostart: true,
-        ota: Some(OtaSnapshot {
+        gui_ota: Some(OtaSnapshot {
+            prefs: UpdatePreferences::default(),
+            state: UpdateState::Available(ota_offer.clone()),
+            status: OtaStatus::default(),
+            topbar_hint: Some(s("客户端可更新 v0.3.0")),
+            auto_disabled: false,
+        }),
+        gateway_ota: Some(OtaSnapshot {
             prefs: UpdatePreferences::default(),
             state: UpdateState::Available(ota_offer),
             status: OtaStatus::default(),
-            topbar_hint: Some(s("更新可用 v0.3.0")),
+            topbar_hint: Some(s("服务可更新 v0.3.0")),
             auto_disabled: false,
         }),
         local_plugins: Some(local_plugins),

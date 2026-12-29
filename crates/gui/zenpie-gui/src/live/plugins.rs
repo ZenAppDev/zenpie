@@ -2,7 +2,6 @@
 
 use desktop_model::plugins::{ApprovalDialogModel, InstalledPluginRow, PluginHost};
 use desktop_model::session::Command;
-use serde::Deserialize;
 use zenpie_api::CapabilityDiff;
 
 use super::Live;
@@ -170,7 +169,8 @@ impl Live {
     pub fn look_into(&mut self, plugin: &NewPlugin) -> Vec<Command> {
         self.last_request += 1;
         let paused = self.paused(&plugin.id);
-        let asked = paused.map(|p| CapabilityDiff::deserialize(&p.capabilities));
+        let asked =
+            paused.map(|p| zenpie_x::json::from_value::<CapabilityDiff>(p.capabilities.clone()));
         let unreadable = matches!(asked, Some(Err(_)));
         let paused = asked.is_some();
         self.getting = Some(Getting {

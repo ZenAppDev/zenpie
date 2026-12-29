@@ -399,6 +399,27 @@ function DesktopShell() {
     let stop: (() => void) | undefined;
     let gone = false;
     void bridge
+      .onNavigate((nav) => {
+        const p = nav.page?.toLowerCase();
+        if (!p) return;
+        if (p === 'agents') setTab('agents');
+        else if (p === 'tools' || p === 'ext' || p === 'matrix' || p === 'mcp' || p === 'skills') setTab('ext');
+        else if (p === 'models' || p === 'vendors' || p === 'prov') setTab('prov');
+        else if (p === 'live' || p === 'requests') setTab('live');
+        else if (p === 'usage' || p === 'use') setTab('use');
+        else if (p === 'settings' || p === 'set' || p === 'plugins') setTab('set');
+      })
+      .then((fn) => (gone ? fn() : (stop = fn)));
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void bridge
       .onDrag((event) => {
         if (activeWorkspaceRef.current !== 'local') {
           setDropping(false);
@@ -659,34 +680,58 @@ function DesktopShell() {
         <main className="flex min-h-0 flex-1 flex-col">
           {snapshot.service === 'stopped' || snapshot.service === 'disconnected' ? (
             <div className="shrink-0 px-7 pt-3">
-              <Notice
-                tone="danger"
-                action={
-                  isRemote ? (
+              {!isRemote &&
+              snapshot.workspace.localGateway &&
+              snapshot.workspace.localGateway.status !== 'available' ? (
+                <Notice
+                  tone="warn"
+                  action={
                     <Button
                       size="sm"
                       variant="secondary"
-                      data-t="switch-local-banner"
+                      data-t="install-local-gateway"
+                      loading={snapshot.workspace.localGateway.status === 'installing'}
                       className="-my-1.5"
-                      onClick={() => handleSelectWorkspace('local')}
+                      onClick={() => apply(bridge.installLocalGateway())}
                     >
-                      切回本机
+                      {snapshot.workspace.localGateway.status === 'installing' ? '正在安装…' : '安装本地网关'}
                     </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      data-t="restart-daemon"
-                      className="-my-1.5"
-                      onClick={() => void bridge.restartDaemon()}
-                    >
-                      启动
-                    </Button>
-                  )
-                }
-              >
-                {isRemote ? '远程网关连接已断开，请检查节点状态或切回本机' : '后台服务未运行'}
-              </Notice>
+                  }
+                >
+                  {snapshot.workspace.localGateway.status === 'install_failed'
+                    ? `本地网关安装失败：${snapshot.workspace.localGateway.error ?? '请重试'}`
+                    : '未检测到本地 zenpie 网关，安装后即可在离线/本机模式下运行'}
+                </Notice>
+              ) : (
+                <Notice
+                  tone="danger"
+                  action={
+                    isRemote ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        data-t="switch-local-banner"
+                        className="-my-1.5"
+                        onClick={() => handleSelectWorkspace('local')}
+                      >
+                        切回本机
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        data-t="restart-daemon"
+                        className="-my-1.5"
+                        onClick={() => void bridge.restartDaemon()}
+                      >
+                        启动
+                      </Button>
+                    )
+                  }
+                >
+                  {isRemote ? '远程网关连接已断开，请检查节点状态或切回本机' : '后台服务未运行'}
+                </Notice>
+              )}
             </div>
           ) : null}
           {activeTab === 'ext' ? (
@@ -782,8 +827,9 @@ function DesktopShell() {
                   onProbeRemote={(args) => bridge.workspaceProbeRemote(args).then(commitSnapshot)}
                   onConnectRemote={(args) => bridge.workspaceConnectRemote(args).then(commitSnapshot)}
                   onOtaCheck={() => apply(bridge.otaCheck())}
-                  onOtaDownload={() => apply(bridge.otaDownload())}
-                  onOtaApply={() => apply(bridge.otaApply())}
+                  onOtaDownload={(target) => apply(bridge.otaDownload(target))}
+                  onOtaApply={(target) => apply(bridge.otaApply(target))}
+                  onInstallLocalGateway={() => apply(bridge.installLocalGateway())}
                   onOpenExternalUrl={(url) => void bridge.openExternalUrl(url)}
                   onSyncAction={(action) => apply(bridge.syncAction(action))}
                   onSavePrefs={(patch) => apply(bridge.prefsSave(patch))}

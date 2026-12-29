@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::fs::{self, OpenOptions};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -7,10 +9,11 @@ use zenpie_api::{
     PluginUiDescribe, StatusView,
 };
 use zenpie_decl::PageLayout;
+use zenpie_x::logging::ClearLogsSummary;
 use zenpie_x::ota::UpdateState;
 
 pub use super::runtime_views::{
-    push_monitor_views, push_runtime_views, push_runtime_views_scoped, spawn_external_skills_scan,
+    push_monitor_views, push_runtime_views, spawn_external_skills_scan,
 };
 use super::{LiveAgentRow, Update};
 use crate::client::AdminClient;
@@ -152,61 +155,71 @@ pub async fn snapshot(admin: &AdminClient, matrix: &Matrix) -> Result<Update, St
     Ok(Update::Snapshot(caps, rows, agents, reflected_tools))
 }
 
-pub fn merge_log_files(
-    remote: Vec<LogFileInfo>,
-    local: Vec<zenpie_x::logging::LogFileEntry>,
-) -> Vec<LogFileInfo> {
-    let mut by_name: BTreeMap<String, LogFileInfo> =
-        remote.into_iter().map(|i| (i.name.clone(), i)).collect();
-    for entry in local {
-        let info = LogFileInfo {
-            name: entry.name.clone(),
+pub fn is_gui_log_filename(name: &str) -> bool {
+    name.starts_with("zenpie-gui") || name.starts_with("zenpie-tray")
+}
+
+pub fn list_gui_log_files(logs_dir: &Path) -> Vec<LogFileInfo> {
+    zenpie_x::logging::list_log_files(logs_dir)
+        .into_iter()
+        .filter(|entry| is_gui_log_filename(&entry.name))
+        .map(|entry| LogFileInfo {
+            name: entry.name,
             path: entry.path.display().to_string(),
             size_bytes: entry.size_bytes,
             modified_at: entry.modified_at,
-        };
-        match by_name.get_mut(&entry.name) {
-            Some(existing)
-                if info.modified_at > existing.modified_at
-                    || (info.modified_at == existing.modified_at
-                        && info.size_bytes > existing.size_bytes) =>
-            {
-                *existing = info;
-            }
-            None => {
-                by_name.insert(entry.name, info);
-            }
-            _ => {}
+        })
+        .collect()
+}
+
+pub fn read_gui_log_tail(logs_dir: &Path, file: &str, max_lines: usize) -> io::Result<String> {
+    if !is_gui_log_filename(file) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "仅允许读取桌面端日志文件",
+        ));
+    }
+    zenpie_x::logging::read_log_tail(logs_dir, Path::new(file), max_lines)
+}
+
+pub fn clear_gui_log_files(logs_dir: &Path) -> io::Result<ClearLogsSummary> {
+    let mut summary = ClearLogsSummary::default();
+    if !logs_dir.exists() {
+        return Ok(summary);
+    }
+    let today_suffix = format!(
+        ".{}.log",
+        zenpie_x::local_time::local_ymd_string(zenpie_x::now_unix_secs())
+    );
+    for entry in zenpie_x::logging::list_log_files(logs_dir) {
+        if !is_gui_log_filename(&entry.name) {
+            continue;
+        }
+        let removed = !entry.name.ends_with(&today_suffix)
+            && match fs::remove_file(&entry.path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => false,
+            };
+        if removed {
+            summary.removed_files += 1;
+            summary.freed_bytes = summary.freed_bytes.saturating_add(entry.size_bytes);
+        } else if entry.size_bytes > 0
+            && OpenOptions::new()
+                .write(true)
+                .open(&entry.path)
+                .and_then(|f| f.set_len(0))
+                .is_ok()
+        {
+            summary.truncated_files += 1;
+            summary.freed_bytes = summary.freed_bytes.saturating_add(entry.size_bytes);
         }
     }
-    let mut out: Vec<LogFileInfo> = by_name.into_values().collect();
-    out.sort_by(|a, b| {
-        b.modified_at
-            .cmp(&a.modified_at)
-            .then_with(|| b.name.cmp(&a.name))
-    });
-    out
+    Ok(summary)
 }
 
-pub async fn load_workspace_log_files(
-    admin: &AdminClient,
-    local_logs_dir: Option<&Path>,
-) -> Vec<LogFileInfo> {
-    let remote = admin.log_files().await.unwrap_or_default();
-    let local = match local_logs_dir {
-        Some(logs_dir) => {
-            let dir = logs_dir.to_path_buf();
-            tokio::task::spawn_blocking(move || zenpie_x::logging::list_log_files(&dir))
-                .await
-                .unwrap_or_default()
-        }
-        None => Vec::new(),
-    };
-    merge_log_files(remote, local)
-}
-
-pub fn list_local_only_log_files(logs_dir: &Path) -> Vec<LogFileInfo> {
-    merge_log_files(Vec::new(), zenpie_x::logging::list_log_files(logs_dir))
+pub async fn load_gateway_log_files(admin: &AdminClient) -> Vec<LogFileInfo> {
+    admin.log_files().await.unwrap_or_default()
 }
 
 pub fn open_directory_in_explorer(dir: &Path) -> Result<(), String> {
@@ -216,12 +229,15 @@ pub fn open_directory_in_explorer(dir: &Path) -> Result<(), String> {
 }
 
 fn parse_status_view_owned(
-    mut raw: serde_json::Value,
+    mut raw: zenpie_x::json::Value,
     fallback: Option<&StatusView>,
 ) -> Option<StatusView> {
     if let Some(nested) = raw
         .as_object_mut()
-        .filter(|m| m.get("status").is_some_and(serde_json::Value::is_object))
+        .filter(|m| {
+            m.get("status")
+                .is_some_and(zenpie_x::json::Value::is_object)
+        })
         .and_then(|m| m.remove("status"))
         && let Ok(view) = zenpie_x::json::from_value::<StatusView>(nested)
         && (view.summary.is_some() || !view.items.is_empty() || !view.notices.is_empty())
@@ -239,17 +255,20 @@ fn parse_status_view_owned(
     fallback.cloned()
 }
 
-pub fn build_plugin_action_call(action_id: &str, payload: serde_json::Value) -> serde_json::Value {
+pub fn build_plugin_action_call(
+    action_id: &str,
+    payload: zenpie_x::json::Value,
+) -> zenpie_x::json::Value {
     match payload {
-        serde_json::Value::Object(mut map) => {
+        zenpie_x::json::Value::Object(mut map) => {
             map.insert(
                 "action".into(),
-                serde_json::Value::String(action_id.to_string()),
+                zenpie_x::json::Value::String(action_id.to_string()),
             );
-            serde_json::Value::Object(map)
+            zenpie_x::json::Value::Object(map)
         }
-        serde_json::Value::Null => serde_json::json!({ "action": action_id }),
-        other => serde_json::json!({ "action": action_id, "payload": other }),
+        zenpie_x::json::Value::Null => zenpie_x::json::json!({ "action": action_id }),
+        other => zenpie_x::json::json!({ "action": action_id, "payload": other }),
     }
 }
 
@@ -261,8 +280,8 @@ pub async fn fetch_plugin_ui(
     admin: &AdminClient,
     plugin_id: &str,
 ) -> (Option<PluginUiDescribe>, Option<StatusView>, Option<String>) {
-    let desc_args = serde_json::json!({ "module": "default" });
-    let render_args = serde_json::json!({ "module": "default", "query": {} });
+    let desc_args = zenpie_x::json::json!({ "module": "default" });
+    let render_args = zenpie_x::json::json!({ "module": "default", "query": {} });
     let (describe_res, render_res) = tokio::join!(
         admin.plugin_ui_call(plugin_id, "describe", &desc_args),
         admin.plugin_ui_call(plugin_id, "render-view", &render_args),
@@ -301,7 +320,9 @@ pub async fn fetch_agent_rows(admin: &AdminClient) -> Vec<LiveAgentRow> {
     rows
 }
 
-pub fn rules_snapshot_from_dto(dto: AgentRulesDto) -> crate::agent_sync::GlobalRulesSnapshot {
+pub fn rules_snapshot_from_dto(
+    dto: AgentRulesDto,
+) -> crate::agent_sync::GlobalRulesSnapshot {
     let bytes = dto.content.len();
     crate::agent_sync::GlobalRulesSnapshot {
         path: PathBuf::from("~/.zenpie/config/AGENTS.md"),
@@ -317,32 +338,36 @@ pub async fn push_global_rules(admin: &AdminClient, tx: &UnboundedSender<Update>
     }
 }
 
-pub fn manual_ota_check_feedback(state: &UpdateState, auto_downloading: bool) -> Option<Update> {
+pub fn manual_ota_check_feedback(
+    label: &str,
+    state: &UpdateState,
+    auto_downloading: bool,
+) -> Option<Update> {
     match state {
-        UpdateState::UpToDate => Some(Update::Notice(format!(
-            "当前已是最新版本 v{}",
-            env!("CARGO_PKG_VERSION")
-        ))),
+        UpdateState::UpToDate => Some(Update::Notice(format!("{label}已是最新版本"))),
         UpdateState::Available(offer) => {
-            let label = if offer.is_prerelease {
+            let kind = if offer.is_prerelease {
                 "预发布版本"
             } else {
                 "新版本"
             };
             Some(Update::Notice(if auto_downloading {
-                format!("发现{label} v{}，正在后台自动下载…", offer.version)
+                format!("发现{label}{kind} v{}，正在后台自动下载…", offer.version)
             } else {
-                format!("发现{label} v{}，可前往设置页下载更新", offer.version)
+                format!("发现{label}{kind} v{}，可前往设置页下载更新", offer.version)
             }))
         }
-        UpdateState::Failed(err) => Some(Update::Error(format!("检查更新失败：{err}"))),
+        UpdateState::Failed(err) => Some(Update::Error(format!("检查{label}更新失败：{err}"))),
         UpdateState::Ready(prep) => Some(Update::Notice(format!(
-            "更新包 v{} 已校验就绪，点击「立即重启更新」应用",
+            "{label}更新包 v{} 已校验就绪，点击「立即重启更新」应用",
             prep.version
         ))),
         UpdateState::Downloading { version } => {
-            Some(Update::Notice(format!("正在下载并校验更新 v{version}…")))
+            Some(Update::Notice(format!("正在下载并校验{label} v{version}…")))
         }
+        UpdateState::Applying { version } => Some(Update::Notice(format!(
+            "正在应用{label}更新 v{version}，请稍候…"
+        ))),
         UpdateState::Idle | UpdateState::Checking => None,
     }
 }

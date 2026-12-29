@@ -11,11 +11,14 @@ use desktop_model::matrix::paste::{
 };
 use desktop_model::session::Command;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use tokio::sync::oneshot;
-use zenpie_agent::{AdoptConflictPolicy, ImportSkillFilesRequest, read_skill_folder_files};
-use zenpie_api::{RepositorySkillsDto, SkillReviewDto};
+use zenpie_abi::json::Value;
+use zenpie_api::{
+    AdoptConflictPolicy, ImportSkillFilesRequest, RepositorySkillsDto, SkillReviewDto,
+};
 use zenpie_decl::{LoadMode, Targets};
+use zenpie_x::json::json;
+use zenpie_x::skill_folder::read_skill_folder_files;
 
 use super::AppActor;
 use crate::add::bundle::{Bundle, keep};
@@ -112,7 +115,6 @@ impl AppActor {
         let (reply, answer) = std::sync::mpsc::channel();
         self.send_commands(vec![Command::ReadSkillMarkdown {
             skill_id: id.into(),
-            rel_path_hint: None,
             reply,
         }]);
         tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
@@ -176,7 +178,7 @@ impl AppActor {
             .collect();
         let there = tauri::async_runtime::spawn_blocking(move || {
             let names: Vec<&str> = named.iter().map(String::as_str).collect();
-            zenpie_agent::programs_on_this_machine(&names)
+            zenpie_x::process::programs_on_this_machine(&names)
         });
         let there = there.await.map_err(|e| e.to_string())?;
 

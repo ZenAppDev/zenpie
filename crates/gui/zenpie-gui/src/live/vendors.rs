@@ -10,11 +10,12 @@ use desktop_model::hub::{
 use desktop_model::model_names::agent_title;
 use desktop_model::plugins::PluginHost;
 use desktop_model::session::{Command, LiveAgentRow};
-use serde_json::json;
 use zenpie_api::{
     AddPoolKeyRequest, FieldKind, PoolKeyStatus, ProviderDescriptorInfo, ProviderModelFetchStatus,
-    ProviderModelsEntry, UpdateProviderModelsSelectionRequest,
+    ProviderModelsEntry, ProviderQuotaSnapshot, ProviderQuotaStatus,
+    UpdateProviderModelsSelectionRequest,
 };
+use zenpie_x::json::json;
 
 use super::plugins::{ANY_ADDRESS, NewPlugin};
 use super::{Live, PENDING_FOR, Target};
@@ -67,6 +68,16 @@ pub struct Quota {
     pub plan: Option<String>,
     pub balance_text: Option<String>,
     pub windows: Vec<QuotaWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteQuotaRow {
+    pub node_id: String,
+    pub node_name: String,
+    pub plugin: String,
+    pub id: String,
+    pub name: String,
+    pub quota: Quota,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,78 +338,48 @@ impl Live {
         let quota = self
             .quotas
             .iter()
-            .find(|q| q.plugin_id == at.plugin && q.provider_id == at.id)?
+            .find(|q| {
+                q.node_id.is_none() && q.plugin_id == at.plugin && q.provider_id == at.id
+            })?
             .quota
             .as_ref()?;
+        project_quota_snapshot(quota)
+    }
 
-        let windows: Vec<QuotaWindow> = quota
-            .windows
+    pub fn remote_quota_rows(&self) -> Vec<RemoteQuotaRow> {
+        self.quotas
             .iter()
-            .filter_map(|w| {
-                let used = w.usage_percent.map(|u| u.clamp(0., 100.));
-                let remaining = used.map(|u| (100. - u).clamp(0., 100.));
-                let name = w.name.trim().to_string();
-                if used.is_none() && name.is_empty() {
-                    return None;
-                }
-                Some(QuotaWindow {
+            .filter(|q| q.status == ProviderQuotaStatus::Ok)
+            .filter_map(|entry| {
+                let node_id = entry
+                    .node_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?
+                    .to_string();
+                let node_name = entry
+                    .node_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| node_id.clone());
+                let quota = project_quota_snapshot(entry.quota.as_ref()?)?;
+                let name = if !entry.label.trim().is_empty() {
+                    entry.label.trim().to_string()
+                } else {
+                    entry.provider_id.clone()
+                };
+                Some(RemoteQuotaRow {
+                    node_id,
+                    node_name,
+                    plugin: entry.plugin_id.clone(),
+                    id: entry.provider_id.clone(),
                     name,
-                    used,
-                    remaining,
-                    resets_at: w.resets_at.clone().filter(|s| !s.trim().is_empty()),
-                    aside: w.aside,
+                    quota,
                 })
             })
-            .collect();
-
-        let balance_text = quota
-            .display
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| {
-                let unit = quota.currency.as_deref().unwrap_or_default().trim();
-                let left = quota.balance?;
-                Some(format!("{unit}{left:.2}").trim().to_string())
-            });
-
-        let plan = quota
-            .plan
-            .as_deref()
-            .or(quota.tier.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-
-        let tightest = windows
-            .iter()
-            .filter(|w| !w.aside)
-            .filter_map(|w| Some((w.used?, w.name.as_str())))
-            .max_by(|a, b| a.0.total_cmp(&b.0));
-
-        if let Some((used, window)) = tightest {
-            let remaining = (100. - used).clamp(0., 100.);
-            let text = match window {
-                "" => format!("剩余 {remaining:.0}%"),
-                name => format!("剩余 {remaining:.0}% · {name}"),
-            };
-            return Some(Quota {
-                used: Some(used),
-                text,
-                plan,
-                balance_text,
-                windows,
-            });
-        }
-        let text = balance_text.clone()?;
-        Some(Quota {
-            used: None,
-            text,
-            plan,
-            balance_text,
-            windows,
-        })
+            .collect()
     }
 
     /// The agents whose model comes from this vendor.
@@ -838,4 +819,75 @@ fn free_id(from: &str, taken: &BTreeSet<&str>) -> String {
         .chain((2..).map(|n| format!("{slug}-{n}")))
         .find(|id| !taken.contains(id.as_str()))
         .unwrap_or_default()
+}
+
+fn project_quota_snapshot(quota: &ProviderQuotaSnapshot) -> Option<Quota> {
+    let windows: Vec<QuotaWindow> = quota
+        .windows
+        .iter()
+        .filter_map(|w| {
+            let used = w.usage_percent.map(|u| u.clamp(0., 100.));
+            let remaining = used.map(|u| (100. - u).clamp(0., 100.));
+            let name = w.name.trim().to_string();
+            if used.is_none() && name.is_empty() {
+                return None;
+            }
+            Some(QuotaWindow {
+                name,
+                used,
+                remaining,
+                resets_at: w.resets_at.clone().filter(|s| !s.trim().is_empty()),
+                aside: w.aside,
+            })
+        })
+        .collect();
+
+    let balance_text = quota
+        .display
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            let unit = quota.currency.as_deref().unwrap_or_default().trim();
+            let left = quota.balance?;
+            Some(format!("{unit}{left:.2}").trim().to_string())
+        });
+
+    let plan = quota
+        .plan
+        .as_deref()
+        .or(quota.tier.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let tightest = windows
+        .iter()
+        .filter(|w| !w.aside)
+        .filter_map(|w| Some((w.used?, w.name.as_str())))
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+
+    if let Some((used, window)) = tightest {
+        let remaining = (100. - used).clamp(0., 100.);
+        let text = match window {
+            "" => format!("剩余 {remaining:.0}%"),
+            name => format!("剩余 {remaining:.0}% · {name}"),
+        };
+        return Some(Quota {
+            used: Some(used),
+            text,
+            plan,
+            balance_text,
+            windows,
+        });
+    }
+    let text = balance_text.clone()?;
+    Some(Quota {
+        used: None,
+        text,
+        plan,
+        balance_text,
+        windows,
+    })
 }

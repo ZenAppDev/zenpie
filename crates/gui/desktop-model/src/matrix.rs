@@ -5,19 +5,28 @@ pub mod tool_groups;
 
 use std::collections::BTreeSet;
 
-use serde_json::{Value, json};
-use zenpie_api::{MatrixCapability, MatrixRowDto, PeerHealth, PeerInfo, ReflectedToolInfo};
-use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
+use zenpie_api::{MatrixCapability, MatrixRowDto, ReflectedToolInfo};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use zenpie_api::{PeerHealth, PeerInfo};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use zenpie_decl::assignments_of;
+use zenpie_decl::{Assignment, Targets};
+use zenpie_x::json::{Value, json};
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use self::catalog::non_empty_or;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use self::tool_groups::plugin_tools_for;
 use crate::client::AdminClient;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub use tool_groups::{
-    ActiveMcpCapability, DETACHED_PLUGIN_SUFFIX, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX,
-    active_mcp_capabilities, find_peer_service, friendly_tool_plugin_label, mcp_rows_with_servers,
+    DETACHED_PLUGIN_SUFFIX, REMOVED_PEER_SUFFIX, active_mcp_capabilities,
+    peer_service_assignment_id, strip_detached_plugin_suffix,
+};
+pub use tool_groups::{
+    PEER_PREFIX, TOOL_PREFIX, find_peer_service, friendly_tool_plugin_label,
     merge_tool_assignments, parse_peer_service_assignment_id, peer_display_name,
-    peer_service_assignment_id, reflected_tool_plugin_id, reflected_tool_summary,
-    strip_detached_plugin_suffix, strip_removed_peer_suffix, tool_plugin_id,
+    reflected_tool_plugin_id, reflected_tool_summary, strip_removed_peer_suffix, tool_plugin_id,
     unified_tool_assignment_id,
 };
 
@@ -82,47 +91,15 @@ impl MatrixFilter {
             Self::Unassigned => "未分配工具",
         }
     }
-    pub const fn as_key(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Unhealthy => "unhealthy",
-            Self::Unassigned => "unassigned",
-        }
-    }
 }
 
-pub fn default_assignment(id: &str, label: &str) -> Assignment {
-    Assignment {
-        id: id.into(),
-        label: label.into(),
-        enabled: true,
-        targets: Targets::Global,
-        load_mode: LoadMode::Static,
-    }
-}
-
-pub fn unassigned(id: &str, label: &str) -> Assignment {
-    Assignment {
-        enabled: !(id.starts_with(TOOL_PREFIX) || id.starts_with(PEER_PREFIX)),
-        ..default_assignment(id, label)
-    }
-}
-
-pub(super) fn assignment_for_entry(
-    assigned: &[Assignment],
-    id: &str,
-    fallback_label: &str,
-    missing: fn(&str, &str) -> Assignment,
-) -> Assignment {
-    match assigned.iter().find(|a| a.id == id) {
-        Some(a) if a.label.trim().is_empty() => Assignment {
-            label: fallback_label.into(),
-            ..a.clone()
-        },
-        Some(a) => a.clone(),
-        None => missing(id, fallback_label),
-    }
-}
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub use zenpie_api::{
+    assignment_for_entry, default_assignment, unassigned_assignment as unassigned,
+};
+pub use zenpie_api::{
+    canonical_matrix_agent_id as canonical_agent_id, is_agent_enabled_on_assignment,
+};
 
 fn norm_agents(agents: &[String]) -> BTreeSet<String> {
     agents
@@ -130,22 +107,6 @@ fn norm_agents(agents: &[String]) -> BTreeSet<String> {
         .map(|a| canonical_agent_id(a))
         .filter(|a| !a.is_empty())
         .collect()
-}
-
-pub fn canonical_agent_id(raw: &str) -> String {
-    let t = raw.trim();
-    t.strip_prefix("agent-").unwrap_or(t).to_ascii_lowercase()
-}
-
-pub fn is_agent_enabled_on_assignment(assignment: &Assignment, agent_id: &str) -> bool {
-    let needle = canonical_agent_id(agent_id);
-    assignment.enabled
-        && !needle.is_empty()
-        && match &assignment.targets {
-            Targets::Global => true,
-            Targets::Specific { agents } => agents.iter().any(|a| canonical_agent_id(a) == needle),
-            _ => false,
-        }
 }
 
 pub fn assignment_is_unassigned(assignment: &Assignment, known_agents: &[String]) -> bool {
@@ -240,9 +201,9 @@ pub fn apply_column_bulk_toggle(
         .collect()
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn build_mcp_extra_rows(
     plugin_id: &str,
-    server_ids: &BTreeSet<&str>,
     assigned: &[Assignment],
     peers: &[PeerInfo],
     reflected: &[ReflectedToolInfo],
@@ -274,10 +235,7 @@ fn build_mcp_extra_rows(
         let cid = unified_tool_assignment_id(t_pid);
         let matching: Vec<&Assignment> = assigned
             .iter()
-            .filter(|a| {
-                tool_plugin_id(&a.id) == Some(*t_pid)
-                    || (!server_ids.contains(a.id.as_str()) && tools.iter().any(|t| t.name == a.id))
-            })
+            .filter(|a| tool_plugin_id(&a.id) == Some(*t_pid))
             .collect();
         let prefer = tools.len() > 1 || matching.iter().any(|a| a.id.contains("::"));
         out.push(mk(merge_tool_assignments(&cid, &label, &matching, prefer)));
@@ -323,9 +281,6 @@ fn build_mcp_extra_rows(
     }
     let mut seen_peer = BTreeSet::new();
     for peer in peers.iter().filter(|p| p.enabled) {
-        let legacy = assigned
-            .iter()
-            .find(|a| a.id == format!("{PEER_PREFIX}{}", peer.id) && a.enabled);
         for svc in &peer.mcp_services {
             let sid = svc.id.trim();
             if sid.is_empty() {
@@ -341,16 +296,7 @@ fn build_mcp_extra_rows(
                     label: non_empty_or(strip_removed_peer_suffix(&x.label), lbl).into(),
                     ..x.clone()
                 },
-                None => match legacy {
-                    None => unassigned(&row_id, lbl),
-                    Some(l) => Assignment {
-                        id: row_id,
-                        label: lbl.into(),
-                        enabled: l.enabled,
-                        targets: l.targets.clone(),
-                        load_mode: l.load_mode,
-                    },
-                },
+                None => unassigned(&row_id, lbl),
             };
             out.push(mk(a));
         }
@@ -380,6 +326,7 @@ fn build_mcp_extra_rows(
     out
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn rows_with_peers_and_tools(
     capability: Capability,
     plugin_id: &str,
@@ -411,10 +358,8 @@ pub fn rows_with_peers_and_tools(
         })
         .collect();
     if capability == Capability::Mcp {
-        let sids: BTreeSet<&str> = entries.iter().map(|&(id, _)| id).collect();
         rows.extend(build_mcp_extra_rows(
             plugin_id,
-            &sids,
             &assigned,
             peers,
             reflected_tools,

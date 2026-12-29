@@ -4,27 +4,25 @@ mod provider_router;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     AddMcpServerRequest, AddPoolKeyRequest, HubMcpPrepareAddRequest, HubMcpPrepareUpdateRequest,
-    HubProviderStdDeleteRequest, HubProviderStdSaveRequest, HubRouterSaveRequest,
-    McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse, McpOAuthFinishRequest,
-    McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo, PreparedMcpSecretDto,
-    ProviderAuthorizeRequest, ProviderFinishLocalImportRequest, ProviderFinishRequest,
-    RepositorySkillsDto, SearchPage, SkillReviewDto, SkillsConfirmRequest, SkillsDiscoverRequest,
-    SkillsReviewRequest, SkillsSearchRequest, SkillsSummariesRequest, SkillsWarningsRequest,
-    UpdatePoolKeyRequest, mcp_registry as mcp,
+    HubProviderStdDeleteRequest, HubProviderStdSaveRequest, McpOAuthAuthorizeRequest,
+    McpOAuthAuthorizeResponse, McpOAuthFinishRequest, McpOAuthFinishResponse,
+    McpOAuthLogoutResponse, McpServerInfo, PreparedMcpSecretDto, ProviderAuthorizeRequest,
+    ProviderFinishLocalImportRequest, ProviderFinishRequest, RepositorySkillsDto, SearchPage,
+    SkillReviewDto, SkillsConfirmRequest, SkillsDiscoverRequest, SkillsReviewRequest,
+    SkillsSearchRequest, SkillsSummariesRequest, SkillsWarningsRequest, UpdatePoolKeyRequest,
+    mcp_registry as mcp,
 };
+use zenpie_x::json::{Map, Value};
 
 use crate::client::AdminClient;
 
-pub use mcp_oauth::{add_request_from_prepared, update_request_from_prepared};
 pub use provider_router::{
-    CustomProviderPreset, CustomProviderPresetsMeta, ProviderStdInstance, RouterCandidateDraft,
-    RouterRouteDraft, apply_router_settings, describe_supports_custom_instances,
-    parse_custom_provider_presets, provider_std_instances, remove_provider_std_instance,
-    router_aliases_from_settings, router_routes_from_settings, upsert_provider_std_instance,
+    CustomProviderPreset, CustomProviderPresetsMeta, ProviderStdInstance,
+    describe_supports_custom_instances, parse_custom_provider_presets, provider_std_instances,
+    upsert_provider_std_instance,
 };
 
 #[derive(Clone)]
@@ -51,17 +49,6 @@ impl fmt::Debug for PreparedMcpSecret {
 }
 
 impl PreparedMcpSecret {
-    pub fn metadata_json(&self) -> Value {
-        let has_value = self.secret.as_deref().is_some_and(|s| !s.is_empty());
-        json!({
-            "kind": self.kind,
-            "name": self.name,
-            "bearer": self.bearer,
-            "has_value": has_value,
-            "keep_existing": self.existing_pool.is_some() && self.has_existing_secret && !has_value,
-        })
-    }
-
     pub fn to_dto(&self) -> PreparedMcpSecretDto {
         PreparedMcpSecretDto {
             kind: self.kind.clone(),
@@ -169,11 +156,6 @@ pub enum Request {
         plugin_id: String,
         id: String,
     },
-    ValidateAndSaveRouterSettings {
-        plugin_id: String,
-        validate_call: Value,
-        next: Value,
-    },
     SkillsSearch {
         query: String,
         force: bool,
@@ -226,45 +208,6 @@ pub enum Response {
 }
 
 pub type Reply = UnboundedSender<(bool, Result<Response, String>)>;
-
-impl Request {
-    /// Exhaustive 3-bucket locality scope classification for every `hub::Request`.
-    /// Adding a new variant without classifying it is a compile error.
-    pub fn scope(&self) -> crate::session::CommandScope {
-        use crate::session::CommandScope;
-        match self {
-            Self::ProviderFinishLocalImport { .. } => CommandScope::LocalHostOnly,
-            Self::McpSearch(_)
-            | Self::McpPreview(_)
-            | Self::McpConfirm(_)
-            | Self::McpAddManual(_)
-            | Self::McpImportBatch(_)
-            | Self::McpPrepareAndAdd { .. }
-            | Self::McpPrepareAndUpdate { .. }
-            | Self::McpDeleteServer { .. }
-            | Self::McpOAuthAuthorize { .. }
-            | Self::GrantMcpOAuthHostsAndAuthorize { .. }
-            | Self::McpOAuthFinish { .. }
-            | Self::GrantMcpOAuthHostsAndFinish { .. }
-            | Self::McpOAuthLogout { .. }
-            | Self::PluginUiAction { .. }
-            | Self::AddPoolKey { .. }
-            | Self::UpdatePoolKey { .. }
-            | Self::ProviderAuthorize { .. }
-            | Self::ProviderFinish { .. }
-            | Self::GrantProviderHostAndFinish { .. }
-            | Self::SaveProviderStdInstance { .. }
-            | Self::DeleteProviderStdInstance { .. }
-            | Self::ValidateAndSaveRouterSettings { .. }
-            | Self::SkillsSearch { .. }
-            | Self::SkillsDiscover { .. }
-            | Self::SkillsReview { .. }
-            | Self::SkillsConfirm { .. }
-            | Self::SkillsWarnings { .. }
-            | Self::SkillsSummaries { .. } => CommandScope::ContextScoped,
-        }
-    }
-}
 
 pub fn is_mutating(request: &Request) -> bool {
     !matches!(
@@ -430,14 +373,15 @@ fn external_idp_host(input: &str) -> Option<String> {
                         } else {
                             raw.to_string()
                         };
-                        let uri: tokio_tungstenite::tungstenite::http::Uri =
-                            endpoint.trim().parse().ok()?;
-                        let authority = uri.authority()?.as_str();
-                        if uri.scheme_str() != Some("https") || authority.contains('@') {
+                        let parsed = zenpie_x::url::Url::parse(endpoint.trim()).ok()?;
+                        if parsed.scheme() != "https"
+                            || !parsed.username().is_empty()
+                            || parsed.password().is_some()
+                        {
                             return None;
                         }
-                        return uri
-                            .host()
+                        return parsed
+                            .host_str()
                             .filter(|host| !host.is_empty())
                             .map(str::to_ascii_lowercase);
                     }
@@ -724,22 +668,6 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
                 .hub_provider_std_delete(&req)
                 .await
                 .map(|_| Response::Added(format!("已删除自定义接口「{id}」")))
-                .map_err(|e| e.to_string())
-        }
-        Request::ValidateAndSaveRouterSettings {
-            plugin_id,
-            validate_call,
-            next,
-        } => {
-            let req = HubRouterSaveRequest {
-                plugin_id,
-                validate_call,
-                next,
-            };
-            admin
-                .hub_router_save(&req)
-                .await
-                .map(|_| Response::Added("模型路线与默认模型已保存".into()))
                 .map_err(|e| e.to_string())
         }
         Request::SkillsSearch { query, force } => admin

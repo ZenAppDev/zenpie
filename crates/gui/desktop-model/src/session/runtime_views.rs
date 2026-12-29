@@ -74,6 +74,15 @@ pub(super) fn has_active_trace_filter(q: &UsageTracesQuery) -> bool {
         || non_empty(&q.search)
 }
 
+pub(super) fn reset_active_usage_queries() {
+    *active_usage_summary_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = default_usage_summary_query();
+    *active_usage_traces_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 pub(super) fn set_active_usage_traces_query(query: Option<UsageTracesQuery>) {
     *active_usage_traces_slot()
         .lock()
@@ -94,7 +103,7 @@ pub(super) async fn fetch_filtered_traces(
     let Ok(resp) = admin.usage_traces_query(query).await else {
         return Vec::new();
     };
-    let Some(items) = resp.get("items").and_then(serde_json::Value::as_array) else {
+    let Some(items) = resp.get("items").and_then(zenpie_x::json::Value::as_array) else {
         return Vec::new();
     };
     items
@@ -158,7 +167,8 @@ pub async fn federated_traces(admin: &AdminClient, nodes: &[DesktopNodeRecord]) 
             join_set.spawn(async move { (idx, remotes.trace_request(&req_id).await) });
         }
     }
-    let mut linked_by_idx: Vec<Vec<crate::client::NodeTrace>> = vec![Vec::new(); entries.len()];
+    let mut linked_by_idx: Vec<Vec<crate::client::NodeTrace>> =
+        vec![Vec::new(); entries.len()];
     while let Some(res) = join_set.join_next().await {
         if let Ok((idx, linked)) = res
             && let Some(slot) = linked_by_idx.get_mut(idx)
@@ -208,29 +218,21 @@ pub fn build_live_overview(
     }
 }
 
-pub async fn push_runtime_views_scoped(
-    admin: &AdminClient,
-    is_local: bool,
-    tx: &UnboundedSender<Update>,
-) {
-    let summary_query = active_usage_summary_query();
-    if let Ok(dto) = admin
-        .workspace_bootstrap(summary_query.range.as_deref(), summary_query.tz_offset_mins)
-        .await
-    {
-        let _ = apply_bootstrap_dto(admin, dto, is_local, tx).await;
-    }
-}
-
 pub async fn push_runtime_views(admin: &AdminClient, tx: &UnboundedSender<Update>) {
-    // Only workspace-scoped views are safe without an explicit locality flag; App-Local state
-    // (OTA, autostart, CLI, sync) is already populated by local bootstrap/switch.
-    push_runtime_views_scoped(admin, false, tx).await;
+    Box::pin(async move {
+        let summary_query = active_usage_summary_query();
+        if let Ok(dto) = admin
+            .workspace_bootstrap(summary_query.range.as_deref(), summary_query.tz_offset_mins)
+            .await
+        {
+            let _ = Box::pin(apply_bootstrap_dto(admin, dto, tx)).await;
+        }
+    })
+    .await
 }
 
 pub async fn push_monitor_views(
     admin: &AdminClient,
-    is_local: bool,
     nodes: &[DesktopNodeRecord],
     tx: &UnboundedSender<Update>,
 ) -> Option<BTreeSet<String>> {
@@ -242,7 +244,7 @@ pub async fn push_monitor_views(
         .ok()?;
     let need_peer_enrichment =
         traces_query.is_none() && !nodes.is_empty() && traces_have_forwarded_peer_hop(&dto.traces);
-    let active_ids = apply_monitor_dto(dto, is_local, tx);
+    let active_ids = apply_monitor_dto(dto, tx);
     if let Some(q) = traces_query.as_ref() {
         let _ = tx.send(Update::Traces(fetch_filtered_traces(admin, q).await));
     } else if need_peer_enrichment {

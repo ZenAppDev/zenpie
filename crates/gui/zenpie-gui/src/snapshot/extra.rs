@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use desktop_model::cli_install::CliInstallStatus;
 use desktop_model::federation::TraceRow;
+use desktop_model::local_gateway::LocalGatewayAvailability;
 use desktop_model::matrix::canonical_agent_id;
 use desktop_model::plugins::PluginHost;
-use desktop_model::session::WorkspaceTarget;
+use desktop_model::session::{OtaSnapshot, WorkspaceTarget};
 use serde::{Deserialize, Serialize};
 use zenpie_api::{
     NetworkConfigDto, NetworkZone, ProxyTargetDto, RouterCandidateDto, RouterRouteDto,
@@ -287,11 +288,35 @@ pub struct UiRemotePairingState {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UiLocalGatewayState {
+    /// `"available" | "not_installed" | "installing" | "install_failed"`
+    pub status: &'static str,
+    pub path: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UiWorkspaceState {
     pub active: String,
     pub local_url: String,
+    pub local_gateway: UiLocalGatewayState,
     pub servers: Vec<UiWorkspaceServer>,
     pub pairing: UiRemotePairingState,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiOtaComponentState {
+    pub current_version: String,
+    pub state: &'static str,
+    pub available_version: Option<String>,
+    pub ready_version: Option<String>,
+    pub notes_url: Option<String>,
+    pub error: Option<String>,
+    pub auto_disabled: bool,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -306,6 +331,8 @@ pub struct UiOtaState {
     pub auto_disabled: bool,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
+    pub gui: UiOtaComponentState,
+    pub gateway: UiOtaComponentState,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -779,9 +806,32 @@ pub fn project_workspace(live: &Live) -> UiWorkspaceState {
         Some(Err(err)) => (None, Some(err.clone())),
         None => (None, None),
     };
+    let local_gateway = match &live.local_gateway {
+        LocalGatewayAvailability::Available(loc) => UiLocalGatewayState {
+            status: "available",
+            path: Some(loc.path.display().to_string()),
+            error: None,
+        },
+        LocalGatewayAvailability::NotInstalled => UiLocalGatewayState {
+            status: "not_installed",
+            path: None,
+            error: None,
+        },
+        LocalGatewayAvailability::Installing => UiLocalGatewayState {
+            status: "installing",
+            path: None,
+            error: None,
+        },
+        LocalGatewayAvailability::InstallFailed(err) => UiLocalGatewayState {
+            status: "install_failed",
+            path: None,
+            error: Some(err.clone()),
+        },
+    };
     UiWorkspaceState {
         active,
         local_url: live.workspace_local_url.clone(),
+        local_gateway,
         servers: live
             .workspace_servers
             .iter()
@@ -805,10 +855,12 @@ pub fn project_workspace(live: &Live) -> UiWorkspaceState {
     }
 }
 
-pub fn project_ota(live: &Live) -> UiOtaState {
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let Some(ota) = live.ota.as_ref() else {
-        return UiOtaState {
+fn project_ota_component(
+    current_version: String,
+    ota: Option<&OtaSnapshot>,
+) -> UiOtaComponentState {
+    let Some(ota) = ota else {
+        return UiOtaComponentState {
             current_version,
             state: "idle",
             available_version: None,
@@ -838,6 +890,13 @@ pub fn project_ota(live: &Live) -> UiOtaState {
             ota.status.offer.as_ref().and_then(|o| o.notes_url.clone()),
             None,
         ),
+        UpdateState::Applying { version } => (
+            "ready",
+            Some(version.clone()),
+            Some(version.clone()),
+            ota.status.offer.as_ref().and_then(|o| o.notes_url.clone()),
+            None,
+        ),
         UpdateState::Ready(prepared) => (
             "ready",
             Some(prepared.version.clone()),
@@ -847,7 +906,7 @@ pub fn project_ota(live: &Live) -> UiOtaState {
         ),
         UpdateState::Failed(msg) => ("failed", None, None, None, Some(msg.clone())),
     };
-    UiOtaState {
+    UiOtaComponentState {
         current_version,
         state,
         available_version,
@@ -857,6 +916,46 @@ pub fn project_ota(live: &Live) -> UiOtaState {
         auto_disabled: ota.auto_disabled,
         downloaded_bytes: ota.status.downloaded_bytes,
         total_bytes: ota.status.total_bytes,
+    }
+}
+
+fn ota_state_priority(state: &str) -> u8 {
+    match state {
+        "ready" => 6,
+        "downloading" => 5,
+        "available" => 4,
+        "checking" => 3,
+        "failed" => 2,
+        "up_to_date" => 1,
+        _ => 0,
+    }
+}
+
+pub fn project_ota(live: &Live) -> UiOtaState {
+    let gui_version = env!("CARGO_PKG_VERSION").to_string();
+    let gw_version = live
+        .service_version
+        .clone()
+        .unwrap_or_else(|| gui_version.clone());
+    let gui = project_ota_component(gui_version.clone(), live.gui_ota.as_ref());
+    let gateway = project_ota_component(gw_version, live.gateway_ota.as_ref());
+    let primary = if ota_state_priority(gateway.state) > ota_state_priority(gui.state) {
+        &gateway
+    } else {
+        &gui
+    };
+    UiOtaState {
+        current_version: gui_version,
+        state: primary.state,
+        available_version: primary.available_version.clone(),
+        ready_version: primary.ready_version.clone(),
+        notes_url: primary.notes_url.clone(),
+        error: primary.error.clone(),
+        auto_disabled: gui.auto_disabled && gateway.auto_disabled,
+        downloaded_bytes: primary.downloaded_bytes,
+        total_bytes: primary.total_bytes,
+        gui,
+        gateway,
     }
 }
 

@@ -6,14 +6,14 @@ use desktop_model::plugins::{
     RemoteCatalogSnapshot,
 };
 use desktop_model::session::{Command, Update};
-use serde_json::json;
 use zenpie_api::{
     CapabilityDiff, ConfigSchema, FieldKind, FieldSpec, PluginUiDescribe, PoolKeyStatus,
     PoolStatus, ProviderAuthMethod, ProviderDescriptorInfo, ProviderModelFetchStatus,
     ProviderModelItem, ProviderModelsEntry, ProviderModelsResponse, RegistryEntryInfo,
     RegistrySlot, UpdateProviderModelsSelectionRequest,
 };
-use zenpie_desktop::live::{Addable, Fetch, Live, NewPlugin, Target, VendorId};
+use zenpie_gui::live::{Addable, Fetch, Live, NewPlugin, Target, VendorId};
+use zenpie_x::json::{Map, json};
 
 const TYPED: &str = "provider-custom";
 
@@ -52,7 +52,7 @@ fn keys(live: &mut Live, pools: &[(&str, &str, &[u64])]) {
 }
 
 fn typed_in(live: &mut Live, ids: &[&str]) {
-    let instances: serde_json::Map<_, _> = ids
+    let instances: Map<_, _> = ids
         .iter()
         .map(|id| {
             let entry = json!({"kind": "openai", "label": id, "base_url": "https://a.example"});
@@ -628,6 +628,7 @@ fn quota_reports_remaining_percentage_for_window() {
     keys(&mut live, &[("provider-anthropic", "anthropic", &[1])]);
     live.receive(Update::ProviderQuotas(zenpie_api::ProviderQuotaResponse {
         fetched_at: 0,
+        remote_nodes: Vec::new(),
         entries: vec![zenpie_api::ProviderQuotaEntry {
             plugin_id: "provider-anthropic".into(),
             provider_id: "anthropic".into(),

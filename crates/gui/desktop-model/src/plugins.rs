@@ -6,11 +6,11 @@ pub use preview::*;
 use std::collections::BTreeMap;
 
 use crate::client::AdminClient;
-use serde_json::Value;
 use zenpie_api::{
     PluginHostKind, PluginState, PluginSyncRequest, PluginUpdateStatus, RegistryEntryInfo,
     SourceInfo, SourceSyncInfo,
 };
+use zenpie_x::json::Value;
 
 pub const EXCLUSIVE_SLOTS: [&str; 4] = ["router", "protocol", "mcp", "skills"];
 
@@ -43,10 +43,6 @@ impl PluginHost {
 pub enum PluginCenterError {
     Gateway(String),
 
-    Local(String),
-
-    LocalUnavailable,
-
     ConfirmMismatch,
 
     Decode(String),
@@ -56,8 +52,6 @@ impl std::fmt::Display for PluginCenterError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Gateway(v0) => write!(f, "后台服务请求失败：{v0}"),
-            Self::Local(v0) => write!(f, "本机插件环境异常：{v0}"),
-            Self::LocalUnavailable => f.write_str("本机插件环境未就绪"),
             Self::ConfirmMismatch => f.write_str("安装包校验摘要已变化，请重新打开确认框核对"),
             Self::Decode(v0) => write!(f, "数据解析失败：{v0}"),
         }
@@ -180,17 +174,6 @@ pub enum PluginDrawerResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExclusiveSlotRow {
-    pub slot: String,
-
-    pub host: PluginHost,
-
-    pub active_id: Option<String>,
-
-    pub candidates: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogPluginRow {
     pub source_id: String,
 
@@ -205,33 +188,11 @@ pub struct CatalogPluginRow {
     pub incompatible: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct PluginUpdateDiagnostic {
-    #[serde(default)]
-    pub switchable_source_id: Option<String>,
-
-    #[serde(default)]
-    pub replacement_id: Option<String>,
-
-    #[serde(default)]
-    pub replacement_name: Option<String>,
-
-    #[serde(default)]
-    pub replacement_source_id: Option<String>,
-
-    #[serde(default)]
-    pub replacement_is_local: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LocalPluginsSnapshot {
     pub installed: Vec<InstalledPluginRow>,
 
-    pub exclusive_slots: Vec<ExclusiveSlotRow>,
-
     pub update_count: usize,
-
-    pub diagnostics: BTreeMap<String, PluginUpdateDiagnostic>,
 
     pub descriptions: BTreeMap<String, String>,
 
@@ -239,10 +200,6 @@ pub struct LocalPluginsSnapshot {
 }
 
 impl LocalPluginsSnapshot {
-    pub fn diagnostic(&self, id: &str) -> Option<&PluginUpdateDiagnostic> {
-        self.diagnostics.get(id)
-    }
-
     pub fn description(&self, id: &str) -> Option<&str> {
         self.descriptions
             .get(id)
@@ -339,19 +296,6 @@ impl RemoteCatalogSnapshot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginCenterSnapshot {
-    pub installed: Vec<InstalledPluginRow>,
-
-    pub catalog: Vec<CatalogPluginRow>,
-
-    pub exclusive_slots: Vec<ExclusiveSlotRow>,
-
-    pub update_count: usize,
-
-    pub new_count: usize,
-}
-
 #[derive(Debug, Clone)]
 pub struct PluginCenter {
     pub admin: AdminClient,
@@ -433,32 +377,6 @@ impl PluginCenter {
         }
         installed.sort_by(|a, b| a.id.cmp(&b.id));
 
-        let exclusive_slots: Vec<ExclusiveSlotRow> = EXCLUSIVE_SLOTS
-            .iter()
-            .map(|slot| {
-                let host = if *slot == "skills" {
-                    PluginHost::Local
-                } else {
-                    PluginHost::Gateway
-                };
-                let candidates: Vec<String> = installed
-                    .iter()
-                    .filter(|p| p.slots.iter().any(|s| s == slot))
-                    .map(|p| p.id.clone())
-                    .collect();
-                let active_id = installed
-                    .iter()
-                    .find(|p| p.active && p.slots.iter().any(|s| s == slot))
-                    .map(|p| p.id.clone());
-                ExclusiveSlotRow {
-                    slot: (*slot).to_string(),
-                    host,
-                    active_id,
-                    candidates,
-                }
-            })
-            .collect();
-
         let update_count = installed
             .iter()
             .filter(|p| {
@@ -468,9 +386,7 @@ impl PluginCenter {
 
         Ok(LocalPluginsSnapshot {
             installed,
-            exclusive_slots,
             update_count,
-            diagnostics: BTreeMap::new(),
             descriptions,
             icons,
         })
@@ -514,13 +430,6 @@ impl PluginCenter {
         })
     }
 
-    pub async fn sync_catalog_icons(
-        &self,
-        _remote: &RemoteCatalogSnapshot,
-    ) -> Option<BTreeMap<String, String>> {
-        self.admin.catalog_icons().await.ok().map(|r| r.icons)
-    }
-
     pub async fn sync_catalog(
         &self,
         source: Option<&str>,
@@ -537,20 +446,5 @@ impl PluginCenter {
             .await
             .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
         self.cached_catalog(mark_seen).await
-    }
-
-    pub async fn snapshot(
-        &self,
-        mark_seen: bool,
-    ) -> Result<PluginCenterSnapshot, PluginCenterError> {
-        let remote = self.sync_catalog(None, true, mark_seen).await?;
-        let local = self.local_snapshot().await?;
-        Ok(PluginCenterSnapshot {
-            installed: local.installed,
-            catalog: remote.catalog,
-            exclusive_slots: local.exclusive_slots,
-            update_count: local.update_count,
-            new_count: remote.new_count,
-        })
     }
 }

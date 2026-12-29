@@ -227,11 +227,7 @@ pub async fn run_safe_plugin_updates(ctx: &PluginSyncContext, manual: bool) {
         flag: Arc::clone(&ctx.batch_update_in_flight),
         tx: ctx.tx.clone(),
     };
-    match ctx
-        .plugins
-        .batch_update_unchanged_local_with_mode(manual)
-        .await
-    {
+    match ctx.plugins.batch_update_unchanged_local().await {
         Ok(outcome) => {
             if !outcome.applied.is_empty() {
                 let _ = push_plugins_local_snapshot(&ctx.plugins, false, &ctx.tx).await;
@@ -277,15 +273,7 @@ pub fn spawn_catalog_sync(ctx: PluginSyncContext, force: bool, mark_seen: bool) 
                         None => s.source.clone(),
                     })
                     .collect();
-                let remote_for_icons = remote.clone();
                 let _ = ctx.tx.send(Update::RemoteCatalog(remote));
-                let plugins = ctx.plugins.clone();
-                let tx = ctx.tx.clone();
-                tokio::spawn(async move {
-                    if let Some(icons) = plugins.sync_catalog_icons(&remote_for_icons).await {
-                        let _ = tx.send(Update::CatalogIcons(icons));
-                    }
-                });
                 if let Ok(local) = ctx.plugins.local_snapshot().await {
                     let _ = ctx.tx.send(Update::LocalPlugins(local));
                 }

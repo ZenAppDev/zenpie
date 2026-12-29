@@ -2,14 +2,14 @@ pub mod uri;
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_api::{NetworkZone, RequestTrace, TraceHop};
 
 use crate::client::NodeTrace;
 pub use uri::{
-    ParsedRemoteConnect, RemoteUriError, compact_host_port, derive_endpoints,
-    extract_pairing_uri_token, infer_network_zone, looks_like_pairing_uri, mask_secret_preview,
-    normalize_http_url, parse_connect_input, parse_pairing_uri, percent_decode, sanitize_server_id,
+    compact_host_port, derive_endpoints, infer_network_zone, looks_like_pairing_uri,
+    mask_secret_preview, normalize_http_url, parse_connect_input, parse_pairing_uri,
+    percent_decode, sanitize_server_id,
 };
 
 #[derive(Debug)]
@@ -51,12 +51,12 @@ pub struct DesktopNodeRecord {
     pub id: String,
     pub name: String,
     pub zone: NetworkZone,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub env: Option<String>,
     pub inference_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub admin_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub admin_key: Option<String>,
 }
 
@@ -71,9 +71,6 @@ impl DesktopNodeStore {
             path: data_dir.as_ref().join("desktop-nodes.json"),
         }
     }
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
     pub fn load(&self) -> Result<Vec<DesktopNodeRecord>, FederationError> {
         if !self.path.exists() {
             return Ok(Vec::new());
@@ -81,7 +78,7 @@ impl DesktopNodeStore {
         Ok(zenpie_x::json::from_slice(&std::fs::read(&self.path)?)?)
     }
     pub fn save(&self, records: &[DesktopNodeRecord]) -> Result<(), FederationError> {
-        zenpie_x::atomic_write_restricted(&self.path, &zenpie_x::json::to_vec_pretty(records)?)?;
+        zenpie_x::atomic_write_restricted(&self.path, &zenpie_x::json::to_vec_pretty(&records)?)?;
         Ok(())
     }
     pub fn upsert(

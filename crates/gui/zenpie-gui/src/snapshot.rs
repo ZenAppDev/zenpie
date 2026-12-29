@@ -12,8 +12,8 @@ use zenpie_api::RequestPhase;
 
 use crate::add::UiTool;
 use crate::live::{
-    Addable, AuthMethod, Extension, Fetch, Kind, Kit, Live, Need, Tried, VendorRow, context_text,
-    effort_text, phase_text,
+    Addable, AuthMethod, Extension, Fetch, Kind, Kit, Live, Need, Quota, RemoteQuotaRow, Tried,
+    VendorRow, context_text, effort_text, phase_text,
 };
 
 pub use extra::*;
@@ -278,6 +278,26 @@ pub struct UiUndoNotice {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UiRemoteQuotaRow {
+    pub node_id: String,
+    pub node_name: String,
+    pub plugin: String,
+    pub id: String,
+    pub name: String,
+    pub quota: UiQuota,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiRemoteQuotaNode {
+    pub node_id: String,
+    pub node_name: String,
+    pub reachable: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UiSnapshot {
     pub loaded: bool,
     pub service: &'static str,
@@ -287,6 +307,8 @@ pub struct UiSnapshot {
     pub choices: Vec<UiChoice>,
     pub choice_vendors: Vec<UiVendorRef>,
     pub vendors: Vec<UiVendorRow>,
+    pub remote_quotas: Vec<UiRemoteQuotaRow>,
+    pub remote_quota_nodes: Vec<UiRemoteQuotaNode>,
     pub addable: Vec<UiAddable>,
     pub any_address: Option<UiAddable>,
     pub index_missing: bool,
@@ -372,6 +394,21 @@ impl UiSnapshot {
             .iter()
             .map(|row| project_vendor(live, row))
             .collect();
+        let remote_quotas = live
+            .remote_quota_rows()
+            .into_iter()
+            .map(project_remote_quota)
+            .collect();
+        let remote_quota_nodes = live
+            .remote_quota_nodes
+            .iter()
+            .map(|n| UiRemoteQuotaNode {
+                node_id: n.node_id.clone(),
+                node_name: n.node_name.clone(),
+                reachable: n.reachable,
+                error: n.error.clone(),
+            })
+            .collect();
         let addable = live.addable("").into_iter().map(project_addable).collect();
         let any_address = live.any_address().map(project_addable);
         let getting = live.getting.as_ref().map(|g| UiGetting {
@@ -398,7 +435,9 @@ impl UiSnapshot {
                 InstanceConnectionState::Connecting => "connecting",
                 InstanceConnectionState::Running | InstanceConnectionState::SafeMode => "connected",
                 InstanceConnectionState::Disconnected => "disconnected",
-                InstanceConnectionState::Stopped => "stopped",
+                InstanceConnectionState::Stopped | InstanceConnectionState::NotInstalled => {
+                    "stopped"
+                }
             },
             theme_override: crate::theme_override_from_env(),
             agents,
@@ -406,6 +445,8 @@ impl UiSnapshot {
             choices,
             choice_vendors,
             vendors,
+            remote_quotas,
+            remote_quota_nodes,
             addable,
             any_address,
             index_missing: live.index_missing(),
@@ -608,6 +649,38 @@ fn project_auth_methods(methods: &[AuthMethod]) -> Vec<UiAuthMethod> {
         .collect()
 }
 
+fn project_quota(q: &Quota) -> UiQuota {
+    UiQuota {
+        used: q.used,
+        remaining: q.used.map(|u| (100.0 - u).clamp(0.0, 100.0)),
+        text: q.text.clone(),
+        plan: q.plan.clone(),
+        balance_text: q.balance_text.clone(),
+        windows: q
+            .windows
+            .iter()
+            .map(|w| UiQuotaWindow {
+                name: w.name.clone(),
+                used: w.used,
+                remaining: w.remaining,
+                resets_at: w.resets_at.clone(),
+                aside: w.aside,
+            })
+            .collect(),
+    }
+}
+
+fn project_remote_quota(row: RemoteQuotaRow) -> UiRemoteQuotaRow {
+    UiRemoteQuotaRow {
+        node_id: row.node_id,
+        node_name: row.node_name,
+        plugin: row.plugin,
+        id: row.id,
+        name: row.name,
+        quota: project_quota(&row.quota),
+    }
+}
+
 fn project_vendor(live: &Live, row: &VendorRow) -> UiVendorRow {
     let (fetch_state, fetch_error) = match &row.fetch {
         Fetch::Waiting => ("waiting", None),
@@ -655,24 +728,7 @@ fn project_vendor(live: &Live, row: &VendorRow) -> UiVendorRow {
             .collect(),
         fetch_state,
         fetch_error,
-        quota: row.quota.as_ref().map(|q| UiQuota {
-            used: q.used,
-            remaining: q.used.map(|u| (100.0 - u).clamp(0.0, 100.0)),
-            text: q.text.clone(),
-            plan: q.plan.clone(),
-            balance_text: q.balance_text.clone(),
-            windows: q
-                .windows
-                .iter()
-                .map(|w| UiQuotaWindow {
-                    name: w.name.clone(),
-                    used: w.used,
-                    remaining: w.remaining,
-                    resets_at: w.resets_at.clone(),
-                    aside: w.aside,
-                })
-                .collect(),
-        }),
+        quota: row.quota.as_ref().map(project_quota),
         used_by_agent_ids,
         auth_methods: project_auth_methods(&row.auth_methods),
         keyless: row.keyless,

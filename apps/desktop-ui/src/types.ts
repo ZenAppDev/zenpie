@@ -612,11 +612,46 @@ export interface UiRemotePairingState {
   lastConnectedId: string | null;
 }
 
+export interface UiRemoteQuotaRow {
+  nodeId: string;
+  nodeName: string;
+  plugin: string;
+  id: string;
+  name: string;
+  quota: UiQuota;
+}
+
+export interface UiRemoteQuotaNode {
+  nodeId: string;
+  nodeName: string;
+  reachable: boolean;
+  error: string | null;
+}
+
+export interface UiLocalGatewayState {
+  status: 'available' | 'not_installed' | 'installing' | 'install_failed';
+  path: string | null;
+  error: string | null;
+}
+
 export interface UiWorkspaceState {
   active: string;
   localUrl: string;
+  localGateway?: UiLocalGatewayState;
   servers: UiWorkspaceServer[];
   pairing: UiRemotePairingState;
+}
+
+export interface UiOtaComponentState {
+  currentVersion: string;
+  state: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'up_to_date' | 'failed';
+  availableVersion: string | null;
+  readyVersion: string | null;
+  notesUrl: string | null;
+  error: string | null;
+  autoDisabled: boolean;
+  downloadedBytes: number;
+  totalBytes: number | null;
 }
 
 export interface UiOtaState {
@@ -629,6 +664,8 @@ export interface UiOtaState {
   autoDisabled: boolean;
   downloadedBytes: number;
   totalBytes: number | null;
+  gui?: UiOtaComponentState;
+  gateway?: UiOtaComponentState;
 }
 
 export interface UiPrefs {
@@ -653,6 +690,8 @@ export interface UiSnapshot {
   choices: UiChoice[];
   choiceVendors: UiVendorRef[];
   vendors: UiVendorRow[];
+  remoteQuotas?: UiRemoteQuotaRow[];
+  remoteQuotaNodes?: UiRemoteQuotaNode[];
   addable: UiAddable[];
   anyAddress: UiAddable | null;
   indexMissing: boolean;

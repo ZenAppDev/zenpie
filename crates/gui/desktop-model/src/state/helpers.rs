@@ -1,27 +1,27 @@
 use std::time::Duration;
 
 use zenpie_api::{
-    MiddlewareBinding, ObserverBinding, PipelineConfig, PipelineStatus, PluginUiDescribe,
+    CliInstallInfoDto, MiddlewareBinding, ObserverBinding, PipelineConfig, PipelineStatus,
+    PluginUiDescribe,
 };
 use zenpie_x::ota::UpdateState;
 
 use super::LiveMatrix;
-use crate::cli_install::CliInstallInfo;
 pub use crate::federation::compact_host_port;
 pub use crate::format::format_bytes;
 use crate::matrix::MatrixRow;
 use crate::pages::Status;
 use crate::plugins::{ApprovalDialogModel, PluginHost};
 use crate::session::{
-    Command, InstanceConnectionState, OtaSnapshot, WorkspaceServerSummary, WorkspaceTarget,
+    Command, InstanceConnectionState, LogSource, OtaSnapshot, WorkspaceServerSummary,
+    WorkspaceTarget,
 };
-use crate::shell::{PageId, PluginCategory, PluginSection};
+use crate::shell::{PageId, PluginCategory, PluginSection, WorkspaceContext};
 use crate::tokens::ThemePreset;
-use crate::win_install::InstallInfo;
 
 pub const TOAST_AUTO_DISMISS: Duration = Duration::from_secs(3);
 pub const OTA_DOWNLOADING_MESSAGE: &str = "正在下载并校验更新包…";
-pub const OTA_CHECKING_MESSAGE: &str = "正在检查客户端更新…";
+pub const OTA_CHECKING_MESSAGE: &str = "正在检查更新…";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalLoadingContext {
@@ -34,14 +34,10 @@ pub struct ApprovalLoadingContext {
     pub host: PluginHost,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "ApprovalModalState is held in a single transient UI modal slot"
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalModalState {
     Loading(ApprovalLoadingContext),
-    Ready(ApprovalDialogModel),
+    Ready(Box<ApprovalDialogModel>),
     Failed {
         context: ApprovalLoadingContext,
         error: String,
@@ -142,26 +138,8 @@ pub fn format_synced_ago(ts: Option<u64>) -> String {
     }
 }
 
-pub fn initial_cli_install_info() -> CliInstallInfo {
-    CliInstallInfo::default()
-}
-
-pub fn initial_install_info() -> InstallInfo {
-    if let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None) {
-        return crate::win_install::windows_install_info(&dirs);
-    }
-    InstallInfo {
-        bin_dir: std::path::PathBuf::new(),
-        installed_exe: std::path::PathBuf::new(),
-        current_exe: std::env::current_exe().ok(),
-        running_from_install_dir: false,
-        installed_exe_exists: false,
-        desktop_shortcut: None,
-        desktop_shortcut_exists: false,
-        start_menu_shortcut: None,
-        start_menu_shortcut_exists: false,
-        portable_override: crate::win_install::is_no_install_env_active(),
-    }
+pub fn initial_cli_install_info() -> CliInstallInfoDto {
+    CliInstallInfoDto::default()
 }
 
 impl LiveMatrix {
@@ -171,6 +149,41 @@ impl LiveMatrix {
         } else {
             self.remote_connection
         }
+    }
+
+    pub fn workspace_context(&self) -> WorkspaceContext {
+        let is_local = self.active_workspace.is_local();
+        let gateway_connected = self.active_connection().is_online();
+        let has_host_local_fs = self.overview.as_ref().map_or(is_local, |o| {
+            o.status.capabilities.host_local_fs
+                || (is_local && o.status.capabilities.protocol_version == 0)
+        });
+        WorkspaceContext {
+            is_local_workspace: is_local,
+            gateway_connected,
+            gateway_has_host_local_fs: has_host_local_fs,
+            has_local_gateway_binary: self.local_gateway.is_available(),
+        }
+    }
+
+    pub fn active_log_files(&self) -> &[zenpie_api::LogFileInfo] {
+        match self.log_source {
+            LogSource::Gateway => &self.gateway_log_files,
+            LogSource::Gui => &self.gui_log_files,
+        }
+    }
+
+    pub fn can_apply_both_updates(&self) -> bool {
+        self.active_workspace.is_local()
+            && self.local_connection.is_online()
+            && self
+                .gui_ota
+                .as_ref()
+                .is_some_and(OtaSnapshot::has_pending_or_available)
+            && self
+                .gateway_ota
+                .as_ref()
+                .is_some_and(OtaSnapshot::has_pending_or_available)
     }
 
     pub fn plugin_update_count(&self) -> usize {
@@ -206,8 +219,12 @@ impl LiveMatrix {
     }
 
     pub fn ensure_plugin_ui_loaded(&self, plugin_id: &str) {
-        if self.plugin_ui_missing(plugin_id) {
-            let _ = self.tx.send(Command::LoadPluginUi(plugin_id.to_string()));
+        let pid = plugin_id.trim();
+        if self.plugin_ui_missing(pid) {
+            self.send_meta_request(
+                format!("ui-load:{pid}"),
+                Command::LoadPluginUi(pid.to_string()),
+            );
         }
     }
 
@@ -312,13 +329,27 @@ pub fn recover_startup_connection_status(
     *status = Status::Ok;
 }
 
+pub fn combined_ota_hint(
+    gui_ota: Option<&OtaSnapshot>,
+    gateway_ota: Option<&OtaSnapshot>,
+) -> Option<String> {
+    let gui_has = gui_ota.is_some_and(OtaSnapshot::has_pending_or_available);
+    let gw_has = gateway_ota.is_some_and(OtaSnapshot::has_pending_or_available);
+    if gui_has && gw_has {
+        return Some("客户端与服务均有可用更新".into());
+    }
+    gui_ota
+        .and_then(|o| o.topbar_hint.clone())
+        .or_else(|| gateway_ota.and_then(|o| o.topbar_hint.clone()))
+}
+
 pub fn apply_ota_update(
     ota_hint: &mut Option<String>,
     live_message: &mut Option<String>,
-    live_ota: &mut Option<OtaSnapshot>,
+    slot: &mut Option<OtaSnapshot>,
+    other: Option<&OtaSnapshot>,
     ota: OtaSnapshot,
 ) {
-    *ota_hint = ota.topbar_hint.clone();
     let clear = match live_message.as_deref() {
         Some(OTA_CHECKING_MESSAGE) => !matches!(ota.state, UpdateState::Checking),
         Some(OTA_DOWNLOADING_MESSAGE) => !matches!(ota.state, UpdateState::Downloading { .. }),
@@ -327,5 +358,6 @@ pub fn apply_ota_update(
     if clear {
         *live_message = None;
     }
-    *live_ota = Some(ota);
+    *slot = Some(ota);
+    *ota_hint = combined_ota_hint(slot.as_ref(), other);
 }

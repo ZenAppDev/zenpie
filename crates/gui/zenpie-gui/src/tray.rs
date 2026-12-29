@@ -10,7 +10,9 @@
 use std::collections::BTreeMap;
 
 use crate::live::Live;
-use crate::snapshot::{UiInFlight, UiSnapshot, UiTraceRow, UiVendorRow, now_unix_ms};
+use crate::snapshot::{
+    UiInFlight, UiQuota, UiRemoteQuotaRow, UiSnapshot, UiTraceRow, UiVendorRow, now_unix_ms,
+};
 
 const MAX_LIVE_ROWS: usize = 3;
 const MAX_RECENT_ROWS: usize = 2;
@@ -179,7 +181,8 @@ impl TraySummary {
             (0, true, Vec::new(), 0)
         };
 
-        let has_quota = snap.vendors.iter().any(|v| v.quota.is_some());
+        let has_quota = snap.vendors.iter().any(|v| v.quota.is_some())
+            || !snap.remote_quotas.is_empty();
         let mut adapted: Vec<(usize, QuotaSortKey, TrayQuotaEntry)> = snap
             .vendors
             .iter()
@@ -190,6 +193,12 @@ impl TraySummary {
                 (idx, key, entry)
             })
             .collect();
+        let local_len = adapted.len();
+        for (offset, rq) in snap.remote_quotas.iter().enumerate() {
+            let (mut entry, key) = adapt_remote_quota(rq);
+            entry.icon_svg = lookup_svg_by_terms(&snap.marks, &[&rq.plugin, &rq.id, &rq.name]);
+            adapted.push((local_len + offset, key, entry));
+        }
 
         if has_quota {
             adapted.sort_by(|a, b| {
@@ -291,6 +300,15 @@ pub fn adapt_vendor_quota(v: &UiVendorRow) -> (TrayQuotaEntry, QuotaSortKey) {
         );
     };
 
+    adapt_quota_fields(v.title.clone(), q)
+}
+
+fn adapt_remote_quota(rq: &UiRemoteQuotaRow) -> (TrayQuotaEntry, QuotaSortKey) {
+    let title = format!("{} · {}", rq.name, rq.node_name);
+    adapt_quota_fields(title, &rq.quota)
+}
+
+fn adapt_quota_fields(title: String, q: &UiQuota) -> (TrayQuotaEntry, QuotaSortKey) {
     // 1. Multi-window structured quota reported by provider plugin.
     let primary_windows: Vec<_> = {
         let non_aside: Vec<_> = q
@@ -333,7 +351,7 @@ pub fn adapt_vendor_quota(v: &UiVendorRow) -> (TrayQuotaEntry, QuotaSortKey) {
         let warn = items.iter().any(|m| m.warn);
         return (
             TrayQuotaEntry {
-                name: v.title.clone(),
+                name: title,
                 plan: q.plan.clone(),
                 icon_svg: None,
                 display: TrayQuotaDisplay::Meters {
@@ -366,7 +384,7 @@ pub fn adapt_vendor_quota(v: &UiVendorRow) -> (TrayQuotaEntry, QuotaSortKey) {
         };
         return (
             TrayQuotaEntry {
-                name: v.title.clone(),
+                name: title,
                 plan: q.plan.clone(),
                 icon_svg: None,
                 display: TrayQuotaDisplay::Meters {
@@ -392,7 +410,7 @@ pub fn adapt_vendor_quota(v: &UiVendorRow) -> (TrayQuotaEntry, QuotaSortKey) {
         .to_string();
     (
         TrayQuotaEntry {
-            name: v.title.clone(),
+            name: title,
             plan: q.plan.clone(),
             icon_svg: None,
             display: TrayQuotaDisplay::Balance(balance),
@@ -405,16 +423,11 @@ pub fn adapt_vendor_quota(v: &UiVendorRow) -> (TrayQuotaEntry, QuotaSortKey) {
     )
 }
 
-fn lookup_vendor_svg(marks: &BTreeMap<String, String>, v: &UiVendorRow) -> Option<String> {
+fn lookup_svg_by_terms(marks: &BTreeMap<String, String>, raw: &[&str]) -> Option<String> {
     if marks.is_empty() {
         return None;
     }
-    let needles = [
-        v.plugin.to_ascii_lowercase(),
-        v.id.to_ascii_lowercase(),
-        v.name.to_ascii_lowercase(),
-        v.title.to_ascii_lowercase(),
-    ];
+    let needles: Vec<String> = raw.iter().map(|s| s.to_ascii_lowercase()).collect();
     for n in &needles {
         if let Some(svg) = marks.get(n.as_str()) {
             return Some(svg.clone());
@@ -427,6 +440,10 @@ fn lookup_vendor_svg(marks: &BTreeMap<String, String>, v: &UiVendorRow) -> Optio
         }
     }
     None
+}
+
+fn lookup_vendor_svg(marks: &BTreeMap<String, String>, v: &UiVendorRow) -> Option<String> {
+    lookup_svg_by_terms(marks, &[&v.plugin, &v.id, &v.name, &v.title])
 }
 
 fn is_monochrome_svg(svg: &str) -> bool {
@@ -3115,21 +3132,21 @@ mod macos {
     }
 
     fn launch_gui_process() {
-        let exe = std::env::var_os("ZENPIE_DAEMON_BIN")
+        let home = std::env::var_os("ZENPIE_HOME")
             .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::current_exe().ok());
-        let Some(exe) = exe else {
-            return;
+            .map(std::path::PathBuf::from);
+        let dirs = match home.as_deref() {
+            Some(h) => zenpie_x::dirs::Dirs::under(h),
+            None => zenpie_x::dirs::Dirs::resolve(None).unwrap_or_else(|_| {
+                zenpie_x::dirs::Dirs::under(&std::env::temp_dir().join("zenpie"))
+            }),
         };
-        let mut cmd = std::process::Command::new(exe);
-        cmd.arg("--gui");
-        let _ = cmd.spawn();
+        crate::host::process_link::open_main_window_async(home, dirs.runtime, None, None, None);
     }
 
-    pub fn run_macos_tray() {
+    pub fn run_macos_tray(home: Option<std::path::PathBuf>) {
         let Some(mtm) = MainThreadMarker::new() else {
-            eprintln!("zenpie: `--tray` 必须在主线程启动");
+            eprintln!("zenpie-gui: `--tray` 必须在主线程启动");
             return;
         };
         let app = NSApplication::sharedApplication(mtm);
@@ -3144,6 +3161,63 @@ mod macos {
             .and_then(|k| showcase_summary(&k));
 
         let is_showcase = showcase_override.is_some();
+        let is_screenshot = screenshot_path.is_some();
+
+        let dirs = match home.as_deref() {
+            Some(h) => zenpie_x::dirs::Dirs::under(h),
+            None => zenpie_x::dirs::Dirs::resolve(None).unwrap_or_else(|_| {
+                zenpie_x::dirs::Dirs::under(&std::env::temp_dir().join("zenpie"))
+            }),
+        };
+
+        let (tray_ipc_tx, mut tray_ipc_rx) = tokio::sync::mpsc::unbounded_channel();
+        let _tray_guard = if !is_screenshot {
+            let wake = Arc::new(|| {
+                DispatchQueue::main().exec_async(|| {
+                    if let Some(mtm) = MainThreadMarker::new() {
+                        NSApplication::sharedApplication(mtm).terminate(None);
+                    }
+                });
+            });
+            match crate::host::single_instance::acquire_tray_instance(
+                &dirs.runtime,
+                &tray_ipc_tx,
+                wake,
+            ) {
+                Ok(Some(guard)) => Some(guard),
+                Ok(None) => return,
+                Err(e) => {
+                    tracing::warn!(error = %e, "托盘单实例 IPC 绑定失败，继续运行");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        if !is_screenshot {
+            let _ = zenpie_x::ota::PendingHealth::confirm_healthy(
+                &dirs.data,
+                desktop_model::updater::AssetFamily::Gui,
+                env!("CARGO_PKG_VERSION"),
+            );
+            std::thread::spawn(move || {
+                while let Some(cmd) = tray_ipc_rx.blocking_recv() {
+                    if matches!(
+                        cmd,
+                        crate::host::single_instance::TrayCommand::Quit
+                            | crate::host::single_instance::TrayCommand::QuiesceForUpdate
+                    ) {
+                        DispatchQueue::main().exec_async(|| {
+                            if let Some(mtm) = MainThreadMarker::new() {
+                                NSApplication::sharedApplication(mtm).terminate(None);
+                            }
+                        });
+                        break;
+                    }
+                }
+            });
+        }
         let initial_data = match showcase_override {
             Some(sum) => TrayData::Showcase(sum),
             None => TrayData::Live(Box::default()),
@@ -3247,10 +3321,19 @@ mod macos {
     }
 }
 
-pub fn run_tray() {
+pub fn run_tray_with_home(home: Option<std::path::PathBuf>) {
     #[cfg(target_os = "macos")]
-    macos::run_macos_tray();
+    macos::run_macos_tray(home);
 
-    #[cfg(not(target_os = "macos"))]
-    eprintln!("zenpie: 当前平台暂未启用原生菜单栏，请运行 `zenpie --gui` 打开主窗口。");
+    #[cfg(windows)]
+    crate::host::win_tray::run_windows_tray(home);
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        eprintln!("zenpie-gui: 当前平台不支持独立系统托盘进程，已改为启动主界面进程。");
+        crate::gui::run_window(crate::GuiStartOptions {
+            home,
+            ..Default::default()
+        });
+    }
 }

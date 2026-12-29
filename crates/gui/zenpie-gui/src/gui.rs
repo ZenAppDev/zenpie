@@ -622,13 +622,31 @@ fn ota_check(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
 }
 
 #[tauri::command]
-fn ota_download(actor: State<'_, Arc<AppActor>>) -> Result<UiSnapshot, String> {
-    actor.ota_download()
+fn ota_download(
+    actor: State<'_, Arc<AppActor>>,
+    target: Option<String>,
+) -> Result<UiSnapshot, String> {
+    actor.ota_download(target.as_deref())
 }
 
 #[tauri::command]
-fn ota_apply(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.ota_apply()
+fn ota_apply(actor: State<'_, Arc<AppActor>>, target: Option<String>) -> UiSnapshot {
+    actor.ota_apply(target.as_deref())
+}
+
+#[tauri::command]
+fn install_local_gateway(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
+    actor.install_local_gateway()
+}
+
+#[tauri::command]
+fn skills_update_safe(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
+    actor.skills_update_safe()
+}
+
+#[tauri::command]
+fn recreate_windows_shortcuts(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
+    actor.recreate_windows_shortcuts()
 }
 
 #[tauri::command]
@@ -876,7 +894,58 @@ async fn verify_capture_png(
     Err("verify_capture_png is only implemented on macOS".into())
 }
 
-pub fn run_window() {
+pub fn run_window(options: crate::GuiStartOptions) {
+    use tauri::Emitter;
+
+    #[cfg(windows)]
+    crate::host::win_shell::register_shortcut_backends();
+
+    let dirs = match options.home.as_deref() {
+        Some(h) => zenpie_x::dirs::Dirs::under(h),
+        None => zenpie_x::dirs::Dirs::resolve(None)
+            .unwrap_or_else(|_| zenpie_x::dirs::Dirs::under(&std::env::temp_dir().join("zenpie"))),
+    };
+
+    let is_verify = cfg!(debug_assertions) && crate::host::is_verify_or_screenshot_mode();
+
+    let (gui_ipc_tx, mut gui_ipc_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _instance_guard = if !is_verify {
+        let initial_req =
+            if options.page.is_some() || options.agent.is_some() || options.trace.is_some() {
+                crate::host::single_instance::GuiIpcRequest::open(
+                    options.page.clone(),
+                    options.agent.clone(),
+                    options.trace.clone(),
+                )
+            } else {
+                crate::host::single_instance::GuiIpcRequest::focus()
+            };
+        match crate::host::single_instance::acquire_gui_instance(
+            &dirs.runtime,
+            &gui_ipc_tx,
+            &initial_req,
+        ) {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(error = %e, "单实例 IPC 绑定失败，继续启动主窗口");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    if !is_verify {
+        crate::host::single_instance::align_running_tray_version(&dirs.runtime);
+        let _ = zenpie_x::ota::PendingHealth::confirm_healthy(
+            &dirs.data,
+            desktop_model::updater::AssetFamily::Gui,
+            env!("CARGO_PKG_VERSION"),
+        );
+        crate::host::process_link::ensure_tray_running(&dirs.runtime, options.home.as_deref());
+    }
+
     macro_rules! register_handlers {
         ($($extra:path),* $(,)?) => {
             tauri::generate_handler![
@@ -946,6 +1015,9 @@ pub fn run_window() {
                 ota_check,
                 ota_download,
                 ota_apply,
+                install_local_gateway,
+                skills_update_safe,
+                recreate_windows_shortcuts,
                 sync_action,
                 open_logs_dir,
                 clear_cache,
@@ -967,16 +1039,22 @@ pub fn run_window() {
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(register_handlers!());
 
-    let builder = builder.setup(|app| {
-        let actor = AppActor::spawn(app.handle().clone());
+    let home_opt = options.home.clone();
+    let session_opts = options.session.clone();
+    let theme_opt = options.theme.clone();
+    let exit_after_opt = options.exit_after_ms;
+    let initial_page = options.page.clone();
+
+    let builder = builder.setup(move |app| {
+        let actor = AppActor::spawn(app.handle().clone(), home_opt, session_opts);
         app.manage(Arc::clone(&actor));
 
         let no_focus = env_flag("ZENPIE_NO_FOCUS");
-        let is_verify = cfg!(debug_assertions)
-            && std::env::var("ZENPIE_VERIFY_DIR")
-                .ok()
-                .is_some_and(|v| !v.is_empty());
-        let is_dark = crate::theme_override_from_env() == Some("dark");
+        let is_dark = theme_opt
+            .as_deref()
+            .and_then(crate::parse_theme_override)
+            .or_else(crate::theme_override_from_env)
+            == Some("dark");
 
         let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
             .title("ZenPie")
@@ -1007,11 +1085,50 @@ pub fn run_window() {
             }
         });
 
-        if let Some(ms) = std::env::var("ZENPIE_EXIT_AFTER_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|ms| *ms > 0)
-        {
+        if let Some(page) = initial_page {
+            let nav_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                let _ = nav_handle.emit("zenpie:navigate", serde_json::json!({ "page": page }));
+            });
+        }
+
+        let ipc_handle = app.handle().clone();
+        let ipc_window = window.clone();
+        let ipc_actor = Arc::clone(&actor);
+        tauri::async_runtime::spawn(async move {
+            while let Some(cmd) = gui_ipc_rx.recv().await {
+                match cmd {
+                    crate::host::single_instance::GuiCommand::Focus => {
+                        let _ = ipc_window.unminimize();
+                        let _ = ipc_window.show();
+                        let _ = ipc_window.set_focus();
+                    }
+                    crate::host::single_instance::GuiCommand::Open { page, agent, trace } => {
+                        let _ = ipc_window.unminimize();
+                        let _ = ipc_window.show();
+                        let _ = ipc_window.set_focus();
+                        let _ = ipc_handle.emit(
+                            "zenpie:navigate",
+                            serde_json::json!({ "page": page, "agent": agent, "trace": trace }),
+                        );
+                    }
+                    crate::host::single_instance::GuiCommand::Quit
+                    | crate::host::single_instance::GuiCommand::QuiesceForUpdate => {
+                        ipc_actor.flush_pending_removals();
+                        ipc_handle.exit(0);
+                        break;
+                    }
+                }
+            }
+        });
+
+        if let Some(ms) = exit_after_opt.filter(|ms| *ms > 0).or_else(|| {
+            std::env::var("ZENPIE_EXIT_AFTER_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|ms| *ms > 0)
+        }) {
             let exit_handle = app.handle().clone();
             let exit_actor = Arc::clone(&actor);
             tauri::async_runtime::spawn(async move {

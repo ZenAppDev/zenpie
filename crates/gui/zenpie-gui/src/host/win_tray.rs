@@ -1,0 +1,325 @@
+#![expect(
+    unsafe_code,
+    reason = "Windows 原生系统托盘直接调用 Shell_NotifyIconW 与弹出菜单，实现轻量常驻托盘并按需拉起 zenpie-gui"
+)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::Duration;
+
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_SELECT,
+    NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON,
+    LoadIconW, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
+    WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+    WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED, IDI_APPLICATION,
+};
+use windows::core::{PCWSTR, w};
+
+use super::process_link::{open_main_window_async, quit_gui_async};
+use super::single_instance::{TrayCommand, acquire_tray_instance};
+
+const TRAY_MSG: u32 = WM_APP + 1;
+const WM_TRAY_IPC_WAKE: u32 = WM_APP + 2;
+const CMD_OPEN: usize = 1001;
+const CMD_QUIT_ALL: usize = 1002;
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+
+static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+static TASKBAR_CREATED_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+struct TrayCtx {
+    home: Option<PathBuf>,
+    runtime: PathBuf,
+    hicon: HICON,
+    owns_icon: bool,
+    cmd_rx: UnboundedReceiver<TrayCommand>,
+}
+
+fn fill_tip(buf: &mut [u16; 128], tip: &str) {
+    let encoded: Vec<u16> = tip.encode_utf16().take(127).collect();
+    buf.fill(0);
+    buf[..encoded.len()].copy_from_slice(&encoded);
+}
+
+fn add_notify_icon(hwnd: HWND, hicon: HICON) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: TRAY_MSG,
+        hIcon: hicon,
+        ..Default::default()
+    };
+    fill_tip(&mut nid.szTip, "ZenPie");
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
+    }
+}
+
+fn delete_notify_icon(hwnd: HWND) {
+    let nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+fn show_context_menu(hwnd: HWND) -> usize {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return 0;
+        };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("打开 ZenPie"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT_ALL, w!("退出 ZenPie"));
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            None,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        cmd.0 as usize
+    }
+}
+
+fn drain_ipc_commands(hwnd: HWND, ctx: &mut TrayCtx) {
+    while let Ok(cmd) = ctx.cmd_rx.try_recv() {
+        match cmd {
+            TrayCommand::Quit | TrayCommand::QuiesceForUpdate => {
+                delete_notify_icon(hwnd);
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return;
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let taskbar_msg = TASKBAR_CREATED_MSG.load(Ordering::Acquire);
+    let ptr = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+        )
+    } as *mut TrayCtx;
+
+    if taskbar_msg != 0 && msg == taskbar_msg && !ptr.is_null() {
+        let ctx = unsafe { &*ptr };
+        add_notify_icon(hwnd, ctx.hicon);
+        return LRESULT(0);
+    }
+
+    match msg {
+        WM_TRAY_IPC_WAKE => {
+            if !ptr.is_null() {
+                let ctx = unsafe { &mut *ptr };
+                drain_ipc_commands(hwnd, ctx);
+            }
+            LRESULT(0)
+        }
+        TRAY_MSG => {
+            let ev = (lparam.0 & 0xFFFF) as u32;
+            if !ptr.is_null() {
+                let ctx = unsafe { &*ptr };
+                match ev {
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_SELECT | NIN_KEYSELECT => {
+                        open_main_window_async(
+                            ctx.home.clone(),
+                            ctx.runtime.clone(),
+                            None,
+                            None,
+                            None,
+                        );
+                    }
+                    WM_RBUTTONUP | WM_CONTEXTMENU => match show_context_menu(hwnd) {
+                        CMD_OPEN => {
+                            open_main_window_async(
+                                ctx.home.clone(),
+                                ctx.runtime.clone(),
+                                None,
+                                None,
+                                None,
+                            );
+                        }
+                        CMD_QUIT_ALL => {
+                            quit_gui_async(ctx.runtime.clone());
+                            let rt = ctx.runtime.clone();
+                            let _ = std::thread::spawn(move || {
+                                let _ = desktop_model::daemonctl::stop_local_daemon_blocking(
+                                    &rt,
+                                    None,
+                                    Duration::from_secs(5),
+                                );
+                            });
+                            delete_notify_icon(hwnd);
+                            unsafe {
+                                let _ = DestroyWindow(hwnd);
+                            }
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => LRESULT(0),
+        WM_DESTROY => {
+            delete_notify_icon(hwnd);
+            TRAY_HWND.store(0, Ordering::Release);
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+pub(crate) fn run_windows_tray(home: Option<PathBuf>) {
+    let dirs = match home.as_deref() {
+        Some(h) => Ok(zenpie_x::dirs::Dirs::under(h)),
+        None => zenpie_x::dirs::Dirs::resolve(None),
+    };
+    let Ok(dirs) = dirs else {
+        return;
+    };
+
+    let (cmd_tx, cmd_rx) = unbounded_channel();
+    let wake = Arc::new(|| {
+        let raw = TRAY_HWND.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw as *mut std::ffi::c_void)),
+                    WM_TRAY_IPC_WAKE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    });
+
+    let _guard = match acquire_tray_instance(&dirs.runtime, &cmd_tx, wake) {
+        Ok(Some(g)) => g,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "Windows 托盘单实例锁获取失败");
+            return;
+        }
+    };
+
+    let _ = zenpie_x::ota::PendingHealth::confirm_healthy(
+        &dirs.data,
+        desktop_model::updater::AssetFamily::Gui,
+        env!("CARGO_PKG_VERSION"),
+    );
+
+    let sm_icon = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+    let (hicon, owns_icon) = match super::win_shell::create_app_hicon(sm_icon) {
+        Some(h) => (h, true),
+        None => (
+            unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
+            false,
+        ),
+    };
+
+    TASKBAR_CREATED_MSG.store(
+        unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+        Ordering::Release,
+    );
+
+    let class_name = w!("ZenPieTrayWindowClass");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(wnd_proc),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = RegisterClassW(&wc);
+    }
+
+    let Ok(hwnd) = (unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class_name,
+            w!("ZenPie Tray"),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+    }) else {
+        if owns_icon {
+            unsafe {
+                let _ = DestroyIcon(hicon);
+            }
+        }
+        return;
+    };
+
+    let mut ctx = Box::new(TrayCtx {
+        home,
+        runtime: dirs.runtime.clone(),
+        hicon,
+        owns_icon,
+        cmd_rx,
+    });
+    let ctx_ptr = (&mut *ctx) as *mut TrayCtx as isize;
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+            ctx_ptr,
+        );
+    }
+    TRAY_HWND.store(hwnd.0 as isize, Ordering::Release);
+    add_notify_icon(hwnd, hicon);
+
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    if ctx.owns_icon {
+        unsafe {
+            let _ = DestroyIcon(ctx.hicon);
+        }
+    }
+}

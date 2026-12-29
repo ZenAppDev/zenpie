@@ -1,22 +1,27 @@
 use std::sync::RwLock;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::time::{Duration, Instant};
 
-pub const TRAY_SSE_ACTIVE_MIN_INTERVAL: Duration = Duration::from_secs(2);
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub const TRAY_WS_ACTIVE_MIN_INTERVAL: Duration = Duration::from_secs(2);
 
-pub const TRAY_SSE_IDLE_MIN_INTERVAL: Duration = Duration::from_secs(30);
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub const TRAY_WS_IDLE_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraySyncMode {
     Active,
-
     Idle,
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TrayWindowLifecycle {
     popup_open: bool,
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 impl TrayWindowLifecycle {
     pub const fn new() -> Self {
         Self { popup_open: false }
@@ -35,7 +40,8 @@ impl TrayWindowLifecycle {
     }
 }
 
-pub fn should_process_tray_sse_event(event: &str) -> bool {
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub fn should_process_tray_event(event: &str) -> bool {
     let trimmed = event.trim();
     if trimmed.is_empty() || matches!(trimmed, "heartbeat" | "ping" | "keepalive") {
         return false;
@@ -62,6 +68,7 @@ pub fn should_process_tray_sse_event(event: &str) -> bool {
         || trimmed.starts_with("peer.")
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Debug, Clone)]
 pub struct TrayRefreshThrottle {
     mode: TraySyncMode,
@@ -69,6 +76,7 @@ pub struct TrayRefreshThrottle {
     dirty_while_throttled: bool,
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 impl TrayRefreshThrottle {
     pub const fn new(mode: TraySyncMode) -> Self {
         Self {
@@ -88,12 +96,12 @@ impl TrayRefreshThrottle {
 
     pub const fn min_interval(&self) -> Duration {
         match self.mode {
-            TraySyncMode::Active => TRAY_SSE_ACTIVE_MIN_INTERVAL,
-            TraySyncMode::Idle => TRAY_SSE_IDLE_MIN_INTERVAL,
+            TraySyncMode::Active => TRAY_WS_ACTIVE_MIN_INTERVAL,
+            TraySyncMode::Idle => TRAY_WS_IDLE_MIN_INTERVAL,
         }
     }
 
-    pub fn should_pull_for_sse(&self, now: Instant) -> bool {
+    pub fn should_pull_for_event(&self, now: Instant) -> bool {
         match self.last_pull {
             None => true,
             Some(prev) => now.saturating_duration_since(prev) >= self.min_interval(),
@@ -124,8 +132,6 @@ impl TrayRefreshThrottle {
 #[derive(Debug, Clone, Copy)]
 pub struct MemoryHooks {
     pub collect_allocator: fn(),
-
-    pub trim_working_set: fn(),
 }
 
 static MEMORY_HOOKS: RwLock<Option<MemoryHooks>> = RwLock::new(None);
@@ -142,9 +148,7 @@ pub fn collect_allocator_memory() {
     }
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn reclaim_tray_idle_memory() {
-    if let Some(hooks) = MEMORY_HOOKS.read().ok().and_then(|g| *g) {
-        (hooks.collect_allocator)();
-        (hooks.trim_working_set)();
-    }
+    collect_allocator_memory();
 }

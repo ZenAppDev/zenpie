@@ -4,8 +4,6 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
-#[cfg(test)]
-use zenpie_agent::{ChangeGroup, ChangeKind, FileChange, Preview};
 use zenpie_api::{AgentFileChangeDto, AgentPreviewChangesResponse};
 
 use crate::secrets::LineMask;
@@ -42,15 +40,6 @@ pub struct UiFileChange {
     pub replaced_endpoint: Option<String>,
     /// Said instead of the lines.
     pub note: Option<String>,
-}
-
-#[cfg(test)]
-fn word(kind: ChangeKind) -> &'static str {
-    match kind {
-        ChangeKind::Create => "new",
-        ChangeKind::Update => "edit",
-        ChangeKind::Delete => "gone",
-    }
 }
 
 fn word_str(kind: &str) -> &'static str {
@@ -98,62 +87,6 @@ fn change_of_dto(change: &AgentFileChangeDto) -> UiFileChange {
     change_of_parts(
         &change.path,
         word_str(&change.kind),
-        change.before.as_deref(),
-        change.after.as_deref(),
-        change.is_binary,
-    )
-}
-
-#[cfg(test)]
-pub fn changes_of(preview: Preview) -> Vec<UiFileChange> {
-    let mut out = Vec::new();
-    let mut skills: BTreeMap<String, (ChangeKind, usize)> = BTreeMap::new();
-    for change in &preview.changes {
-        match &change.group {
-            ChangeGroup::Config => out.push(change_of(change)),
-            ChangeGroup::Skill { skill, .. } => {
-                let folder = format!("/{skill}/");
-                let end = change.path.find(&folder).map(|at| at + folder.len() - 1);
-                let path = change.path[..end.unwrap_or(change.path.len())].to_string();
-                skills.entry(path).or_insert((change.kind(), 0)).1 += 1;
-            }
-        }
-    }
-    out.extend(
-        skills
-            .into_iter()
-            .map(|(path, (kind, files))| UiFileChange {
-                path,
-                kind: word(kind),
-                added: 0,
-                removed: 0,
-                lines: Vec::new(),
-                settings: None,
-                replaced_endpoint: None,
-                note: Some(match kind {
-                    ChangeKind::Delete => format!("移除技能 · {files} 个文件"),
-                    _ => format!("同步技能 · {files} 个文件"),
-                }),
-            }),
-    );
-    out.extend(preview.keychain.iter().map(|k| UiFileChange {
-        path: format!("系统钥匙串 · {}", k.service),
-        kind: "edit",
-        added: 0,
-        removed: 0,
-        lines: Vec::new(),
-        settings: None,
-        replaced_endpoint: None,
-        note: Some("保存此 Agent 专用的 ZenPie 密钥".into()),
-    }));
-    out
-}
-
-#[cfg(test)]
-fn change_of(change: &FileChange) -> UiFileChange {
-    change_of_parts(
-        &change.path,
-        word(change.kind()),
         change.before.as_deref(),
         change.after.as_deref(),
         change.is_binary,
@@ -284,14 +217,31 @@ fn near_changes(all: Vec<UiLine>) -> Vec<UiLine> {
 mod tests {
     use super::*;
 
-    fn preview(changes: Vec<FileChange>) -> Preview {
-        Preview {
+    fn preview(changes: Vec<AgentFileChangeDto>) -> AgentPreviewChangesResponse {
+        AgentPreviewChangesResponse {
             agent: "agent-claude".into(),
             changes,
-            keychain: Vec::new(),
-            launcher: None,
-            digest: String::new(),
-            applied_fields: Default::default(),
+        }
+    }
+
+    fn inline(
+        path: &str,
+        before: Option<&str>,
+        after: Option<&str>,
+        skill: Option<&str>,
+    ) -> AgentFileChangeDto {
+        let kind = match (before, after) {
+            (None, Some(_)) => "create",
+            (Some(_), None) => "delete",
+            _ => "update",
+        };
+        AgentFileChangeDto {
+            path: path.into(),
+            kind: kind.into(),
+            before: before.map(str::to_string),
+            after: after.map(str::to_string),
+            skill: skill.map(str::to_string),
+            is_binary: false,
         }
     }
 
@@ -304,9 +254,8 @@ mod tests {
     fn only_the_changed_lines_and_their_neighbours_are_shown_without_keys() {
         let before = "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3,\n  \"theme\": \"dark\"\n}\n";
         let after = "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3,\n  \"theme\": \"dark\",\n  \"token\": \"zpk_0123456789\"\n}\n";
-        let change =
-            FileChange::inline("~/.x/s.json", "/x", Some(before.into()), Some(after.into()));
-        let all = changes_of(preview(vec![change]));
+        let change = inline("~/.x/s.json", Some(before), Some(after), None);
+        let all = changes_of_dto(preview(vec![change]));
         assert_eq!((all[0].kind, all[0].added, all[0].removed), ("edit", 2, 1));
         assert_eq!(
             drawn(&all[0]),
@@ -324,19 +273,10 @@ mod tests {
 
     #[test]
     fn a_new_file_is_all_new_and_a_skill_is_one_entry() {
-        let new = FileChange::inline("$HOME/.x/s.json", "/x", None, Some("{}\n".into()));
-        let mut one = FileChange::inline("~/.x/skills/pdf/SKILL.md", "/x", None, Some("a".into()));
-        one.group = ChangeGroup::Skill {
-            skill: "pdf".into(),
-            rel_path: "SKILL.md".into(),
-            dynamic: false,
-            is_manifest: false,
-        };
-        let two = FileChange {
-            path: "~/.x/skills/pdf/a/b.py".into(),
-            ..one.clone()
-        };
-        let all = changes_of(preview(vec![new, one, two]));
+        let new = inline("$HOME/.x/s.json", None, Some("{}\n"), None);
+        let one = inline("~/.x/skills/pdf/SKILL.md", None, Some("a"), Some("pdf"));
+        let two = inline("~/.x/skills/pdf/a/b.py", None, Some("a"), Some("pdf"));
+        let all = changes_of_dto(preview(vec![new, one, two]));
         assert_eq!(all.len(), 2);
         assert_eq!((all[0].path.as_str(), all[0].kind), ("~/.x/s.json", "new"));
         assert_eq!(all[1].path, "~/.x/skills/pdf");
@@ -347,25 +287,15 @@ mod tests {
     fn detects_replaced_external_relay_endpoint_without_vendor_hardcoding() {
         let before = r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8787/v1"}}"#;
         let after = r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:3625"}}"#;
-        let change = FileChange::inline(
-            "~/.claude/settings.json",
-            "/tmp/settings.json",
-            Some(before.into()),
-            Some(after.into()),
-        );
-        let all = changes_of(preview(vec![change]));
+        let change = inline("~/.claude/settings.json", Some(before), Some(after), None);
+        let all = changes_of_dto(preview(vec![change]));
         assert_eq!(
             all[0].replaced_endpoint.as_deref(),
             Some("http://127.0.0.1:8787/v1")
         );
 
-        let fresh = FileChange::inline(
-            "~/.claude/settings.json",
-            "/tmp/settings.json",
-            Some("{}".into()),
-            Some(after.into()),
-        );
-        let fresh_all = changes_of(preview(vec![fresh]));
+        let fresh = inline("~/.claude/settings.json", Some("{}"), Some(after), None);
+        let fresh_all = changes_of_dto(preview(vec![fresh]));
         assert_eq!(fresh_all[0].replaced_endpoint, None);
     }
 }

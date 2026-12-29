@@ -1,7 +1,7 @@
-use serde_json::Value;
-use zenpie_api::{ApplyUpdateResult, CapabilityDiff, PluginUpdateDiff, PluginUpdateStatus, paths};
+use zenpie_api::{ApplyUpdateResult, PluginUpdateDiff};
+use zenpie_x::json::Value;
 
-use super::{InstalledPluginRow, PluginCenter, PluginCenterError, PluginHost};
+use super::{PluginCenter, PluginCenterError, PluginHost};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionDiffLine {
@@ -23,7 +23,7 @@ pub struct ApprovalDialogModel {
     pub kind_escalated: bool,
     pub high_risk_amber: bool,
     pub no_new_permissions: bool,
-    pub added: CapabilityDiff,
+    pub added: zenpie_api::CapabilityDiff,
     pub permission_diffs: Vec<PermissionDiffLine>,
     pub primary_action: &'static str,
 }
@@ -191,31 +191,8 @@ pub struct BatchUpdateOutcome {
     pub failed: Vec<(String, String)>,
 }
 
-pub fn is_safe_batch_update_candidate(row: &InstalledPluginRow) -> bool {
-    !row.pinned && matches!(row.update, Some(PluginUpdateStatus::UpdateAvailable { .. }))
-}
-
 pub fn dialog_allows_safe_auto_update(d: &ApprovalDialogModel) -> bool {
     d.from_version.is_some() && !d.high_risk_amber && d.no_new_permissions && !d.kind_escalated
-}
-
-fn is_transient_preview_error(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    [
-        "timed out",
-        "timeout",
-        "connection reset",
-        "broken pipe",
-        "unexpected eof",
-        "temporary failure",
-        "502",
-        "503",
-        "504",
-        "超时",
-        "连接被重置",
-    ]
-    .iter()
-    .any(|k| lower.contains(k))
 }
 
 impl PluginCenter {
@@ -225,15 +202,10 @@ impl PluginCenter {
         source: Option<&str>,
         host: PluginHost,
     ) -> Result<ApprovalDialogModel, PluginCenterError> {
-        let first = self.admin.install_preview(id, source).await;
-        let res = match first {
-            Err(e) if is_transient_preview_error(&e.to_string()) => {
-                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                self.admin.install_preview(id, source).await
-            }
-            other => other,
-        };
-        res.map(|d| ApprovalDialogModel::from_diff(d, host))
+        self.admin
+            .install_preview(id, source)
+            .await
+            .map(|d| ApprovalDialogModel::from_diff(d, host))
             .map_err(|e| PluginCenterError::Gateway(e.to_string()))
     }
 
@@ -242,15 +214,10 @@ impl PluginCenter {
         id: &str,
         host: PluginHost,
     ) -> Result<ApprovalDialogModel, PluginCenterError> {
-        let first = self.admin.update_preview(id).await;
-        let res = match first {
-            Err(e) if is_transient_preview_error(&e.to_string()) => {
-                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                self.admin.update_preview(id).await
-            }
-            other => other,
-        };
-        res.map(|d| ApprovalDialogModel::from_diff(d, host))
+        self.admin
+            .update_preview(id)
+            .await
+            .map(|d| ApprovalDialogModel::from_diff(d, host))
             .map_err(|e| PluginCenterError::Gateway(e.to_string()))
     }
 
@@ -282,13 +249,6 @@ impl PluginCenter {
             .await
     }
 
-    pub async fn discard_staged(&self, id: &str, _host: PluginHost) {
-        let _ = self
-            .admin
-            .delete::<Value>(&paths::plugin_update_staged(id))
-            .await;
-    }
-
     pub async fn confirm_and_apply_with_enable(
         &self,
         dialog: &ApprovalDialogModel,
@@ -306,13 +266,6 @@ impl PluginCenter {
 
     pub async fn batch_update_unchanged_local(
         &self,
-    ) -> Result<BatchUpdateOutcome, PluginCenterError> {
-        self.batch_update_unchanged_local_with_mode(false).await
-    }
-
-    pub async fn batch_update_unchanged_local_with_mode(
-        &self,
-        _manual: bool,
     ) -> Result<BatchUpdateOutcome, PluginCenterError> {
         let res = self
             .admin
@@ -335,7 +288,7 @@ impl PluginCenter {
                 kind_escalated: false,
                 high_risk_amber: true,
                 no_new_permissions: false,
-                added: CapabilityDiff::default(),
+                added: zenpie_api::CapabilityDiff::default(),
                 permission_diffs: vec![PermissionDiffLine {
                     category: "变更说明",
                     value: item.reason,

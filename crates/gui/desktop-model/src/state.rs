@@ -6,23 +6,24 @@ pub use helpers::{
     ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE, OTA_DOWNLOADING_MESSAGE,
     PaletteAction, PaletteItem, RowKey, TOAST_AUTO_DISMISS, apply_ota_update, compact_host_port,
     filter_palette_items, format_bytes, format_synced_ago, initial_cli_install_info,
-    initial_install_info, pipeline_status_to_config, recover_startup_connection_status, row_key,
+    pipeline_status_to_config, recover_startup_connection_status, row_key,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use zenpie_api::{
-    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo, McpServerTestResult,
-    ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, PeerInfo, PipelineStatus,
-    PluginUiDescribe, PoolStatus, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto,
-    RouterStatus, StatusView, StorageStats, SyncStatus, WebSearchPolicyDto, ZoneProfile,
+    CliInstallInfoDto, GatewayCapabilities, InferenceModelItem, KeySummary, LogEntry, LogFileInfo,
+    McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto,
+    PeerInfo, PipelineStatus, PluginUiDescribe, PoolStatus, ProtocolStatus, ProviderCapabilityInfo,
+    ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo,
+    RouterConfigDto, RouterStatus, StatusView, StorageStats, SyncStatus, WebSearchPolicyDto,
+    ZoneProfile,
 };
 
 use crate::agent_sync::GlobalRulesSnapshot;
-use crate::cli_install::CliInstallInfo;
 use crate::federation::TraceRow;
 use crate::hub::CustomProviderPresetsMeta;
+use crate::local_gateway::LocalGatewayAvailability;
 use crate::matrix::MatrixRow;
 use crate::matrix::catalog::McpCuratedCatalogMeta;
 use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
@@ -31,16 +32,17 @@ use crate::plugins::{LocalPluginsSnapshot, RemoteCatalogSnapshot, RemoveConfirmM
 use crate::prefs::DesktopPrefs;
 use crate::protocol_meta::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
 use crate::session::{
-    Command, InstanceConnectionState, IssuedKeyBanner, LiveAgentRow, LiveOverview, OtaSnapshot,
-    RemoteProbeReport, SessionClient, Update, WorkspaceServerSummary, WorkspaceTarget,
+    Command, InstanceConnectionState, IssuedKeyBanner, LiveAgentRow, LiveOverview, LogSource,
+    OtaSnapshot, RemoteProbeReport, SessionClient, Update, WorkspaceServerSummary, WorkspaceTarget,
 };
 use crate::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection};
-use crate::win_install::InstallInfo;
 
 #[derive(Debug)]
 pub struct LiveMatrix {
     pub tx: SessionClient,
     pub active_workspace: WorkspaceTarget,
+    pub local_gateway: LocalGatewayAvailability,
+    pub gateway_capabilities: GatewayCapabilities,
     pub local_inference_url: String,
     pub local_connection: InstanceConnectionState,
     pub local_version: Option<String>,
@@ -67,20 +69,22 @@ pub struct LiveMatrix {
     pub models_tab: usize,
     pub mcp_servers: Vec<McpServerInfo>,
     pub reflected_tools: Vec<ReflectedToolInfo>,
-    pub mcp_settings: serde_json::Value,
+    pub mcp_settings: zenpie_x::json::Value,
     pub mcp_test_results: BTreeMap<String, McpServerTestResult>,
     pub pending_delete_mcp: Option<String>,
-    pub router_settings: serde_json::Value,
+    pub router_settings: zenpie_x::json::Value,
     pub router_config: RouterConfigDto,
     pub router_status: Option<RouterStatus>,
-    pub provider_std_settings: serde_json::Value,
+    pub provider_std_settings: zenpie_x::json::Value,
     pub peers: Vec<PeerInfo>,
     pub api_keys: Vec<KeySummary>,
     pub admin_keys: Vec<KeySummary>,
     pub zone_profiles: Vec<ZoneProfile>,
     pub issued_key: Option<IssuedKeyBanner>,
     pub logs: Vec<LogEntry>,
-    pub log_files: Vec<LogFileInfo>,
+    pub log_source: LogSource,
+    pub gateway_log_files: Vec<LogFileInfo>,
+    pub gui_log_files: Vec<LogFileInfo>,
     pub selected_log_file: Option<String>,
     pub log_tail_content: String,
     pub log_tail_loading: bool,
@@ -94,18 +98,20 @@ pub struct LiveMatrix {
     pub provider_quotas: Option<ProviderQuotaResponse>,
     pub provider_quotas_fetched_at: Option<u64>,
     pub provider_quotas_loading: bool,
-    pub provider_quotas_refreshing: BTreeSet<(String, String)>,
+    pub provider_quotas_refreshing: BTreeSet<(Option<String>, String, String)>,
     pub sse_connected: bool,
     pub usage_last_refreshed: Option<u64>,
     pub pipeline: PipelineStatus,
     pub protocol: ProtocolStatus,
     pub log_filter: usize,
     pub autostart: bool,
-    pub ota: Option<OtaSnapshot>,
+    pub gui_ota: Option<OtaSnapshot>,
+    pub gateway_ota: Option<OtaSnapshot>,
     pub local_plugins: Option<LocalPluginsSnapshot>,
     pub remote_catalog: Option<RemoteCatalogSnapshot>,
     pub catalog_syncing: bool,
     pub batch_updating_plugins: bool,
+    pub skills_updating: bool,
     pub updating_plugins: BTreeSet<String>,
     pub storage: Option<StorageStats>,
     pub sync: Option<SyncStatus>,
@@ -123,8 +129,7 @@ pub struct LiveMatrix {
     pub plugin_status_views: BTreeMap<String, StatusView>,
     pub plugin_ui_loading: BTreeSet<String>,
     pub plugin_ui_errors: BTreeMap<String, String>,
-    pub plugin_action_results: BTreeMap<(String, String), serde_json::Value>,
-    pub plugin_action_latest: BTreeMap<String, (String, serde_json::Value)>,
+    pub plugin_action_latest: BTreeMap<String, (String, zenpie_x::json::Value)>,
     pub plugin_action_running: BTreeMap<String, String>,
     pub mcp_curated_meta: McpCuratedCatalogMeta,
     pub mcp_curated_meta_plugin: Option<String>,
@@ -136,9 +141,12 @@ pub struct LiveMatrix {
     pub custom_provider_presets: Option<CustomProviderPresetsMeta>,
     pub custom_provider_presets_plugin: Option<String>,
     pub meta_requests_sent: std::sync::Mutex<BTreeSet<String>>,
-    pub install_info: InstallInfo,
-    pub cli_install_info: CliInstallInfo,
+    pub cli_install_info: CliInstallInfoDto,
     pub cli_install_busy: bool,
+    #[cfg(windows)]
+    pub windows_shortcuts: crate::win_shortcuts::WindowsShortcutsInfo,
+    #[cfg(windows)]
+    pub windows_shortcuts_busy: bool,
     pub approval: Option<ApprovalModalState>,
     pub approval_request_seq: u64,
     pub pending_remove: Option<RemoveConfirmModel>,
@@ -154,7 +162,8 @@ pub enum UiSideEffect {
     WorkspaceChanged { switched_to_remote: bool },
     RebuildNav,
     CloseRemoteSheet,
-    OtaUpdated { ota: Box<OtaSnapshot> },
+    GuiOtaUpdated { ota: Box<OtaSnapshot> },
+    GatewayOtaUpdated { ota: Box<OtaSnapshot> },
     RequestQuit,
     HydratePrefs(DesktopPrefs),
     CopyToClipboard { text: String, toast: String },
@@ -207,10 +216,12 @@ impl LiveMatrix {
         Self {
             tx,
             active_workspace: WorkspaceTarget::Local,
+            local_gateway: LocalGatewayAvailability::default(),
+            gateway_capabilities: GatewayCapabilities::default(),
             local_inference_url: "http://127.0.0.1:3625".into(),
-            local_connection: InstanceConnectionState::Running,
-            local_version: Some(env!("CARGO_PKG_VERSION").into()),
-            remote_connection: InstanceConnectionState::Running,
+            local_connection: InstanceConnectionState::Connecting,
+            local_version: None,
+            remote_connection: InstanceConnectionState::Connecting,
             workspace_servers: vec![],
             remote_probe_testing: false,
             remote_probe_result: None,
@@ -233,20 +244,22 @@ impl LiveMatrix {
             models_tab: 0,
             mcp_servers: vec![],
             reflected_tools: vec![],
-            mcp_settings: serde_json::Value::Null,
+            mcp_settings: zenpie_x::json::Value::Null,
             mcp_test_results: BTreeMap::new(),
             pending_delete_mcp: None,
-            router_settings: serde_json::Value::Null,
+            router_settings: zenpie_x::json::Value::Null,
             router_config: Default::default(),
             router_status: None,
-            provider_std_settings: serde_json::Value::Null,
+            provider_std_settings: zenpie_x::json::Value::Null,
             peers: vec![],
             api_keys: vec![],
             admin_keys: vec![],
             zone_profiles: vec![],
             issued_key: None,
             logs: vec![],
-            log_files: vec![],
+            log_source: LogSource::Gateway,
+            gateway_log_files: vec![],
+            gui_log_files: vec![],
             selected_log_file: None,
             log_tail_content: String::new(),
             log_tail_loading: false,
@@ -267,11 +280,13 @@ impl LiveMatrix {
             protocol: Default::default(),
             log_filter: 0,
             autostart: false,
-            ota: None,
+            gui_ota: None,
+            gateway_ota: None,
             local_plugins: None,
             remote_catalog: None,
             catalog_syncing: false,
             batch_updating_plugins: false,
+            skills_updating: false,
             updating_plugins: BTreeSet::new(),
             storage: None,
             sync: None,
@@ -289,7 +304,6 @@ impl LiveMatrix {
             plugin_status_views: BTreeMap::new(),
             plugin_ui_loading: BTreeSet::new(),
             plugin_ui_errors: BTreeMap::new(),
-            plugin_action_results: BTreeMap::new(),
             plugin_action_latest: BTreeMap::new(),
             plugin_action_running: BTreeMap::new(),
             mcp_curated_meta: Default::default(),
@@ -302,9 +316,12 @@ impl LiveMatrix {
             custom_provider_presets: None,
             custom_provider_presets_plugin: None,
             meta_requests_sent: std::sync::Mutex::new(BTreeSet::new()),
-            install_info: initial_install_info(),
             cli_install_info: initial_cli_install_info(),
             cli_install_busy: false,
+            #[cfg(windows)]
+            windows_shortcuts: crate::win_shortcuts::inspect(),
+            #[cfg(windows)]
+            windows_shortcuts_busy: false,
             approval: None,
             approval_request_seq: 0,
             pending_remove: None,
@@ -337,6 +354,7 @@ impl LiveMatrix {
         }
         keep!(
             active_workspace,
+            local_gateway,
             local_inference_url,
             local_connection,
             local_version,
@@ -348,33 +366,58 @@ impl LiveMatrix {
             remote_connect_result,
             models_tab,
             network_config_seq,
-            sse_connected,
-            usage_last_refreshed,
-            pipeline,
-            protocol,
+            log_source,
+            gui_log_files,
             log_filter,
             autostart,
-            ota,
+            gui_ota,
             remote_catalog,
             catalog_syncing,
-            generated_sync_key,
             prefs,
             plugin_section,
             installed_plugin_category,
             marketplace_plugin_category,
             pending_focus_agent,
-            router_enabled,
-            install_info,
             cli_install_info,
             cli_install_busy,
             approval_request_seq,
-            global_rules,
-            status,
-            message,
         );
+        #[cfg(windows)]
+        {
+            self.windows_shortcuts = prev.windows_shortcuts;
+            self.windows_shortcuts_busy = prev.windows_shortcuts_busy;
+        }
         self.remote_connection = kept_remote_conn;
         self.mcp_enabled = false;
         self.skills_enabled = false;
+    }
+
+    fn sync_log_file_selection(&mut self, source: LogSource, active_page: &PageId) {
+        if self.log_source != source {
+            return;
+        }
+        let sel_still_exists = self
+            .selected_log_file
+            .as_deref()
+            .is_some_and(|sel| self.active_log_files().iter().any(|f| f.name == sel));
+        if self.selected_log_file.is_some() && !sel_still_exists {
+            self.selected_log_file = None;
+            self.log_tail_content.clear();
+        }
+        let auto_file = (*active_page == PageId::Logs
+            && self.selected_log_file.is_none()
+            && !self.log_tail_loading)
+            .then(|| self.active_log_files().first().map(|f| f.name.clone()))
+            .flatten();
+        if let Some(file) = auto_file {
+            self.selected_log_file = Some(file.clone());
+            self.log_tail_loading = true;
+            let _ = self.tx.send(Command::LoadLogTail {
+                source,
+                file,
+                lines: 200,
+            });
+        }
     }
 
     pub fn apply_update(
@@ -420,10 +463,18 @@ impl LiveMatrix {
                 if let Some(ver) = version {
                     self.local_version = Some(ver);
                 }
+                effects.push(UiSideEffect::RebuildNav);
+            }
+            Update::LocalGatewayAvailability(avail) => {
+                self.local_gateway = avail;
+                effects.push(UiSideEffect::RebuildNav);
             }
             Update::ActiveConnectionLost => {
                 if self.active_workspace.is_local() {
-                    if self.local_connection != InstanceConnectionState::Stopped {
+                    if !matches!(
+                        self.local_connection,
+                        InstanceConnectionState::Stopped | InstanceConnectionState::NotInstalled
+                    ) {
                         self.local_connection = InstanceConnectionState::Disconnected;
                     }
                 } else {
@@ -490,6 +541,7 @@ impl LiveMatrix {
                         srv.version = Some(ov.status.version.clone());
                     }
                 }
+                self.gateway_capabilities = ov.status.capabilities.clone();
                 self.mcp_enabled = ov.status.mcp_enabled;
                 self.skills_enabled = ov.status.skills_enabled;
                 self.router_enabled = ov.status.router_enabled;
@@ -524,33 +576,28 @@ impl LiveMatrix {
             }
             Update::NetworkTesting(testing) => self.network_testing = testing,
             Update::NetworkTestResult(res) => self.network_test_result = Some(res),
-            Update::LogFiles(files) => {
-                if let Some(sel) = self.selected_log_file.as_deref()
-                    && !files.iter().any(|f| f.name == sel)
-                {
-                    self.selected_log_file = None;
-                    self.log_tail_content.clear();
-                }
-                let auto_file = (*active_page == PageId::Logs
-                    && self.selected_log_file.is_none()
-                    && !self.log_tail_loading)
-                    .then(|| files.first().map(|f| f.name.clone()))
-                    .flatten();
-                self.log_files = files;
-                if let Some(file) = auto_file {
-                    self.selected_log_file = Some(file.clone());
-                    self.log_tail_loading = true;
-                    let _ = self.tx.send(Command::LoadLogTail { file, lines: 200 });
-                }
+            Update::GatewayLogFiles(files) => {
+                self.gateway_log_files = files;
+                self.sync_log_file_selection(LogSource::Gateway, active_page);
+            }
+            Update::GuiLogFiles(files) => {
+                self.gui_log_files = files;
+                self.sync_log_file_selection(LogSource::Gui, active_page);
             }
             Update::LogTailLoading(loading) => self.log_tail_loading = loading,
-            Update::LogTail { file, content } => {
-                if file.is_empty() {
-                    self.selected_log_file = None;
-                    self.log_tail_content.clear();
-                } else {
-                    self.selected_log_file = Some(file);
-                    self.log_tail_content = content;
+            Update::LogTail {
+                source,
+                file,
+                content,
+            } => {
+                if self.log_source == source {
+                    if file.is_empty() {
+                        self.selected_log_file = None;
+                        self.log_tail_content.clear();
+                    } else {
+                        self.selected_log_file = Some(file);
+                        self.log_tail_content = content;
+                    }
                 }
             }
             Update::PluginUiLoading { plugin_id, loading } => {
@@ -566,6 +613,12 @@ impl LiveMatrix {
                 status_view,
                 error,
             } => {
+                if let Ok(mut g) = self.meta_requests_sent.lock() {
+                    g.remove(&format!("ui-load:{plugin_id}"));
+                    if error.is_some() {
+                        g.remove(&format!("ui-probe:{plugin_id}"));
+                    }
+                }
                 if let Some(desc) = describe {
                     self.plugin_ui_cache.insert(plugin_id.clone(), desc);
                 }
@@ -599,9 +652,7 @@ impl LiveMatrix {
             } => {
                 self.plugin_action_running.remove(&plugin_id);
                 self.plugin_action_latest
-                    .insert(plugin_id.clone(), (action_id.clone(), result.clone()));
-                self.plugin_action_results
-                    .insert((plugin_id, action_id), result);
+                    .insert(plugin_id, (action_id, result));
             }
             Update::McpCuratedMeta { plugin_id, meta } => {
                 self.mcp_curated_meta_plugin = plugin_id;
@@ -624,9 +675,12 @@ impl LiveMatrix {
                 self.custom_provider_presets_plugin = plugin_id;
                 self.custom_provider_presets = meta;
             }
-            Update::InstallInfo(info) => self.install_info = info,
             Update::CliInstallInfo(info) => self.cli_install_info = info,
             Update::CliInstallBusy(busy) => self.cli_install_busy = busy,
+            #[cfg(windows)]
+            Update::WindowsShortcuts(info) => self.windows_shortcuts = info,
+            #[cfg(windows)]
+            Update::WindowsShortcutsBusy(busy) => self.windows_shortcuts_busy = busy,
             Update::Peers(peers) => self.peers = peers,
             Update::ApiKeys(keys) => self.api_keys = keys,
             Update::AdminKeys(keys) => self.admin_keys = keys,
@@ -665,20 +719,25 @@ impl LiveMatrix {
             }
             Update::ProviderQuotasLoading(loading) => self.provider_quotas_loading = loading,
             Update::ProviderQuotaRefreshing {
+                node_id,
                 plugin_id,
                 provider_id,
                 loading,
             } => {
                 if loading {
                     self.provider_quotas_refreshing
-                        .insert((plugin_id, provider_id));
+                        .insert((node_id, plugin_id, provider_id));
                 } else {
                     self.provider_quotas_refreshing
-                        .remove(&(plugin_id, provider_id));
+                        .remove(&(node_id, plugin_id, provider_id));
                 }
             }
             Update::ProviderQuotaEntryUpdated(entry) => {
-                let key = (entry.plugin_id.clone(), entry.provider_id.clone());
+                let key = (
+                    entry.node_id.clone(),
+                    entry.plugin_id.clone(),
+                    entry.provider_id.clone(),
+                );
                 self.provider_quotas_refreshing.remove(&key);
                 let now = if entry.fetched_at > 0 {
                     entry.fetched_at
@@ -690,18 +749,22 @@ impl LiveMatrix {
                     .get_or_insert_with(|| ProviderQuotaResponse {
                         fetched_at: now,
                         entries: Vec::new(),
+                        remote_nodes: Vec::new(),
                     });
-                if let Some(existing) = resp
-                    .entries
-                    .iter_mut()
-                    .find(|e| e.plugin_id == entry.plugin_id && e.provider_id == entry.provider_id)
-                {
+                if let Some(existing) = resp.entries.iter_mut().find(|e| {
+                    e.node_id == entry.node_id
+                        && e.plugin_id == entry.plugin_id
+                        && e.provider_id == entry.provider_id
+                }) {
                     *existing = entry;
                 } else {
                     resp.entries.push(entry);
                     resp.entries.sort_by(|a, b| {
-                        a.plugin_id
-                            .cmp(&b.plugin_id)
+                        a.node_id
+                            .is_some()
+                            .cmp(&b.node_id.is_some())
+                            .then_with(|| a.node_id.cmp(&b.node_id))
+                            .then_with(|| a.plugin_id.cmp(&b.plugin_id))
                             .then_with(|| a.provider_id.cmp(&b.provider_id))
                     });
                 }
@@ -711,8 +774,11 @@ impl LiveMatrix {
             Update::Pipeline(pipeline) => self.pipeline = pipeline,
             Update::Protocol(protocol) => self.protocol = protocol,
             Update::Autostart(enabled) => self.autostart = enabled,
-            Update::Ota(ota) => {
-                effects.push(UiSideEffect::OtaUpdated { ota: Box::new(ota) });
+            Update::GuiOta(ota) => {
+                effects.push(UiSideEffect::GuiOtaUpdated { ota: Box::new(ota) });
+            }
+            Update::GatewayOta(ota) => {
+                effects.push(UiSideEffect::GatewayOtaUpdated { ota: Box::new(ota) });
             }
             Update::QuitApp => {
                 effects.push(UiSideEffect::RequestQuit);
@@ -772,6 +838,7 @@ impl LiveMatrix {
             }
             Update::CatalogSyncing(syncing) => self.catalog_syncing = syncing,
             Update::SafePluginUpdatesRunning(running) => self.batch_updating_plugins = running,
+            Update::SkillsUpdating(running) => self.skills_updating = running,
             Update::PluginUpdating {
                 plugin_id,
                 updating,
@@ -794,14 +861,16 @@ impl LiveMatrix {
                 self.prefs = prefs;
                 effects.push(UiSideEffect::HydratePrefs(snapshot_prefs));
             }
-            Update::Approval(dialog) => self.approval = Some(ApprovalModalState::Ready(dialog)),
+            Update::Approval(dialog) => {
+                self.approval = Some(ApprovalModalState::Ready(Box::new(dialog)))
+            }
             Update::InstallPreviewReady { request_id, dialog } => {
                 let matches_inflight = matches!(
                     self.approval.as_ref(),
                     Some(ApprovalModalState::Loading(ctx)) if ctx.request_id == request_id
                 );
                 if matches_inflight {
-                    self.approval = Some(ApprovalModalState::Ready(dialog));
+                    self.approval = Some(ApprovalModalState::Ready(Box::new(dialog)));
                     self.status = Status::Ok;
                     self.message = None;
                 }

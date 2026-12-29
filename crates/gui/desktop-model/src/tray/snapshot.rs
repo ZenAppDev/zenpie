@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde::Deserialize;
+use deser::Deserialize;
 use zenpie_api::{
     AgentModelSupport, AgentRowDto, InFlightRequest, McpServerInfo, ModelPolicyDto, OtaSnapshotDto,
     PeerInfo, ProviderQuotaResponse, ProviderQuotaStatus, ReflectedToolInfo, RequestPhase,
@@ -46,12 +46,12 @@ pub(super) async fn probe_local_admin(dirs: &Dirs) -> Option<(AdminClient, Strin
     .await
     .ok()?
     .ok()?;
-    let val: serde_json::Value = zenpie_x::json::from_slice(&raw).ok()?;
+    let val: zenpie_x::json::Value = zenpie_x::json::from_slice(&raw).ok()?;
     let ok = val.get("ok")?;
     let admin_addr = ok.get("admin_addr")?.as_str()?;
     let inference_addr = ok
         .get("inference_addr")
-        .and_then(serde_json::Value::as_str)
+        .and_then(zenpie_x::json::Value::as_str)
         .unwrap_or("127.0.0.1:3625")
         .to_string();
     let key_path = dirs.data.join(ADMIN_KEY_FILE);
@@ -88,7 +88,7 @@ fn is_meaningful_agent_slug(raw: &str) -> bool {
 fn clean_traffic_model(raw: Option<&str>) -> Option<String> {
     let m = non_empty(raw)?;
     (!matches!(m, "—" | "-" | "MCPs") && !m.starts_with("tool:"))
-        .then(|| crate::model_names::display_model_name(m))
+        .then(|| zenpie_api::model_names::display_model_name(m))
 }
 
 fn collect_traffic_agents(
@@ -164,7 +164,7 @@ fn make_agent_row(meta: AgentRowMeta<'_>) -> TrayAgentItem {
         AgentModelSupport::None => (String::new(), None, None),
         AgentModelSupport::Manual => (
             traffic_model
-                .map(|m| crate::model_names::display_model_name(&m))
+                .map(|m| zenpie_api::model_names::display_model_name(&m))
                 .unwrap_or_else(|| "手动配置".into()),
             None,
             None,
@@ -177,7 +177,7 @@ fn make_agent_row(meta: AgentRowMeta<'_>) -> TrayAgentItem {
             let cap =
                 model_policy.and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
             (
-                crate::model_names::display_model_name(&raw),
+                zenpie_api::model_names::display_model_name(&raw),
                 cap,
                 global_cap,
             )
@@ -274,7 +274,11 @@ fn build_agent_items(
 
 pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
     snap.checking_updates = false;
-    match dto.state.get("kind").and_then(serde_json::Value::as_str) {
+    match dto
+        .state
+        .get("kind")
+        .and_then(zenpie_x::json::Value::as_str)
+    {
         Some("checking") => {
             snap.checking_updates = true;
             snap.update_phase = TrayUpdatePhase::Checking;
@@ -284,7 +288,7 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
                 .state
                 .get("offer")
                 .and_then(|o| o.get("version"))
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .map(str::to_string);
             snap.summary.update_version = ver;
             if !snap.update_phase.is_busy() {
@@ -295,30 +299,32 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
             let version = dto
                 .state
                 .get("version")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            let percent = dto.download_progress.and_then(|(done, total)| {
+                total
+                    .filter(|&t| t > 0)
+                    .map(|t| ((done.saturating_mul(100)) / t).min(100) as u8)
+            });
             snap.checking_updates = true;
             snap.summary.update_version = Some(version.clone());
             snap.update_phase = TrayUpdatePhase::Downloading {
                 version: version.clone(),
+                percent,
             };
-            if let Some((done, total)) = dto.download_progress {
-                let notice = match total.filter(|&t| t > 0) {
-                    Some(t) => {
-                        let pct = done.saturating_mul(100) / t;
-                        format!("正在下载并校验 v{} ({pct}%)…", strip_leading_v(&version))
-                    }
-                    None => format!("正在下载并校验 v{}…", strip_leading_v(&version)),
-                };
-                snap.status_notice = Some(notice);
+            if let Some(pct) = percent {
+                snap.status_notice = Some(format!(
+                    "正在下载并校验 v{} ({pct}%)…",
+                    strip_leading_v(&version)
+                ));
             }
         }
         Some("ready") => {
             let version = dto
                 .state
                 .get("version")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .unwrap_or_default()
                 .to_string();
             snap.summary.update_version = Some(version.clone());
@@ -328,7 +334,7 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
             let version = dto
                 .state
                 .get("version")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .unwrap_or_default()
                 .to_string();
             snap.checking_updates = true;
@@ -339,7 +345,7 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
             let msg = dto
                 .state
                 .get("message")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .unwrap_or("更新失败")
                 .to_string();
             snap.update_phase = TrayUpdatePhase::Failed(msg);
@@ -390,7 +396,15 @@ pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaIt
                 .and_then(|w| non_empty(Some(&w.name)))
                 .or_else(|| non_empty(q.tier.as_deref()))
                 .map(str::to_string);
+            let node_id = non_empty(entry.node_id.as_deref()).map(str::to_string);
+            let node_name = node_id.as_ref().map(|nid| {
+                non_empty(entry.node_name.as_deref())
+                    .unwrap_or(nid)
+                    .to_string()
+            });
             Some(TrayQuotaItem {
+                node_id,
+                node_name,
                 plugin_id: entry.plugin_id.clone(),
                 provider_id: entry.provider_id.clone(),
                 label,
@@ -405,7 +419,7 @@ pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaIt
 
 fn build_mcp_items(
     mcp_hub_id: &str,
-    mcp_settings: &serde_json::Value,
+    mcp_settings: &zenpie_x::json::Value,
     servers: &[McpServerInfo],
     peers: &[PeerInfo],
     reflected_tools: &[ReflectedToolInfo],
@@ -466,7 +480,7 @@ fn req_target(kind: &str, primary: Option<&str>, fallback: Option<&str>, empty: 
             .unwrap_or_else(|| "MCPs".into())
     } else {
         non_empty(primary.or(fallback))
-            .map(crate::model_names::display_model_name)
+            .map(zenpie_api::model_names::display_model_name)
             .unwrap_or_else(|| empty.into())
     }
 }
@@ -609,10 +623,10 @@ fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Vec<TrayReque
 
 fn resolve_usage_totals(
     traces: &[RequestTrace],
-    usage_summary: &serde_json::Value,
-    usage_status: &serde_json::Value,
+    usage_summary: zenpie_x::json::Value,
+    usage_status: zenpie_x::json::Value,
 ) -> (u64, u64, Option<u64>, Option<bool>) {
-    let summary = zenpie_x::json::from_value::<UsageSummaryDto>(usage_summary.clone()).ok();
+    let summary = zenpie_x::json::from_value::<UsageSummaryDto>(usage_summary).ok();
     let (reqs, tokens, avg_lat) = match summary {
         Some(sum) if sum.available => (
             sum.today_requests,
@@ -621,7 +635,7 @@ fn resolve_usage_totals(
         ),
         _ => aggregate_today_usage(traces, zenpie_x::now_unix_ms()),
     };
-    let avail = zenpie_x::json::from_value::<UsageStatusDto>(usage_status.clone())
+    let avail = zenpie_x::json::from_value::<UsageStatusDto>(usage_status)
         .ok()
         .map(|s| s.available);
     (reqs, tokens, avg_lat, avail)
@@ -686,7 +700,7 @@ pub(super) async fn pull_live_snapshot(
             return false;
         };
         let (today_requests, today_tokens, avg_latency_ms, _) =
-            resolve_usage_totals(&mon.traces, &mon.usage_summary, &mon.usage_status);
+            resolve_usage_totals(&mon.traces, mon.usage_summary, mon.usage_status);
         let traffic_agents = collect_traffic_agents(&mon.traces, &mon.inflight);
         let idle_agents = if store.read(|s| s.agents.is_empty())
             && (!mon.agents.is_empty() || !traffic_agents.is_empty())
@@ -731,7 +745,7 @@ pub(super) async fn pull_live_snapshot(
         crate::agent_labels::sync_from_api_entries(&boot.agent_labels);
     }
     let (today_requests, today_tokens, avg_latency_ms, usage_available) =
-        resolve_usage_totals(&boot.traces, &boot.usage_summary, &boot.usage_status);
+        resolve_usage_totals(&boot.traces, boot.usage_summary, boot.usage_status);
     let traffic_agents = collect_traffic_agents(&boot.traces, &boot.inflight);
     let in_flight: Vec<TrayInFlightItem> = boot
         .inflight
@@ -797,10 +811,7 @@ pub(super) async fn pull_live_snapshot(
 }
 
 pub(super) fn find_daemon_binary(dirs: &Dirs) -> Option<PathBuf> {
-    DaemonCtl::current_binary().or_else(|| {
-        let canonical = crate::win_install::canonical_exe(dirs);
-        canonical.is_file().then_some(canonical)
-    })
+    DaemonCtl::locate_binary(dirs, None)
 }
 
 pub(super) async fn stop_local_daemon_ipc(dirs: &Dirs) -> Result<(), String> {

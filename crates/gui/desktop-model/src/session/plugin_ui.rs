@@ -17,8 +17,10 @@ use crate::protocol_meta::{
     parse_protocol_snippets_meta,
 };
 
-fn parse_action_meta<T: serde::de::DeserializeOwned + Default>(mut value: serde_json::Value) -> T {
-    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+fn parse_action_meta<T: for<'de> deser::Deserialize<'de> + Default>(
+    mut value: zenpie_x::json::Value,
+) -> T {
+    if value.get("ok").and_then(zenpie_x::json::Value::as_bool) == Some(false) {
         return T::default();
     }
     let root = value
@@ -84,7 +86,7 @@ pub async fn fetch_custom_provider_presets(
         let extra_raw = root
             .get("providers")
             .or_else(|| root.get("templates"))
-            .and_then(serde_json::Value::as_array);
+            .and_then(zenpie_x::json::Value::as_array);
         if let Some(arr) = extra_raw {
             let mut seen: std::collections::BTreeSet<String> = meta
                 .builtins
@@ -93,8 +95,9 @@ pub async fn fetch_custom_provider_presets(
                 .map(|p| p.id.to_ascii_lowercase())
                 .collect();
             for item in arr {
-                if let Ok(mut preset) =
-                    zenpie_x::json::from_value::<crate::hub::CustomProviderPreset>(item.clone())
+                if let Ok(mut preset) = zenpie_x::json::from_value::<
+                    crate::hub::CustomProviderPreset,
+                >(item.clone())
                 {
                     preset.id = preset.id.trim().to_string();
                     preset.base_url = preset.base_url.trim().to_string();
@@ -194,7 +197,7 @@ pub fn spawn_invoke_plugin_action(
     tx: UnboundedSender<Update>,
     plugin_id: String,
     action_id: String,
-    payload: serde_json::Value,
+    payload: zenpie_x::json::Value,
 ) {
     let _ = tx.send(Update::PluginActionRunning {
         plugin_id: plugin_id.clone(),
@@ -209,12 +212,12 @@ pub fn spawn_invoke_plugin_action(
             Ok(res) => {
                 let msg = res
                     .get("message")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(zenpie_x::json::Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("已执行插件 {plugin_id} 操作 {action_id}"));
-                let is_err = res.get("ok").and_then(serde_json::Value::as_bool) == Some(false);
+                let is_err = res.get("ok").and_then(zenpie_x::json::Value::as_bool) == Some(false);
                 let (describe, status_view, error) = fetch_plugin_ui(&admin, &plugin_id).await;
                 let _ = tx.send(Update::PluginUiLoaded {
                     plugin_id: plugin_id.clone(),
@@ -243,7 +246,7 @@ pub fn spawn_invoke_plugin_action(
                 let _ = tx.send(Update::PluginActionResult {
                     plugin_id: plugin_id.clone(),
                     action_id,
-                    result: serde_json::json!({ "ok": false, "message": err_msg }),
+                    result: zenpie_x::json::json!({ "ok": false, "message": err_msg }),
                 });
                 let _ = tx.send(Update::PluginActionRunning {
                     plugin_id,
@@ -261,9 +264,14 @@ pub async fn handle_plugin_drawer_action(
     reply: Sender<Result<PluginDrawerResponse, String>>,
     tx: &UnboundedSender<Update>,
 ) {
+    let Some(gw) = rt.active_gateway().cloned() else {
+        let _ = reply.send(Err("尚未连接到任何 ZenPie 服务".into()));
+        rt.wake_ui();
+        return;
+    };
     match request {
         PluginDrawerRequest::ListSources => {
-            let out = rt
+            let out = gw
                 .plugins
                 .sources()
                 .await
@@ -277,15 +285,17 @@ pub async fn handle_plugin_drawer_action(
             repository,
             index_url,
         } => {
-            let out = match rt
+            let out = match gw
                 .plugins
                 .add_source(&id, &repository, index_url.as_deref())
                 .await
             {
                 Ok(_) => {
                     let _ = tx.send(Update::Notice(format!("已添加插件来源 {id}")));
-                    spawn_catalog_sync(rt.make_sync_ctx(tx), true, false);
-                    rt.plugins
+                    if let Some(ctx) = rt.make_sync_ctx(tx) {
+                        spawn_catalog_sync(ctx, true, false);
+                    }
+                    gw.plugins
                         .sources()
                         .await
                         .map(PluginDrawerResponse::Sources)
@@ -297,11 +307,11 @@ pub async fn handle_plugin_drawer_action(
             rt.wake_ui();
         }
         PluginDrawerRequest::RemoveSource { id } => {
-            let out = match rt.plugins.remove_source(&id).await {
+            let out = match gw.plugins.remove_source(&id).await {
                 Ok(()) => {
                     let _ = tx.send(Update::Notice(format!("已移除插件来源 {id}")));
-                    push_plugins_local(&rt.plugins, false, tx).await;
-                    rt.plugins
+                    push_plugins_local(&gw.plugins, false, tx).await;
+                    gw.plugins
                         .sources()
                         .await
                         .map(PluginDrawerResponse::Sources)
@@ -313,7 +323,7 @@ pub async fn handle_plugin_drawer_action(
             rt.wake_ui();
         }
         PluginDrawerRequest::PreviewInstallRepo { repository } => {
-            let out = match rt.plugins.preview_install_repo(&repository).await {
+            let out = match gw.plugins.preview_install_repo(&repository).await {
                 Ok(dialog) => {
                     let _ = tx.send(Update::Approval(dialog));
                     Ok(PluginDrawerResponse::PreviewReady)
@@ -328,7 +338,7 @@ pub async fn handle_plugin_drawer_action(
             host: h,
             module,
         } => {
-            let (plugins, wake_slot) = (rt.plugins.clone(), rt.wake_slot.clone());
+            let (plugins, wake_slot) = (gw.plugins.clone(), rt.wake_slot.clone());
             tokio::spawn(async move {
                 let out = match tokio::time::timeout(
                     Duration::from_secs(15),
@@ -352,7 +362,7 @@ pub async fn handle_plugin_drawer_action(
             granted_hosts,
             settings,
         } => {
-            match rt
+            match gw
                 .plugins
                 .save_plugin_detail(&id, h, &module, granted_hosts.as_deref(), &settings)
                 .await
@@ -361,11 +371,11 @@ pub async fn handle_plugin_drawer_action(
                     let _ = reply.send(Ok(PluginDrawerResponse::Detail(detail)));
                     rt.wake_ui();
                     let _ = tx.send(Update::Notice(format!("已保存 {id} 权限与设置")));
-                    if let Ok(s) = snapshot(&rt.admin, &rt.matrix).await {
+                    if let Ok(s) = snapshot(&gw.admin, &gw.matrix).await {
                         let _ = tx.send(s);
                     }
-                    push_runtime_views(&rt.admin, tx).await;
-                    let (describe, status_view, error) = fetch_plugin_ui(&rt.admin, &id).await;
+                    push_runtime_views(&gw.admin, tx).await;
+                    let (describe, status_view, error) = fetch_plugin_ui(&gw.admin, &id).await;
                     let _ = tx.send(Update::PluginUiLoaded {
                         plugin_id: id,
                         describe,
