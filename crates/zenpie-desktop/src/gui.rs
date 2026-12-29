@@ -978,7 +978,7 @@ pub fn run_window() {
                 .is_some_and(|v| !v.is_empty());
         let is_dark = crate::theme_override_from_env() == Some("dark");
 
-        let mut win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
             .title("ZenPie")
             .inner_size(1080.0, 720.0)
             .min_inner_size(860.0, 520.0)
@@ -993,11 +993,9 @@ pub fn run_window() {
             });
 
         #[cfg(target_os = "macos")]
-        {
-            win = win
-                .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true);
-        }
+        let win = win
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
 
         let window = win.build()?;
         let actor_on_close = Arc::clone(&actor);
