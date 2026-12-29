@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>ZenPie 验收</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9ebee,#101215);--side:light-dark(#f3f4f6,#17191d);--card:light-dark(#fff,#22262c);--fg:light-dark(#1d2024,#eceff2);--muted:light-dark(#5f666e,#9aa3ad);--line:light-dark(#0000001a,#ffffff1f);--hover:light-dark(#0000000d,#ffffff12);--ok:light-dark(#1f7a43,#6fce93);--note:light-dark(#b4500b,#ffab66);--add:light-dark(#dcefe0,#1e3b29);--del:light-dark(#f8dfdc,#472522)}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;overflow:clip;background:var(--bg);color:var(--fg);font:14px/1.5 Inter,"PingFang SC",sans-serif}
+button,textarea{font:inherit;color:inherit}
+button{border:0;background:none;padding:0;cursor:pointer;text-align:left}
+button:focus-visible,textarea:focus-visible{outline:2px solid #2f6bff;outline-offset:1px}
+aside{flex:0 0 296px;display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line)}
+#list{flex:1;overflow:auto;padding:12px 10px 20px}
+h2{display:flex;margin:0;padding:4px 12px 6px;font-size:13px}
+h2 span{margin-left:auto;color:var(--muted);font-weight:400;font-variant-numeric:tabular-nums}
+h3{margin:10px 0 2px;padding:0 12px;font-size:12px;font-weight:400;color:var(--muted)}
+.old{display:flex;width:100%;margin-top:18px;padding:6px 12px;font-size:13px;font-weight:600;border-radius:10px}
+.old:hover{background:var(--hover)}
+.old span{margin-left:auto;color:var(--muted);font-weight:400}
+.item{border-radius:10px}
+.item.now{background:var(--card);box-shadow:0 1px 3px #0002}
+.row{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:0 12px;border-radius:10px}
+.item:not(.now) .row:hover{background:var(--hover)}
+.now .row{font-weight:600}
+.mark{white-space:nowrap;margin-left:auto;font-size:12px;font-weight:600;color:var(--ok)}
+.mark.note{color:var(--note)}
+.more{padding:0 12px 10px;font-size:13px}
+.see{margin:0 0 6px;color:var(--muted)}
+.step{display:flex;gap:8px;width:100%;padding:3px 4px;border-radius:6px;color:var(--muted)}
+.step:hover{background:var(--hover)}
+.step span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.step.past{color:var(--fg)}
+.step.at{color:var(--fg);font-weight:600}
+.step i{flex:0 0 18px;height:18px;display:grid;place-items:center;border-radius:50%;background:var(--hover);font:11px/1 inherit;font-style:normal;margin-top:1px}
+.step.past i{background:var(--fg);color:var(--card)}
+.say{display:flex;gap:8px;width:100%;margin-top:4px;padding:5px 8px;border-radius:8px;background:var(--hover);white-space:pre-wrap;word-break:break-word}
+.say b{color:var(--note)}
+.bad{margin:6px 0 0;color:var(--note)}
+#send{padding:10px;border-top:1px solid var(--line)}
+#pick .item{margin-bottom:8px;background:var(--card)}
+#pick .now{box-shadow:0 0 0 2px var(--fg)}
+#copy{width:100%;min-height:40px;border-radius:10px;background:var(--fg);color:var(--side);font-weight:600;text-align:center}
+#copy:disabled{opacity:.35;cursor:default}
+main{flex:1;min-width:0;display:flex;flex-direction:column;padding:14px 22px 16px;gap:12px}
+header{display:flex;align-items:baseline;gap:12px;min-height:30px}
+header b{font-size:18px;white-space:nowrap}
+header span{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip{margin-left:auto;flex:none;padding:4px 12px;border-radius:99px;background:var(--hover);font-size:13px}
+.chip[aria-pressed=true]{background:var(--fg);color:var(--bg)}
+#stage{flex:1;min-height:0;display:flex;gap:18px;justify-content:center}
+#room{flex:1;min-width:0;display:flex;gap:16px;align-items:center;justify-content:center;container-type:size}
+#room:has(#ask){overflow-y:auto;align-items:flex-start}
+.pic{position:relative;border-radius:12px;box-shadow:0 14px 44px #0003;cursor:crosshair;background:var(--card)}
+.film{width:min(100cqw,150cqh);aspect-ratio:3/2}
+.film video{position:absolute;inset:0;width:100%;height:100%;border-radius:12px;visibility:hidden}
+.film video.on{visibility:visible}
+.pic img{display:block;border-radius:12px;max-width:100%;max-height:100cqh}
+.two .pic{max-width:calc(50% - 8px)}
+.big{flex-direction:column;justify-content:flex-start!important;overflow:auto}
+.big .pic{flex:none;max-width:min(100%,150cqh)}
+#hand{position:absolute;width:24px;pointer-events:none;transition:left .5s cubic-bezier(.4,0,.2,1),top .5s cubic-bezier(.4,0,.2,1);filter:drop-shadow(0 1px 2px #0006)}
+#hand.hit{transform:scale(.78)}
+.pin{position:absolute;width:26px;height:26px;margin:-13px;border-radius:50%;background:#c2410c;color:#fff;font-size:13px;font-weight:700;text-align:center;border:2px solid #fff;box-shadow:0 2px 8px #0005;z-index:2}
+#tip{position:fixed;z-index:3;padding:3px 9px;border-radius:99px;background:#1d2024;color:#fff;font-size:12px;pointer-events:none}
+#box{position:fixed;z-index:5;width:300px;padding:10px;border-radius:12px;background:var(--card);box-shadow:0 12px 40px #0005;border:1px solid var(--line)}
+#box textarea,.free{width:100%;resize:none;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:transparent}
+#box div{display:flex;gap:8px;margin-top:8px;justify-content:flex-end}
+.btn{min-height:34px;padding:0 14px;border-radius:9px;background:var(--hover);font-weight:500;white-space:nowrap}
+.btn:hover{filter:brightness(.94)}
+.btn.main{background:var(--fg);color:var(--bg)}
+#files{flex:0 0 340px;overflow:auto;border-radius:12px;background:var(--card);padding:14px 16px}
+#files b{font-size:13px}
+#files p{color:var(--muted);margin:8px 0}
+#files div{font:12px/1.7 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;padding:0 4px;border-radius:4px;margin-top:2px}
+.add{background:var(--add)}.del{background:var(--del)}
+#bar{display:flex;align-items:center;gap:8px;min-height:44px}
+#play{flex:none;width:40px;height:40px;border-radius:50%;background:var(--fg);color:var(--bg);text-align:center;font-size:15px}
+#line{position:relative;flex:1;height:28px;cursor:pointer;touch-action:none}
+#line::before{content:"";position:absolute;inset:12px 0;border-radius:9px;background:var(--line)}
+#done{position:absolute;left:0;top:12px;height:4px;border-radius:9px;background:var(--fg)}
+#line i{position:absolute;top:9px;width:10px;height:10px;margin-left:-5px;border-radius:50%;background:var(--side);border:2px solid var(--fg)}
+#line i.n{background:#c2410c;border-color:#c2410c}
+#ask{max-width:720px;margin:auto;width:100%}
+#ask:has(img){max-width:960px}
+#ask h1{font-size:22px;margin:0 0 8px}
+#ask>p{color:var(--muted);margin:0 0 18px;font-size:15px}
+.opt{display:flex;gap:14px;width:100%;margin-bottom:10px;padding:14px 16px;border-radius:12px;background:var(--card);border:2px solid transparent}
+.opt:hover{border-color:var(--line)}
+.opt[aria-pressed=true]{border-color:var(--fg)}
+.opt>b{font-size:18px;width:18px}
+.opt em{font-style:normal;font-size:12px;color:var(--ok);margin-left:8px}
+.opt span{display:block;color:var(--muted)}
+.opt img{display:block;width:100%;margin-top:10px;border-radius:8px}
+[hidden]{display:none!important}
+</style>
+<aside><div id="list"></div><div id="send"><div id="pick"></div><button id="copy"></button></div></aside>
+<main>
+  <header><b id="name"></b><span id="see"></span><button class="chip" id="diff"></button></header>
+  <div id="stage"><div id="room"></div><div id="files" hidden></div></div>
+  <div id="bar">
+    <button id="play" title="空格"></button><div id="line"></div><button class="btn" id="speed" title="播放速度"></button>
+    <button class="btn" id="note">写意见</button><button class="btn main" id="ok" title="回车"></button>
+  </div>
+</main>
+<div id="tip" hidden>点这里写意见</div>
+<form id="box" hidden><textarea rows="3" aria-label="意见" placeholder="哪里要改"></textarea><div><button type="button" class="btn" id="drop">删除</button><button class="btn main">保存</button></div></form>
+<script>
+const D = /*DATA*/null;
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+
+const looking = (g, i) => D.look.includes(g.id) || D.look.includes(i.id);
+const every = D.groups.flatMap((g) => g.items.map((i) => ({ ...i, group: g, look: looking(g, i), steps: g.film ? g.steps.filter((s) => s[0] >= i.t && s[0] < i.end) : [] })));
+const asked = D.ask && { id: 'ask', name: '要你决定', look: true, ask: D.ask, steps: [] };
+const ALL = [...every.filter((i) => i.look), ...(asked ? [asked] : []), ...every.filter((i) => !i.look)];
+const TODO = ALL.filter((i) => i.look);
+
+/* What the operator said, kept over reloads. A new round starts empty. */
+const KEY = `zenpie-review:${D.round}`;
+let said = {};
+try { said = JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch { /* a private window keeps nothing */ }
+const of = (i) => (said[i.id] ??= { ok: false, notes: [] });
+const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(said)); } catch { /* same */ } draw(); };
+const settled = (i) => of(i).ok || of(i).notes.length > 0 || !!of(i).choice;
+
+let now, video, speed = 1, showFiles = false, big = false, showOld = false, wanted = false;
+const films = {};
+
+const film = (g) => (films[g.id] ??= el('video', { src: g.film, muted: true, playsInline: true, preload: 'auto' }));
+const seek = (t) => { const v = video, go = () => { v.currentTime = t; }; if (v.readyState) go(); else v.addEventListener('loadedmetadata', go, { once: true }); };
+const run = (on) => { wanted = on; if (!video) return; if (on) { video.playbackRate = speed; video.play().catch(() => {}); } else video.pause(); };
+const at = () => video?.currentTime ?? 0;
+const over = () => at() >= now.end - .05;
+const toggle = () => { if (!video) return; if (wanted) run(false); else { if (over()) seek(now.t); run(true); } };
+const toStep = (n) => { const s = now.steps[n]; if (s) { seek(Math.max(now.t, s[0] - .65)); run(true); } };
+const stepAt = () => now.steps.filter((s) => s[0] <= at() + .65).length - 1;
+
+function open(i, play = true) {
+  shut();
+  video?.pause();
+  now = i;
+  if (!i.look) showOld = true;
+  history.replaceState(null, '', `#${i.id}`);
+  const room = $('room');
+  room.className = i.images?.length === 2 ? 'two' : '';
+  video = i.group?.film ? film(i.group) : null;
+  if (video) {
+    const pic = el('div', { className: 'pic film' }, ...Object.values(films));
+    for (const v of Object.values(films)) v.className = v === video ? 'on' : '';
+    pic.insertAdjacentHTML('beforeend', '<svg id="hand" viewBox="0 0 24 24"><path d="M4 2l15 12h-8l-4 8z" fill="#111" stroke="#fff" stroke-width="1.5"/></svg>');
+    room.replaceChildren(pic);
+    seek(i.t);
+    run(play);
+  } else if (i.images) room.replaceChildren(...i.images.map((src) => el('div', { className: 'pic' }, el('img', { src, alt: `${i.name} ${src}` }))));
+  else room.replaceChildren(question(i));
+  draw();
+  document.querySelector('.item.now')?.scrollIntoView({ block: 'nearest' });
+}
+const next = () => open(TODO.find((i, n) => n > TODO.indexOf(now) && !settled(i)) ?? TODO.find((i) => !settled(i)) ?? now);
+
+function question(i) {
+  const s = of(i);
+  const free = el('textarea', { className: 'free', rows: 2, placeholder: '别的想法', value: s.notes[0]?.text ?? '' });
+  free.oninput = () => { s.notes = free.value.trim() ? [{ text: free.value.trim() }] : []; keep(); };
+  return el('div', { id: 'ask' }, el('h1', { textContent: i.ask.question }), el('p', { textContent: i.ask.why }),
+    ...i.ask.options.map((o) => {
+      const b = el('button', { className: 'opt', ariaPressed: String(s.choice === o.key) }, el('b', { textContent: o.key }),
+        el('div', {}, el('strong', { textContent: o.name }), ...(o.best ? [el('em', { textContent: '推荐' })] : []), el('span', { textContent: o.result }), ...(o.image ? [el('img', { src: o.image, alt: '' })] : [])));
+      b.onclick = () => { s.choice = s.choice === o.key ? undefined : o.key; keep(); b.parentElement.querySelectorAll('.opt').forEach((x, n) => { x.ariaPressed = String(i.ask.options[n].key === s.choice); }); };
+      return b;
+    }), free);
+}
+
+function row(i) {
+  const s = of(i), here = i === now;
+  const mark = s.choice ? el('span', { className: 'mark', textContent: `选了 ${s.choice}` }) : i.ask && !s.notes.length ? el('span', { className: 'mark note', textContent: '还没选' }) : s.notes.length ? el('span', { className: 'mark note', textContent: `${s.notes.length} 条意见` }) : s.ok ? el('span', { className: 'mark', textContent: '可以' }) : '';
+  const head = el('button', { className: 'row', ariaCurrent: String(here), onclick: () => open(i) }, el('span', { textContent: i.name }), mark);
+  const box = el('div', { className: `item${here ? ' now' : ''}` }, head);
+  if (!here || i.ask) return box;
+  const more = el('div', { className: 'more' });
+  i.steps.forEach((st, n) => more.append(el('button', { className: 'step', onclick: () => toStep(n) }, el('i', { textContent: n + 1 }), el('span', { textContent: st[1], title: st[1] }))));
+  s.notes.forEach((n, k) => more.append(el('button', { className: 'say', onclick: (e) => edit(n, e.clientX, e.clientY) }, el('b', { textContent: k + 1 }), n.text)));
+  for (const [name, ok] of i.checks ?? []) if (!ok) more.append(el('p', { className: 'bad', textContent: `自动检查没有通过：${name}` }));
+  if (more.childElementCount) box.append(more);
+  return box;
+}
+function rows(items) {
+  let last;
+  return items.flatMap((i) => { const g = i.group.title; const head = g === last ? [] : [el('h3', { textContent: g })]; last = g; return [...head, row(i)]; });
+}
+
+function draw() {
+  const list = $('list'), top = list.scrollTop, rest = ALL.filter((i) => !i.look), left = TODO.filter((i) => !settled(i)).length;
+  list.replaceChildren(el('h2', {}, '这次请你看', el('span', { textContent: `${TODO.length - left} / ${TODO.length}` })), ...rows(TODO.filter((i) => !i.ask)));
+  if (asked) $('pick').replaceChildren(row(asked));
+  if (rest.length) {
+    list.append(el('button', { className: 'old', ariaExpanded: String(showOld), onclick: () => { showOld = !showOld; draw(); } }, `${showOld ? '▾' : '▸'} 之前看过的`, el('span', { textContent: rest.length })));
+    if (showOld) list.append(...rows(rest));
+  }
+  list.scrollTop = top;
+  $('name').textContent = now.ask ? '要你决定' : now.name;
+  $('see').textContent = now.see ?? '';
+  $('diff').hidden = !!now.ask;
+  $('diff').textContent = video ? '文件变化' : '放大';
+  $('diff').ariaPressed = String(video ? showFiles : big);
+  $('room').classList.toggle('big', !video && !now.ask && big);
+  $('files').hidden = !video || !showFiles;
+  for (const id of ['play', 'line', 'speed']) $(id).hidden = !video;
+  $('bar').style.justifyContent = video ? '' : 'flex-end';
+  $('speed').textContent = `${speed} 倍`;
+  $('note').hidden = $('ok').hidden = !!now.ask;
+  $('ok').textContent = of(now).ok ? '✓ 可以' : '可以，下一个';
+  const n = ALL.filter(settled).length;
+  $('copy').disabled = !n;
+  $('copy').textContent = n ? `复制 ${n} 条结果，发给 Claude` : '看完在这里复制结果';
+  line();
+  pins();
+  shown = '';
+}
+function line() {
+  if (!video) return;
+  const x = (t) => `${(t - now.t) / (now.end - now.t) * 100}%`;
+  const dot = (t, title, name) => { const i = el('i', { title, className: name }); i.style.left = x(t); return i; };
+  $('line').replaceChildren(el('div', { id: 'done' }), ...now.steps.map((s) => dot(s[0], s[1], '')), ...of(now).notes.filter((n) => n.t !== undefined).map((n) => dot(n.t, n.text, 'n')));
+}
+function pins() {
+  document.querySelectorAll('.pin').forEach((p) => p.remove());
+  const pics = [...document.querySelectorAll('.pic')];
+  of(now).notes.forEach((n, k) => {
+    if (n.x === undefined) return;
+    const p = el('button', { className: 'pin', textContent: k + 1, title: n.text });
+    p.style.left = `${n.x * 100}%`; p.style.top = `${n.y * 100}%`;
+    p.dataset.t = n.t ?? '';
+    p.onclick = (e) => { e.stopPropagation(); edit(n, e.clientX, e.clientY); };
+    pics[n.pic ?? 0]?.append(p);
+  });
+}
+
+/* One note: a place on the picture, a moment of the film, and the words. */
+let editing = null;
+function edit(n, x, y) {
+  run(false);
+  if (n.t !== undefined && video && Math.abs(at() - n.t) > .05) seek(n.t);
+  editing = n;
+  const box = $('box'), text = box.querySelector('textarea');
+  box.hidden = false; $('tip').hidden = true;
+  text.value = n.text ?? '';
+  $('drop').textContent = n.text ? '删除' : '取消';
+  box.style.left = `${Math.min(x + 14, innerWidth - 316)}px`;
+  box.style.top = `${Math.max(8, Math.min(y + 14, innerHeight - box.offsetHeight - 12))}px`;
+  text.focus();
+}
+function shut(save = true) {
+  if (!editing) return;
+  const n = editing, notes = of(now).notes, text = $('box').querySelector('textarea').value.trim();
+  editing = null; $('box').hidden = true;
+  if (!save || !text) return;
+  n.text = text;
+  if (!notes.includes(n)) notes.push(n);
+  of(now).ok = false;
+  keep();
+}
+$('box').onsubmit = (e) => { e.preventDefault(); shut(); };
+$('drop').onclick = () => { const n = editing; editing = null; $('box').hidden = true; of(now).notes = of(now).notes.filter((x) => x !== n); keep(); };
+$('box').onkeydown = (e) => {
+  e.stopPropagation();
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === 'Escape') shut(false);
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); shut(); }
+};
+$('room').onclick = (e) => {
+  const pic = e.target.closest('.pic');
+  if (!pic) return;
+  if (editing) { shut(); return; }
+  const r = pic.getBoundingClientRect();
+  edit({ x: +((e.clientX - r.left) / r.width).toFixed(4), y: +((e.clientY - r.top) / r.height).toFixed(4), pic: [...document.querySelectorAll('.pic')].indexOf(pic), ...(video ? { t: +at().toFixed(2) } : {}) }, e.clientX, e.clientY);
+};
+$('room').onmousemove = (e) => { const tip = $('tip'); tip.hidden = !!editing || !e.target.closest('.pic') || !!e.target.closest('.pin'); tip.style.left = `${e.clientX + 14}px`; tip.style.top = `${e.clientY + 16}px`; };
+$('room').onmouseleave = () => { $('tip').hidden = true; };
+$('note').onclick = (e) => { shut(); edit(video ? { t: +at().toFixed(2) } : {}, e.clientX - 150, e.clientY - 190); };
+
+const accept = () => { shut(); if (now.ask) return; of(now).ok = !of(now).ok; const go = of(now).ok; keep(); if (go) next(); };
+$('ok').onclick = accept;
+$('play').onclick = toggle;
+$('speed').onclick = () => { speed = speed === 1 ? 2 : speed === 2 ? .5 : 1; if (video) video.playbackRate = speed; draw(); };
+$('diff').onclick = () => { if (video) showFiles = !showFiles; else big = !big; draw(); };
+const scrub = (e) => { const r = $('line').getBoundingClientRect(); seek(now.t + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (now.end - now.t - .06)); };
+$('line').onpointerdown = (e) => { $('line').setPointerCapture(e.pointerId); run(false); scrub(e); };
+$('line').onpointermove = (e) => { if (e.buttons) scrub(e); };
+
+addEventListener('keydown', (e) => {
+  if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.target.closest('textarea')) return;
+  const go = { ' ': toggle, Enter: accept, ArrowRight: () => toStep(stepAt() + 1), ArrowLeft: () => toStep(Math.max(0, stepAt() - 1)),
+    ArrowDown: () => open(ALL[ALL.indexOf(now) + 1] ?? now), ArrowUp: () => open(ALL[ALL.indexOf(now) - 1] ?? now) }[e.key];
+  if (!go || (e.key === 'Enter' && e.target.closest('button') && now.ask)) return;
+  e.preventDefault();
+  go();
+});
+
+/* The place is written so that Claude can find the frame: film second and point in the 1080×720 window. */
+function report() {
+  const where = (i) => (i.group ? `${i.group.title} › ${i.name}` : i.name), out = [`ZenPie 验收${D.round ? `（${D.round}）` : ''}`];
+  const q = asked && of(asked);
+  if (q?.choice) out.push(`决定：选 ${q.choice}（${D.ask.options.find((o) => o.key === q.choice).name}）`);
+  if (q?.notes.length) out.push(`别的想法：${q.notes[0].text}`);
+  const notes = every.flatMap((i) => of(i).notes.map((n) => {
+    const spot = [i.id, i.images && n.x !== undefined ? i.images[n.pic].split('/').pop() : '', n.t !== undefined ? `${n.t} 秒` : '', n.x !== undefined ? (i.images ? `横 ${Math.round(n.x * 100)}% 竖 ${Math.round(n.y * 100)}%` : `${Math.round(n.x * 1080)},${Math.round(n.y * 720)}`) : ''].filter(Boolean).join(' · ');
+    return `${where(i)}：${n.text}  [${spot}]`;
+  }));
+  if (notes.length) out.push('要改：', ...notes.map((t, k) => `${k + 1}. ${t}`));
+  const good = every.filter((i) => of(i).ok), unseen = TODO.filter((i) => !settled(i));
+  if (good.length) out.push(`可以：${good.map(where).join('、')}`);
+  if (unseen.length) out.push(`还没看：${unseen.map(where).join('、')}`);
+  return out.join('\n');
+}
+$('copy').onclick = async () => {
+  shut();
+  const text = report();
+  try { await navigator.clipboard.writeText(text); } catch { const t = el('textarea', { value: text }); document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
+  $('copy').textContent = '已复制，去聊天里粘贴';
+  setTimeout(draw, 2500);
+};
+
+/* Lines of the file that this part changed so far, against how the file was when the part began. */
+let shown = '';
+function files() {
+  const g = now.group, on = (t) => g.files.filter((f) => f[0] <= t + .01).pop() ?? g.files[0], from = on(now.t), to = on(at());
+  const id = `${from[0]} ${to[0]}`;
+  if (id === shown) return;
+  shown = id;
+  const cut = (s) => s.split('\n').map((l) => l.replace(/,$/, '')), a = cut(from[1]), b = cut(to[1]);
+  const gone = a.filter((l) => l.trim() && !b.includes(l)), fresh = b.filter((l) => l.trim() && !a.includes(l));
+  $('files').replaceChildren(el('b', { textContent: g.side }), ...(gone.length + fresh.length ? [] : [el('p', { textContent: '到这里还没有变化' })]),
+    ...gone.map((l) => el('div', { className: 'del', textContent: `− ${l}` })), ...fresh.map((l) => el('div', { className: 'add', textContent: `+ ${l}` })));
+}
+function tick() {
+  requestAnimationFrame(tick);
+  if (!video) return;
+  const t = at(), hand = $('hand');
+  if (wanted && over()) run(false);
+  const spot = now.group.path.filter((e) => e[0] <= t + (e[3] ? 0 : .1)).pop() ?? [0, 620, 430, 0];
+  hand.style.left = `${spot[1] / 1080 * 100}%`; hand.style.top = `${spot[2] / 720 * 100}%`;
+  hand.classList.toggle('hit', !!spot[3] && t - spot[0] < .18);
+  $('play').textContent = wanted ? '❚❚' : over() ? '↻' : '▶';
+  $('done').style.width = `${Math.min(1, Math.max(0, (t - now.t) / (now.end - now.t))) * 100}%`;
+  const s = stepAt();
+  document.querySelectorAll('.step').forEach((e, n) => { e.classList.toggle('past', n < s || over()); e.classList.toggle('at', n === s && !over()); });
+  document.querySelectorAll('.pin').forEach((p) => { p.hidden = Math.abs(p.dataset.t - t) > .6; });
+  if (showFiles) files();
+}
+
+const want = () => { const id = decodeURIComponent(location.hash.slice(1)); return ALL.find((i) => i.id === id) ?? ALL.find((i) => i.group?.id === id); };
+addEventListener('hashchange', () => { const i = want(); if (i && i !== now) open(i); });
+if (ALL.length) { open(want() ?? TODO.find((i) => !settled(i)) ?? ALL[0]); tick(); }
+else document.querySelector('main').textContent = '还没有录像。';
+</script>
+</html>

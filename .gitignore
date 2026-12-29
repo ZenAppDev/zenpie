@@ -14,6 +14,7 @@ rustc-ice-*.txt
 
 
 .pi/
+/.agents/
 
 spikes/**/Cargo.lock
 
@@ -23,3 +24,6 @@ spikes/**/Cargo.lock
 
 __pycache__/
 *.pyc
+apps/desktop-ui/node_modules/
+apps/desktop-ui/dist/
+crates/zenpie-desktop/gen/

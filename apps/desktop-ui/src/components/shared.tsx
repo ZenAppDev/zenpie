@@ -1,0 +1,460 @@
+import { useMemo, type ReactNode } from 'react';
+import {
+  ChevronRightIcon,
+  CircleAlertIcon,
+  CircleCheckIcon,
+  GitBranchIcon,
+  InfoIcon,
+  PlusIcon,
+  TriangleAlertIcon,
+} from 'lucide-react';
+import { Button } from '@/components/panelui/button';
+import { ModelPicker, type ModelPickerItem, type ModelPickerProvider } from '@/components/panelui/model-picker';
+import { Select } from '@/components/panelui/select';
+import { Tabs } from '@/components/panelui/tabs';
+import { BrandLogo } from '../art';
+import type { UiAgent, UiQuota, UiSnapshot, UiVendorRow } from '../types';
+
+const NOTICE = {
+  muted: { box: 'border border-border bg-muted/40 text-foreground', sign: 'text-muted-foreground', icon: <InfoIcon /> },
+  ok: { box: 'bg-success-soft', sign: 'text-success', icon: <CircleCheckIcon /> },
+  warn: { box: 'bg-warning-soft', sign: 'text-warning', icon: <TriangleAlertIcon /> },
+  danger: { box: 'bg-destructive-soft', sign: 'text-destructive', icon: <CircleAlertIcon /> },
+};
+
+/**
+ * Contextual inline notice following the 4-tier signal hierarchy:
+ * muted (missing optional capability + CTA), warn (risk/boundary), danger (active error), ok (guarantee).
+ */
+export function Notice({
+  tone,
+  icon,
+  title,
+  action,
+  children,
+}: {
+  tone: keyof typeof NOTICE;
+  icon?: ReactNode;
+  title?: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  const { box, sign, icon: usual } = NOTICE[tone];
+  return (
+    <div
+      role={tone === 'danger' ? 'alert' : undefined}
+      data-notice={tone}
+      title={title}
+      className={`my-2 flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-[13px] leading-5 ${box}`}
+    >
+      <span className={`shrink-0 [&_svg]:size-4 ${sign}`}>{icon ?? usual}</span>
+      <span className="selectable min-w-0 flex-1 break-words">{children}</span>
+      {action ? <span className="shrink-0">{action}</span> : null}
+    </div>
+  );
+}
+
+export function Pick({
+  v,
+  opts,
+  on,
+  t,
+  label,
+  w,
+  size = 'md',
+}: {
+  v: string;
+  opts: [string, string][];
+  on: (v: string) => void;
+  t?: string;
+  label: string;
+  w?: string;
+  size?: 'sm' | 'md';
+}) {
+  return (
+    <Select
+      value={v}
+      onValueChange={(x) => on(String(x))}
+      items={opts.map(([value, l]) => ({ value, label: l }))}
+    >
+      <Select.Trigger variant="default" size={size} data-t={t} aria-label={label} className={w}>
+        <Select.Value />
+      </Select.Trigger>
+      <Select.Content>
+        {opts.map(([k, l]) => (
+          <Select.Item key={k} value={k}>
+            {l}
+          </Select.Item>
+        ))}
+      </Select.Content>
+    </Select>
+  );
+}
+
+export function Seg({
+  v,
+  opts,
+  on,
+  t,
+  label,
+}: {
+  v: string;
+  opts: [string, ReactNode][];
+  on: (v: string) => void;
+  t?: string;
+  label: string;
+}) {
+  return (
+    <Tabs variant="segmented" value={v} onValueChange={(x) => on(String(x))}>
+      <Tabs.List aria-label={label}>
+        {opts.map(([k, l]) => (
+          <Tabs.Trigger key={k} value={k} data-t={t ? `${t}:${k}` : undefined}>
+            {l}
+          </Tabs.Trigger>
+        ))}
+      </Tabs.List>
+    </Tabs>
+  );
+}
+
+export function QuotaBar({ quota }: { quota?: UiQuota | null }) {
+  if (!quota) return null;
+  const pct = quota.remaining ?? (quota.used !== null ? Math.max(0, 100 - quota.used) : null);
+  const low = pct !== null && pct < 20;
+  return (
+    <div className={`tabular-nums ${low ? 'font-medium text-destructive' : 'text-muted-foreground'}`}>
+      {pct !== null ? (
+        <span
+          role="progressbar"
+          aria-valuenow={Math.round(pct)}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={quota.text}
+          className="relative mb-1.5 block h-1.5 w-full max-w-[164px] overflow-hidden rounded-[2px]"
+        >
+          <i className="absolute inset-0 bg-foreground/12" />
+          <i
+            className={`quota-fill relative block h-full ${low ? 'bg-destructive' : 'bg-foreground'}`}
+            style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+          />
+        </span>
+      ) : null}
+      <span className="block truncate text-[13px]" title={quota.text}>
+        {quota.text}
+      </span>
+    </div>
+  );
+}
+
+export function Unit({
+  pic,
+  name,
+  sub,
+  picker,
+  quota,
+  extra,
+  conf,
+  action,
+  sw,
+  active,
+  dense,
+  onOpen,
+  t,
+  ripple,
+  booting = false,
+  arrived = false,
+}: {
+  pic: ReactNode;
+  name: string;
+  sub?: ReactNode;
+  picker?: ReactNode;
+  quota?: ReactNode;
+  extra?: ReactNode;
+  conf?: boolean;
+  /** Takes the place of the 配置 button and the switch. */
+  action?: ReactNode;
+  sw?: ReactNode;
+  active?: boolean;
+  /** One of many. */
+  dense?: boolean;
+  onOpen?: () => void;
+  t?: string;
+  /** Optional Bayer dither ripple layer behind row content. */
+  ripple?: ReactNode;
+  /** True right after an off->on switch so details ride the ripple into place. */
+  booting?: boolean;
+  /** True briefly right after a newly installed agent joins the list. */
+  arrived?: boolean;
+}) {
+  return (
+    <div
+      data-booting={booting ? 'true' : undefined}
+      data-arrived={arrived ? 'true' : undefined}
+      className={`unit relative -mx-3 overflow-hidden border-b px-3 transition-colors ${dense ? 'min-h-[68px]' : 'min-h-[104px]'} ${
+        active ? 'bg-accent' : 'hover:bg-accent/45'
+      }`}
+    >
+      {ripple}
+      <span className="relative z-1 grid w-[56px] place-items-center">{pic}</span>
+      <button
+        type="button"
+        disabled={!conf}
+        aria-label={`${name} 配置`}
+        className="relative z-1 flex h-full min-w-0 flex-col justify-center rounded-lg text-left disabled:cursor-default"
+        onClick={onOpen}
+      >
+        <span className="block truncate text-[17px] font-semibold tracking-[-0.01em]">{name}</span>
+        {sub ? <span className="block truncate text-[13px] text-muted-foreground">{sub}</span> : null}
+      </button>
+      <div className="unit-slot relative z-1 min-w-0" data-slot="0">{picker}</div>
+      <div className="unit-slot relative z-1 min-w-0" data-slot="1">{quota}</div>
+      <div className="unit-extra unit-slot relative z-1 min-w-0" data-slot="2">{extra}</div>
+      {action ? (
+        <div className="relative z-1 col-span-2 justify-self-end">{action}</div>
+      ) : (
+        <>
+          <div className="relative z-1">
+            {conf ? (
+              <Button variant="secondary" size="sm" data-t={t} aria-expanded={active} onClick={onOpen}>
+                配置
+                <ChevronRightIcon className="size-3.5 opacity-60" />
+              </Button>
+            ) : null}
+          </div>
+          <div className="relative z-1 flex justify-self-end">{sw}</div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function AddRow({
+  t,
+  active,
+  onClick,
+  children,
+}: {
+  t?: string;
+  active?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      data-t={t}
+      className={`unit -mx-3 min-h-[68px] w-[calc(100%+1.5rem)] rounded-xl px-3 text-left transition-colors ${
+        active
+          ? 'bg-accent text-foreground'
+          : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+      }`}
+      onClick={onClick}
+    >
+      <span className="grid w-[56px] place-items-center">
+        <PlusIcon className="size-5" />
+      </span>
+      <span className="col-start-2 -col-end-1 text-[15px] font-medium">{children}</span>
+    </button>
+  );
+}
+
+export function Line({ n, tall, children }: { n: string; tall?: boolean; children: ReactNode }) {
+  return (
+    <div
+      className={`grid min-h-[52px] grid-cols-[88px_minmax(0,1fr)] gap-3 border-b py-2 last:border-b-0 ${tall ? 'items-start [&>span]:pt-0.5' : 'items-center'}`}
+    >
+      <span className="font-medium">{n}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">{children}</div>
+    </div>
+  );
+}
+
+export function Sub({ flush, children }: { flush?: boolean; children: ReactNode }) {
+  return (
+    <h3
+      className={`text-[13px] font-semibold text-muted-foreground ${
+        flush ? '' : 'pt-6 pb-1 first:pt-2'
+      }`}
+    >
+      {children}
+    </h3>
+  );
+}
+
+export function AgentModelPicker({
+  agent,
+  snapshot,
+  outline,
+  favorites,
+  onFavoritesChange,
+  onChooseModel,
+  onSetEffort,
+  onAddVendor,
+  onManageRoutes,
+}: {
+  agent: UiAgent;
+  snapshot: UiSnapshot;
+  outline?: boolean;
+  favorites: string[];
+  onFavoritesChange: (favs: string[]) => void;
+  onChooseModel: (modelId: string) => void;
+  onSetEffort: (effort: string | null) => void;
+  onAddVendor: () => void;
+  onManageRoutes?: () => void;
+}) {
+  const { items, providers } = useMemo(() => {
+    const enabledRoutes = snapshot.router.routes.filter((r) => r.enabled && r.candidates.length > 0);
+    const existingIds = new Set(snapshot.choices.map((c) => c.id));
+    const routeItems: ModelPickerItem[] = enabledRoutes
+      .filter((r) => !existingIds.has(r.name))
+      .map((r) => ({
+        value: r.name,
+        label: r.displayName || r.name,
+        provider: '__routes__',
+        icon: <GitBranchIcon className="size-4 text-muted-foreground" />,
+        tags: [r.strategy === 'round_robin' ? '轮询' : '主备回退', `${r.candidates.length} 个候选`],
+      }));
+    const pickerItems: ModelPickerItem[] = [
+      ...routeItems,
+      ...snapshot.choices.map((c) => {
+        const tags: string[] = [];
+        if (c.seesImages) tags.push('图像');
+        return {
+          value: c.id,
+          label: c.name,
+          provider: c.vendorId,
+          icon: <BrandLogo hint={c.id} w={16} marks={snapshot.marks} />,
+          contextWindow: c.context ?? undefined,
+          tags: tags.length > 0 ? tags : undefined,
+          supportsEffort: c.efforts.length > 0,
+        };
+      }),
+    ];
+    const pickerProviders: ModelPickerProvider[] = [
+      ...(routeItems.length > 0
+        ? [
+            {
+              value: '__routes__',
+              label: '回退路由',
+              icon: <GitBranchIcon className="size-4" />,
+            },
+          ]
+        : []),
+      ...snapshot.choiceVendors.map((v) => ({
+        value: v.id,
+        label: v.name,
+        icon: <BrandLogo hint={v.name} w={18} marks={snapshot.marks} />,
+      })),
+    ];
+    return { items: pickerItems, providers: pickerProviders };
+  }, [snapshot.choices, snapshot.choiceVendors, snapshot.marks, snapshot.router.routes]);
+
+  if (items.length === 0) {
+    return (
+      <Button
+        variant={outline ? 'outline' : 'ghost'}
+        size="sm"
+        className={outline ? '' : '-ml-2 text-muted-foreground'}
+        onClick={onAddVendor}
+      >
+        {agent.modelName ?? '添加供应商'}
+      </Button>
+    );
+  }
+
+  return (
+    <ModelPicker
+      variant="rail"
+      label="模型"
+      items={items}
+      providers={providers}
+      value={agent.modelId ?? ''}
+      onValueChange={(v) => {
+        if (v) onChooseModel(v);
+      }}
+      favorites={favorites}
+      onFavoritesChange={onFavoritesChange}
+      efforts={agent.efforts}
+      effort={agent.effort ?? undefined}
+      onEffortChange={(v) => onSetEffort(v || null)}
+    >
+      <ModelPicker.Trigger
+        data-t={`model:${agent.id}`}
+        appearance={outline ? 'outline' : 'ghost'}
+        showEffort={agent.efforts.length > 0}
+        className={outline ? 'h-9 w-full text-sm' : '-ml-2 max-w-full'}
+      />
+      <ModelPicker.Content placeholder="搜索模型、供应商或回退路由" align="start">
+        {agent.efforts.length > 0 || onManageRoutes ? (
+          <ModelPicker.Footer>
+            {agent.efforts.length > 0 ? (
+              <ModelPicker.Effort label="思考" unsupportedText="固定" />
+            ) : (
+              <span />
+            )}
+            {onManageRoutes ? (
+              <button
+                type="button"
+                data-t="manage-routes"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                onClick={onManageRoutes}
+              >
+                <GitBranchIcon className="size-3.5" />
+                管理回退路由
+              </button>
+            ) : null}
+          </ModelPicker.Footer>
+        ) : null}
+      </ModelPicker.Content>
+    </ModelPicker>
+  );
+}
+
+export function OfferModelsPicker({
+  vendor,
+  marks,
+  outline,
+  onChange,
+}: {
+  vendor: UiVendorRow;
+  marks: Record<string, string>;
+  outline?: boolean;
+  onChange: (models: string[], on: boolean) => void;
+}) {
+  const activeIds = useMemo(() => vendor.models.filter((m) => m.on).map((m) => m.id), [vendor.models]);
+
+  if (vendor.models.length === 0) return null;
+
+  const handleChange = (nextVal: unknown) => {
+    const next = new Set(Array.isArray(nextVal) ? (nextVal as string[]) : []);
+    const prev = new Set(activeIds);
+    const added = [...next].filter((id) => !prev.has(id));
+    const removed = [...prev].filter((id) => !next.has(id));
+    if (added.length > 0) onChange(added, true);
+    if (removed.length > 0) onChange(removed, false);
+  };
+
+  return (
+    <Select multiple value={activeIds} onValueChange={handleChange}>
+      <Select.Trigger
+        variant={outline ? 'default' : 'ghost'}
+        data-t={`offer:${vendor.id}`}
+        aria-label={`${vendor.title} 开放的模型`}
+        className={outline ? '' : '-ml-2 max-w-full'}
+      >
+        <Select.Value>{() => <span className="font-medium">{activeIds.length} 个模型</span>}</Select.Value>
+      </Select.Trigger>
+      <Select.Content align="start" alignItemWithTrigger={false} className="min-w-64 max-h-80">
+        {vendor.models.map((m) => (
+          <Select.Item
+            key={m.id}
+            value={m.id}
+            icon={<BrandLogo hint={m.id} w={16} marks={marks} />}
+          >
+            {m.name}
+          </Select.Item>
+        ))}
+      </Select.Content>
+    </Select>
+  );
+}

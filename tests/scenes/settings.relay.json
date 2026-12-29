@@ -1,0 +1,9 @@
+{
+  "theme": "dark",
+  "model": "opus",
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://relay.example.com",
+    "ANTHROPIC_AUTH_TOKEN": "sk-test-relay-not-real",
+    "MY_OWN": "1"
+  }
+}
