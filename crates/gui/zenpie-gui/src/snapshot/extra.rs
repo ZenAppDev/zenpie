@@ -2,17 +2,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use desktop_model::cli_install::CliInstallStatus;
-use desktop_model::federation::TraceRow;
-use desktop_model::local_gateway::LocalGatewayAvailability;
-use desktop_model::matrix::canonical_agent_id;
-use desktop_model::plugins::PluginHost;
-use desktop_model::session::{OtaSnapshot, WorkspaceTarget};
 use serde::{Deserialize, Serialize};
 use zenpie_api::{
     NetworkConfigDto, NetworkZone, ProxyTargetDto, RouterCandidateDto, RouterRouteDto,
     UsageBucketDto, UsageSummaryDto, UsageTimePointDto,
 };
+use zenpie_gui_model::cli_install::CliInstallStatus;
+use zenpie_gui_model::federation::TraceRow;
+use zenpie_gui_model::local_gateway::LocalGatewayAvailability;
+use zenpie_gui_model::matrix::canonical_agent_id;
+use zenpie_gui_model::plugins::PluginHost;
+use zenpie_gui_model::session::{OtaSnapshot, WorkspaceTarget};
 use zenpie_x::ota::UpdateState;
 
 use crate::live::{Live, phase_text};

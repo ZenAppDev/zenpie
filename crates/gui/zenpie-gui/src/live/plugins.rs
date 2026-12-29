@@ -1,8 +1,8 @@
 //! Plugins that are not running yet: what the index offers, what each one needs, and getting it.
 
-use desktop_model::plugins::{ApprovalDialogModel, InstalledPluginRow, PluginHost};
-use desktop_model::session::Command;
 use zenpie_api::CapabilityDiff;
+use zenpie_gui_model::plugins::{ApprovalDialogModel, InstalledPluginRow, PluginHost};
+use zenpie_gui_model::session::Command;
 
 use super::Live;
 use super::needs::{Need, needs_of};

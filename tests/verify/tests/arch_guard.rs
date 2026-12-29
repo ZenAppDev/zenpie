@@ -655,7 +655,7 @@ fn headless_gateway_has_zero_banned_c_and_zero_gui_deps_across_targets() {
         "wry",
         "tao",
         "zenpie-gui",
-        "desktop-model",
+        "zenpie-gui-model",
         "zenpie-client",
     ];
     let gateway_banned_legacy = ["serde", "serde_json", "reqwest", "tokio-tungstenite"];
@@ -959,7 +959,7 @@ fn sync_install_never_auto_confirms_or_applies_plugins() {
     let root = workspace_root();
     let targets = [
         "crates/gateway/zenpie-gateway/src/gateway/sync/install.rs",
-        "crates/gui/desktop-model/src/session/commands_sync.rs",
+        "crates/gui/zenpie-gui-model/src/session/commands_sync.rs",
     ];
     let forbidden = [
         "confirm_plugin",
@@ -1311,8 +1311,8 @@ fn extract_bridge_commands(bridge_src: &str) -> BTreeSet<String> {
 #[test]
 fn gui_commands_match_frontend_bridge() {
     let root = workspace_root();
-    let gui_src = fs::read_to_string(root.join("crates/gui/zenpie-gui/src/gui.rs"))
-        .expect("read gui.rs");
+    let gui_src =
+        fs::read_to_string(root.join("crates/gui/zenpie-gui/src/gui.rs")).expect("read gui.rs");
     let bridge_src =
         fs::read_to_string(root.join("apps/desktop-ui/src/bridge.ts")).expect("read bridge.ts");
 

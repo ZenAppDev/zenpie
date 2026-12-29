@@ -13,7 +13,7 @@ pub mod tray;
 
 use std::path::PathBuf;
 
-use desktop_model::session::SessionStartOptions;
+use zenpie_gui_model::session::SessionStartOptions;
 
 #[derive(Debug, Clone, Default)]
 pub struct GuiStartOptions {

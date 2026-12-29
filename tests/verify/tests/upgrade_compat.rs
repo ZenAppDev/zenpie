@@ -6,14 +6,14 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use desktop_model::federation::DesktopNodeStore;
-use desktop_model::prefs::DesktopPrefs;
-use desktop_model::tokens::AppearanceMode;
 use zenpie_agent::skills_external::scan_external_skills_with_roots;
 use zenpie_agent::{AgentSkillRoot, DYNAMIC_SKILLS_ROUTER_NAME};
 use zenpie_core::Strategy;
 use zenpie_core::config::{GatewayConfig, PoolSpec, StoredKey, key_context};
 use zenpie_core::crypto::MasterKey;
+use zenpie_gui_model::federation::DesktopNodeStore;
+use zenpie_gui_model::prefs::DesktopPrefs;
+use zenpie_gui_model::tokens::AppearanceMode;
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()

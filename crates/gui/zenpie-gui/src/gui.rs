@@ -940,7 +940,7 @@ pub fn run_window(options: crate::GuiStartOptions) {
         crate::host::single_instance::align_running_tray_version(&dirs.runtime);
         let _ = zenpie_x::ota::PendingHealth::confirm_healthy(
             &dirs.data,
-            desktop_model::updater::AssetFamily::Gui,
+            zenpie_gui_model::updater::AssetFamily::Gui,
             env!("CARGO_PKG_VERSION"),
         );
         crate::host::process_link::ensure_tray_running(&dirs.runtime, options.home.as_deref());

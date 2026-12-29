@@ -5,10 +5,10 @@ mod extra;
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use desktop_model::matrix::canonical_agent_id;
-use desktop_model::session::{InstanceConnectionState, LiveAgentRow};
 use serde::Serialize;
 use zenpie_api::RequestPhase;
+use zenpie_gui_model::matrix::canonical_agent_id;
+use zenpie_gui_model::session::{InstanceConnectionState, LiveAgentRow};
 
 use crate::add::UiTool;
 use crate::live::{

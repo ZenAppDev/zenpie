@@ -4,12 +4,6 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use desktop_model::hub::{Request, Response};
-use desktop_model::oauth_loopback::{
-    OAuthLoopbackEvent, OAuthLoopbackStartRequest, extract_localhost_callback_target,
-};
-use desktop_model::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
-use desktop_model::session::Command;
 use serde::Serialize;
 use serde_json::{Value, json};
 use zenpie_abi::json::{Map as AbiMap, Value as AbiValue};
@@ -17,6 +11,12 @@ use zenpie_api::{
     FieldKind, FieldSpec, McpOAuthAuthorizeRequest, McpOAuthFinishRequest, ProbedLocalImport,
     ProviderFinishRequest,
 };
+use zenpie_gui_model::hub::{Request, Response};
+use zenpie_gui_model::oauth_loopback::{
+    OAuthLoopbackEvent, OAuthLoopbackStartRequest, extract_localhost_callback_target,
+};
+use zenpie_gui_model::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
+use zenpie_gui_model::session::Command;
 
 use super::{AppActor, snapshot_locked};
 use crate::json_bridge::{abi_to_serde, serde_to_abi};

@@ -181,8 +181,8 @@ impl TraySummary {
             (0, true, Vec::new(), 0)
         };
 
-        let has_quota = snap.vendors.iter().any(|v| v.quota.is_some())
-            || !snap.remote_quotas.is_empty();
+        let has_quota =
+            snap.vendors.iter().any(|v| v.quota.is_some()) || !snap.remote_quotas.is_empty();
         let mut adapted: Vec<(usize, QuotaSortKey, TrayQuotaEntry)> = snap
             .vendors
             .iter()
@@ -795,8 +795,6 @@ mod macos {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
 
-    use desktop_model::session::{Command, connect_with_waker_and_ui_busy};
-    use desktop_model::tray_memory::{TrayWindowLifecycle, reclaim_tray_idle_memory};
     use dispatch2::DispatchQueue;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject};
@@ -820,6 +818,8 @@ mod macos {
     use objc2_foundation::{NSArray, NSData, NSDictionary, NSObjectProtocol, NSRectEdge, NSString};
     use tokio::sync::mpsc::UnboundedSender;
     use zenpie_api::{UsageSummaryQuery, UsageTracesQuery};
+    use zenpie_gui_model::session::{Command, connect_with_waker_and_ui_busy};
+    use zenpie_gui_model::tray_memory::{TrayWindowLifecycle, reclaim_tray_idle_memory};
 
     use super::{
         StatusTone, TrayQuotaDisplay, TrayQuotaEntry, TrayQuotaMeter, TrayRequestRow, TraySummary,
@@ -3198,7 +3198,7 @@ mod macos {
         if !is_screenshot {
             let _ = zenpie_x::ota::PendingHealth::confirm_healthy(
                 &dirs.data,
-                desktop_model::updater::AssetFamily::Gui,
+                zenpie_gui_model::updater::AssetFamily::Gui,
                 env!("CARGO_PKG_VERSION"),
             );
             std::thread::spawn(move || {

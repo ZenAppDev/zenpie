@@ -1,11 +1,11 @@
 //! Giving skills, MCP servers and rules to agents, and grouping them in kits.
 
-use desktop_model::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
-use desktop_model::matrix::{Capability, MatrixRow};
-use desktop_model::session::{Command, LiveAgentRow, Update};
 use zenpie_decl::{Assignment, LoadMode, Targets};
 use zenpie_gui::live::{ExtId, Kind, Kit, Live, Target, server_from_command};
 use zenpie_gui::snapshot::UiSnapshot;
+use zenpie_gui_model::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
+use zenpie_gui_model::matrix::{Capability, MatrixRow};
+use zenpie_gui_model::session::{Command, LiveAgentRow, Update};
 use zenpie_x::json::json;
 
 const CLAUDE: &str = "agent-claude";
@@ -123,7 +123,7 @@ fn a_failed_deletion_brings_the_skill_back() {
 #[test]
 fn kits_stay_beside_the_other_preferences() {
     let mut live = live(Default::default());
-    let mut prefs = desktop_model::prefs::DesktopPrefs::default();
+    let mut prefs = zenpie_gui_model::prefs::DesktopPrefs::default();
     prefs.extra.insert("other".into(), json!(1));
     live.receive(Update::DesktopPrefs(prefs));
     let kit = Kit {

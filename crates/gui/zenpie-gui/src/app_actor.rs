@@ -11,16 +11,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use desktop_model::hub::{Request, Response};
-use desktop_model::plugins::PluginHost;
-use desktop_model::session::{
-    Command, SessionStartOptions, WorkspaceTarget, connect_with_options_and_waker_and_ui_busy,
-};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use zenpie_api::{
     NetworkConfigDto, ProxyProfileDto, RouterConfigDto, UsageSummaryQuery, UsageTracesQuery,
+};
+use zenpie_gui_model::hub::{Request, Response};
+use zenpie_gui_model::plugins::PluginHost;
+use zenpie_gui_model::session::{
+    Command, SessionStartOptions, WorkspaceTarget, connect_with_options_and_waker_and_ui_busy,
 };
 
 use crate::add::Found;
@@ -662,9 +662,9 @@ impl AppActor {
             let mut prefs = st.live.prefs().clone();
             if let Some(mode) = appearance_mode {
                 prefs.appearance_mode = match mode.as_str() {
-                    "dark" => desktop_model::tokens::AppearanceMode::Dark,
-                    "system" => desktop_model::tokens::AppearanceMode::System,
-                    _ => desktop_model::tokens::AppearanceMode::Light,
+                    "dark" => zenpie_gui_model::tokens::AppearanceMode::Dark,
+                    "system" => zenpie_gui_model::tokens::AppearanceMode::System,
+                    _ => zenpie_gui_model::tokens::AppearanceMode::Light,
                 };
             }
             if let Some(v) = close_to_tray {
@@ -722,7 +722,7 @@ impl AppActor {
     ) -> Result<UiSnapshot, String> {
         let parsed = match input.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => Some(
-                desktop_model::federation::uri::parse_connect_input(raw)
+                zenpie_gui_model::federation::uri::parse_connect_input(raw)
                     .map_err(|e| e.to_string())?,
             ),
             None => None,
@@ -733,7 +733,7 @@ impl AppActor {
             .filter(|s| !s.is_empty());
         let resolved_admin = match (explicit_admin, &parsed) {
             (Some(a), _) => {
-                desktop_model::federation::uri::derive_endpoints(a, Some(a), None)
+                zenpie_gui_model::federation::uri::derive_endpoints(a, Some(a), None)
                     .map_err(|e| e.to_string())?
                     .0
             }
@@ -771,7 +771,7 @@ impl AppActor {
         api_key: Option<String>,
         switch_immediately: bool,
     ) -> Result<UiSnapshot, String> {
-        use desktop_model::federation::uri::{
+        use zenpie_gui_model::federation::uri::{
             derive_endpoints, infer_network_zone, parse_connect_input, sanitize_server_id,
         };
         let parsed = match input.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -817,7 +817,9 @@ impl AppActor {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| parsed.as_ref().map(|p| p.name.clone()))
-            .unwrap_or_else(|| desktop_model::federation::uri::compact_host_port(&resolved_admin));
+            .unwrap_or_else(|| {
+                zenpie_gui_model::federation::uri::compact_host_port(&resolved_admin)
+            });
         let id = parsed
             .as_ref()
             .map(|p| p.id.clone())
@@ -830,7 +832,7 @@ impl AppActor {
             || resolved_inf.starts_with("http://")
             || parsed.as_ref().is_some_and(|p| p.allow_insecure_http);
 
-        let req = desktop_model::session::ConnectRemoteRequest {
+        let req = zenpie_gui_model::session::ConnectRemoteRequest {
             id: Some(id),
             name: resolved_name,
             zone,

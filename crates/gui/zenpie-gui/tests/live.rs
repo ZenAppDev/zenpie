@@ -1,9 +1,9 @@
 //! What the operator sees while the backend is working, answering, or refusing.
 
-use desktop_model::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
-use desktop_model::session::{Command, LiveAgentRow, Update};
 use zenpie_api::{InFlightRequest, InferenceModelItem, ModelProviderOrigin, RequestPhase};
 use zenpie_gui::live::Live;
+use zenpie_gui_model::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
+use zenpie_gui_model::session::{Command, LiveAgentRow, Update};
 
 const CLAUDE: &str = "agent-claude";
 const OPUS: &str = "anthropic/opus";
@@ -654,7 +654,6 @@ fn tray_resvg_rasterizes_plugin_svgs_and_detects_monochrome_tint() {
 
 #[test]
 fn z4_normalized_anthropic_tokens_flow_through_snapshot_and_tray_without_double_counting() {
-    use desktop_model::federation::trace_row;
     use std::collections::BTreeMap;
     use zenpie_api::{
         BillingMode, ModelPricing, RequestTrace, UsageBucketDto, UsageCostInput, UsageSummaryDto,
@@ -662,6 +661,7 @@ fn z4_normalized_anthropic_tokens_flow_through_snapshot_and_tray_without_double_
     };
     use zenpie_gui::snapshot::UiSnapshot;
     use zenpie_gui::tray::{TraySummary, UsageRange};
+    use zenpie_gui_model::federation::trace_row;
 
     // Real Z4 Anthropic normalized prompt contract:
     // raw uncached input = 7_600, cache_read = 32_400, cache_write = 2_000
@@ -974,14 +974,14 @@ fn quota_adapter_handles_aside_only_clamping_iso_reset_and_used_only() {
 
 #[test]
 fn snapshot_serialization_redacts_secrets_and_never_emits_plaintext_keys() {
-    use desktop_model::matrix::{Capability, MatrixRow};
-    use zenpie_x::json::json;
     use zenpie_api::{
         McpServerEnvInfo, McpServerInfo, PoolKeyStatus, PoolStatus, ProviderDescriptorInfo,
         SyncConfigDto, SyncStatus,
     };
     use zenpie_decl::{Assignment, LoadMode, Targets};
     use zenpie_gui::snapshot::UiSnapshot;
+    use zenpie_gui_model::matrix::{Capability, MatrixRow};
+    use zenpie_x::json::json;
 
     let raw_settings_secret = "sk-plain-provider-secret-do-not-leak-98765";
     let mcp_masked = "sk-mcp-***1234";
@@ -1122,9 +1122,9 @@ fn snapshot_serialization_redacts_secrets_and_never_emits_plaintext_keys() {
 
 #[test]
 fn notice_and_prefs_projection_covers_appearance_favorites_and_hide_accounts() {
-    use desktop_model::prefs::DesktopPrefs;
-    use desktop_model::tokens::AppearanceMode;
     use zenpie_gui::snapshot::UiSnapshot;
+    use zenpie_gui_model::prefs::DesktopPrefs;
+    use zenpie_gui_model::tokens::AppearanceMode;
 
     let mut live = live();
     assert_eq!(live.last_notice, None);
@@ -1170,9 +1170,9 @@ fn notice_and_prefs_projection_covers_appearance_favorites_and_hide_accounts() {
 
 #[test]
 fn ota_and_remote_pairing_projection_covers_all_states() {
-    use desktop_model::session::{OtaSnapshot, RemoteProbeReport};
     use zenpie_api::NetworkZone;
     use zenpie_gui::snapshot::UiSnapshot;
+    use zenpie_gui_model::session::{OtaSnapshot, RemoteProbeReport};
     use zenpie_x::ota::{
         AssetFamily, OtaStatus, PendingManifest, PreparedUpdate, ReleaseOffer, UpdatePreferences,
         UpdateState,

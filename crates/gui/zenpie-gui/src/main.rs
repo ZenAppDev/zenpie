@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use desktop_model::session::SessionStartOptions;
 use mimalloc::MiMalloc;
 use zenpie_gui::GuiStartOptions;
+use zenpie_gui_model::session::SessionStartOptions;
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;

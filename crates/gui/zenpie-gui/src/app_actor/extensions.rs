@@ -4,12 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use desktop_model::hub::{Request, Response};
-use desktop_model::matrix::canonical_agent_id;
-use desktop_model::matrix::paste::{
-    ParsedMcpServerItem, decode_mcp_import_response, decode_skill_import_response,
-};
-use desktop_model::session::Command;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use zenpie_abi::json::Value;
@@ -17,6 +11,12 @@ use zenpie_api::{
     AdoptConflictPolicy, ImportSkillFilesRequest, RepositorySkillsDto, SkillReviewDto,
 };
 use zenpie_decl::{LoadMode, Targets};
+use zenpie_gui_model::hub::{Request, Response};
+use zenpie_gui_model::matrix::canonical_agent_id;
+use zenpie_gui_model::matrix::paste::{
+    ParsedMcpServerItem, decode_mcp_import_response, decode_skill_import_response,
+};
+use zenpie_gui_model::session::Command;
 use zenpie_x::json::json;
 use zenpie_x::skill_folder::read_skill_folder_files;
 

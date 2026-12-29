@@ -3,18 +3,18 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use desktop_model::hub::{
-    CustomProviderPreset, ProviderStdInstance, Request, provider_std_instances,
-    upsert_provider_std_instance,
-};
-use desktop_model::model_names::agent_title;
-use desktop_model::plugins::PluginHost;
-use desktop_model::session::{Command, LiveAgentRow};
 use zenpie_api::{
     AddPoolKeyRequest, FieldKind, PoolKeyStatus, ProviderDescriptorInfo, ProviderModelFetchStatus,
     ProviderModelsEntry, ProviderQuotaSnapshot, ProviderQuotaStatus,
     UpdateProviderModelsSelectionRequest,
 };
+use zenpie_gui_model::hub::{
+    CustomProviderPreset, ProviderStdInstance, Request, provider_std_instances,
+    upsert_provider_std_instance,
+};
+use zenpie_gui_model::model_names::agent_title;
+use zenpie_gui_model::plugins::PluginHost;
+use zenpie_gui_model::session::{Command, LiveAgentRow};
 use zenpie_x::json::json;
 
 use super::plugins::{ANY_ADDRESS, NewPlugin};
@@ -338,9 +338,7 @@ impl Live {
         let quota = self
             .quotas
             .iter()
-            .find(|q| {
-                q.node_id.is_none() && q.plugin_id == at.plugin && q.provider_id == at.id
-            })?
+            .find(|q| q.node_id.is_none() && q.plugin_id == at.plugin && q.provider_id == at.id)?
             .quota
             .as_ref()?;
         project_quota_snapshot(quota)

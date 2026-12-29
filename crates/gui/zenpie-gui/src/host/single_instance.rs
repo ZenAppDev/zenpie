@@ -135,7 +135,7 @@ fn handle_gui_ipc(req: &[u8], tx: &UnboundedSender<GuiCommand>) -> Vec<u8> {
     }
     let parsed = parse_gui_ipc_request(req);
     let reply = match parsed.cmd.as_str() {
-        "status" => return status_reply(desktop_model::updater::is_gui_ui_busy()),
+        "status" => return status_reply(zenpie_gui_model::updater::is_gui_ui_busy()),
         "quiesce_for_update" => (
             tx.send(GuiCommand::QuiesceForUpdate),
             br#"{"ok":"quiescing"}"#.as_slice(),
@@ -335,11 +335,11 @@ pub(crate) fn align_running_tray_version(runtime: &Path) {
     if !cfg!(any(target_os = "windows", target_os = "macos")) {
         return;
     }
-    let expected = desktop_model::daemonctl::normalize_version(env!("CARGO_PKG_VERSION"));
+    let expected = zenpie_gui_model::daemonctl::normalize_version(env!("CARGO_PKG_VERSION"));
     let Some(st) = query_tray_status_blocking(runtime, Duration::from_millis(400)) else {
         return;
     };
-    if desktop_model::daemonctl::normalize_version(&st.version) == expected {
+    if zenpie_gui_model::daemonctl::normalize_version(&st.version) == expected {
         return;
     }
     tracing::info!(

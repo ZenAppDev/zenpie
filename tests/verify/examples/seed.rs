@@ -7,12 +7,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use desktop_model::daemonctl::{DaemonCtl, DaemonOptions};
-use desktop_model::hub::Request;
-use desktop_model::local_gateway::{DAEMON_BIN_ENV_FALLBACK, GATEWAY_BIN_ENV};
-use desktop_model::session::{Command, Update, connect_with_waker_and_ui_busy};
 use zenpie_api::{AdoptExternalSkillRequest, AdoptMode};
 use zenpie_decl::{LoadMode, Targets};
+use zenpie_gui_model::daemonctl::{DaemonCtl, DaemonOptions};
+use zenpie_gui_model::hub::Request;
+use zenpie_gui_model::local_gateway::{DAEMON_BIN_ENV_FALLBACK, GATEWAY_BIN_ENV};
+use zenpie_gui_model::session::{Command, Update, connect_with_waker_and_ui_busy};
 
 const CUSTOM: &str = "provider-custom";
 

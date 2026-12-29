@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use desktop_model::matrix::paste::ParsedMcpServerItem;
 use serde::Serialize;
 use serde_json::Value;
 use zenpie_api::{RepositorySkillsDto, SkillFindingDto, SkillReviewDto};
+use zenpie_gui_model::matrix::paste::ParsedMcpServerItem;
 use zenpie_x::skill_folder::{Finding, SkillFolder};
 use zenpie_x::tmp::TempDir;
 
@@ -225,7 +225,7 @@ fn is_stand_in(value: &str) -> bool {
             .any(|s| value.starts_with(s))
 }
 
-fn field_of(secret: &desktop_model::matrix::paste::ParsedMcpSecret) -> UiField {
+fn field_of(secret: &zenpie_gui_model::matrix::paste::ParsedMcpSecret) -> UiField {
     let stand_in = is_stand_in(&secret.value);
     UiField {
         name: secret.name.clone(),

@@ -1,11 +1,5 @@
 //! Adding, opening, and removing vendors.
 
-use desktop_model::hub::{CustomProviderPresetsMeta, Request};
-use desktop_model::plugins::{
-    ApprovalDialogModel, CatalogPluginRow, InstalledPluginRow, LocalPluginsSnapshot, PluginHost,
-    RemoteCatalogSnapshot,
-};
-use desktop_model::session::{Command, Update};
 use zenpie_api::{
     CapabilityDiff, ConfigSchema, FieldKind, FieldSpec, PluginUiDescribe, PoolKeyStatus,
     PoolStatus, ProviderAuthMethod, ProviderDescriptorInfo, ProviderModelFetchStatus,
@@ -13,6 +7,12 @@ use zenpie_api::{
     RegistrySlot, UpdateProviderModelsSelectionRequest,
 };
 use zenpie_gui::live::{Addable, Fetch, Live, NewPlugin, Target, VendorId};
+use zenpie_gui_model::hub::{CustomProviderPresetsMeta, Request};
+use zenpie_gui_model::plugins::{
+    ApprovalDialogModel, CatalogPluginRow, InstalledPluginRow, LocalPluginsSnapshot, PluginHost,
+    RemoteCatalogSnapshot,
+};
+use zenpie_gui_model::session::{Command, Update};
 use zenpie_x::json::{Map, json};
 
 const TYPED: &str = "provider-custom";

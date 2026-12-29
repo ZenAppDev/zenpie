@@ -691,19 +691,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "desktop-model"
-version = "0.4.0-rc.1"
-dependencies = [
- "deser",
- "tokio",
- "tracing",
- "zenpie-api",
- "zenpie-client",
- "zenpie-decl",
- "zenpie-x",
-]
-
-[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5113,7 +5100,6 @@ version = "0.4.0-rc.1"
 dependencies = [
  "block2",
  "deser",
- "desktop-model",
  "dispatch2",
  "mimalloc",
  "objc2",
@@ -5134,6 +5120,20 @@ dependencies = [
  "windows",
  "zenpie-abi",
  "zenpie-api",
+ "zenpie-decl",
+ "zenpie-gui-model",
+ "zenpie-x",
+]
+
+[[package]]
+name = "zenpie-gui-model"
+version = "0.4.0-rc.1"
+dependencies = [
+ "deser",
+ "tokio",
+ "tracing",
+ "zenpie-api",
+ "zenpie-client",
  "zenpie-decl",
  "zenpie-x",
 ]
@@ -5167,7 +5167,6 @@ version = "0.4.0-rc.1"
 dependencies = [
  "axum",
  "deser",
- "desktop-model",
  "flate2",
  "futures-util",
  "rustls-native-certs",
@@ -5179,6 +5178,7 @@ dependencies = [
  "zenpie-core",
  "zenpie-decl",
  "zenpie-gateway",
+ "zenpie-gui-model",
  "zenpie-host",
  "zenpie-x",
 ]

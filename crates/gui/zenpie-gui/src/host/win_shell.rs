@@ -7,7 +7,6 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use desktop_model::win_shortcuts::{ShortcutBackends, ShortcutSpec};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize, IPersistFile,
@@ -16,10 +15,9 @@ use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
     ShellLink,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, HICON, LR_DEFAULTCOLOR,
-};
+use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, HICON, LR_DEFAULTCOLOR};
 use windows::core::{GUID, HSTRING, Interface};
+use zenpie_gui_model::win_shortcuts::{ShortcutBackends, ShortcutSpec};
 
 const ICON_VERSION: u32 = 0x0003_0000;
 const APP_ICO: &[u8] = include_bytes!("../../icons/icon.ico");
@@ -149,7 +147,7 @@ fn programs_dir() -> Option<PathBuf> {
 }
 
 pub(crate) fn register_shortcut_backends() {
-    desktop_model::win_shortcuts::register_backends(ShortcutBackends {
+    zenpie_gui_model::win_shortcuts::register_backends(ShortcutBackends {
         write_shortcut: create_shortcut,
         desktop_dir,
         programs_dir,

@@ -1,5 +1,5 @@
 [package]
-name = "desktop-model"
+name = "zenpie-gui-model"
 description = "ZenPie Desktop data and state models"
 version.workspace = true
 edition.workspace = true

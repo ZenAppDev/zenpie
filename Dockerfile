@@ -19,6 +19,7 @@ FROM chef AS planner
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY tests ./tests
+COPY scripts/build ./scripts/build
 RUN awk ' \
       /^\[workspace\.package\]/ { sec = "pkg" } \
       /^\[workspace\.dependencies\]/ { sec = "deps" } \
@@ -51,6 +52,7 @@ RUN cargo chef cook --profile "${CARGO_PROFILE}" --locked -p zenpie-gateway --bi
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY tests ./tests
+COPY scripts/build ./scripts/build
 
 RUN cargo build --profile "${CARGO_PROFILE}" --locked -p zenpie-gateway --bin zenpie \
     && cp "/src/target/${CARGO_PROFILE}/zenpie" /tmp/zenpie

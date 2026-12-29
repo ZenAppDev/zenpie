@@ -4,20 +4,20 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use desktop_model::hub::Request;
-use desktop_model::matrix::paste::{ParsedMcpServerItem, looks_like_paste_shortcut};
-use desktop_model::matrix::{
-    Capability, DETACHED_PLUGIN_SUFFIX, MatrixRow, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX,
-    canonical_agent_id, is_agent_enabled_on_assignment, set_agent_on_assignment,
-};
-use desktop_model::session::{Command, LiveAgentRow};
-use desktop_model::skill_meta::{SkillOriginKind, cached_skill_meta};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zenpie_api::{
     AddMcpServerRequest, McpAuthHeaderInput, McpEnvInput, McpServerInfo, McpServerTestResult,
 };
 use zenpie_decl::{Assignment, LoadMode};
+use zenpie_gui_model::hub::Request;
+use zenpie_gui_model::matrix::paste::{ParsedMcpServerItem, looks_like_paste_shortcut};
+use zenpie_gui_model::matrix::{
+    Capability, DETACHED_PLUGIN_SUFFIX, MatrixRow, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX,
+    canonical_agent_id, is_agent_enabled_on_assignment, set_agent_on_assignment,
+};
+use zenpie_gui_model::session::{Command, LiveAgentRow};
+use zenpie_gui_model::skill_meta::{SkillOriginKind, cached_skill_meta};
 
 use super::{Live, NewPlugin, Removal, Target};
 use crate::add::{UiFound, UiTool, bundle};

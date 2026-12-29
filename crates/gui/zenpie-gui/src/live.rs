@@ -8,23 +8,6 @@ mod vendors;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use desktop_model::agent_sync::{
-    AgentOwnershipMode, AgentSyncPolicy, GlobalRulesSnapshot, cap_images,
-    collect_known_pure_passthrough_ids, is_inference_model_pure_passthrough, merge_gateway_models,
-    reconcile_effort_for_model,
-};
-use desktop_model::cli_install::CliInstallInfo;
-use desktop_model::federation::TraceRow;
-use desktop_model::hub::CustomProviderPreset;
-use desktop_model::local_gateway::LocalGatewayAvailability;
-use desktop_model::matrix::{MatrixRow, canonical_agent_id};
-use desktop_model::model_names::{agent_title, bare_id};
-use desktop_model::plugins::{CatalogPluginRow, InstalledPluginRow};
-use desktop_model::prefs::DesktopPrefs;
-use desktop_model::session::{
-    Command, InstanceConnectionState, LiveAgentRow, OtaSnapshot, RemoteProbeReport, Update,
-    WorkspaceServerSummary, WorkspaceTarget,
-};
 use zenpie_abi::json::Value;
 use zenpie_api::{
     BudgetStatusDto, FlowMetricsDto, InFlightRequest, InferenceModelItem, McpServerInfo,
@@ -33,6 +16,23 @@ use zenpie_api::{
     RequestPhase, RouterConfigDto, RouterStatus, SyncStatus, UsageStatusDto, UsageSummaryDto,
 };
 use zenpie_decl::Assignment;
+use zenpie_gui_model::agent_sync::{
+    AgentOwnershipMode, AgentSyncPolicy, GlobalRulesSnapshot, cap_images,
+    collect_known_pure_passthrough_ids, is_inference_model_pure_passthrough, merge_gateway_models,
+    reconcile_effort_for_model,
+};
+use zenpie_gui_model::cli_install::CliInstallInfo;
+use zenpie_gui_model::federation::TraceRow;
+use zenpie_gui_model::hub::CustomProviderPreset;
+use zenpie_gui_model::local_gateway::LocalGatewayAvailability;
+use zenpie_gui_model::matrix::{MatrixRow, canonical_agent_id};
+use zenpie_gui_model::model_names::{agent_title, bare_id};
+use zenpie_gui_model::plugins::{CatalogPluginRow, InstalledPluginRow};
+use zenpie_gui_model::prefs::DesktopPrefs;
+use zenpie_gui_model::session::{
+    Command, InstanceConnectionState, LiveAgentRow, OtaSnapshot, RemoteProbeReport, Update,
+    WorkspaceServerSummary, WorkspaceTarget,
+};
 
 pub use extensions::{ExtId, Extension, Kind, Kit, Tried, add_server, server_from_command};
 pub use needs::Need;

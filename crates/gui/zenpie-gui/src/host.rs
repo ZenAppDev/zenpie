@@ -33,8 +33,8 @@ pub(crate) mod allocator {
         fn collect() {
             collect_allocator_force(!cfg!(windows));
         }
-        desktop_model::tray_memory::register_memory_hooks(
-            desktop_model::tray_memory::MemoryHooks {
+        zenpie_gui_model::tray_memory::register_memory_hooks(
+            zenpie_gui_model::tray_memory::MemoryHooks {
                 collect_allocator: collect,
             },
         );

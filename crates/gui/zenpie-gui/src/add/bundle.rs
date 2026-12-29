@@ -7,9 +7,9 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use desktop_model::matrix::paste::{ParsedMcpSecret, ParsedMcpServerItem};
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::Value;
+use zenpie_gui_model::matrix::paste::{ParsedMcpSecret, ParsedMcpServerItem};
 use zenpie_x::tmp::TempDir;
 
 use super::{UiField, UiTool, Values};

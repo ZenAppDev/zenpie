@@ -12,7 +12,6 @@ zenpie-x.workspace = true
 [dev-dependencies]
 axum.workspace = true
 deser.workspace = true
-desktop-model.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 rustls-native-certs.workspace = true
@@ -24,6 +23,7 @@ zenpie-client.workspace = true
 zenpie-core.workspace = true
 zenpie-decl.workspace = true
 zenpie-gateway.workspace = true
+zenpie-gui-model.workspace = true
 zenpie-host.workspace = true
 
 [lints]

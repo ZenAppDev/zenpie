@@ -11,7 +11,7 @@ members = [
   "crates/gateway/zenpie-host",
   "crates/gateway/zenpie-agent",
   "crates/gateway/zenpie-gateway",
-  "crates/gui/desktop-model",
+  "crates/gui/zenpie-gui-model",
   "crates/gui/zenpie-gui",
   "tests/verify",
 ]
@@ -35,7 +35,7 @@ zenpie-host = { version = "0.4.0-rc.1", path = "crates/gateway/zenpie-host" }
 zenpie-core = { version = "0.4.0-rc.1", path = "crates/gateway/zenpie-core" }
 zenpie-agent = { version = "0.4.0-rc.1", path = "crates/gateway/zenpie-agent" }
 zenpie-gateway = { version = "0.4.0-rc.1", path = "crates/gateway/zenpie-gateway" }
-desktop-model = { version = "0.4.0-rc.1", path = "crates/gui/desktop-model" }
+zenpie-gui-model = { version = "0.4.0-rc.1", path = "crates/gui/zenpie-gui-model" }
 
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }

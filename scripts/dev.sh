@@ -83,7 +83,7 @@ cmd_check_isolation() {
   for forbidden in \
     tauri wry tao tauri-build \
     cpui cpui-desktop cpui-icons objc2-app-kit \
-    zenpie-gui desktop-model zenpie-client \
+    zenpie-gui zenpie-gui-model zenpie-client \
     serde reqwest tokio-tungstenite \
     openssl-sys ring aws-lc-sys aws-lc-fips-sys libsqlite3-sys zstd-sys; do
     if grep -qE "^${forbidden} v" <<< "$gw_tree"; then

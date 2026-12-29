@@ -17,11 +17,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON,
-    LoadIconW, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    IDI_APPLICATION, LoadIconW, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
     WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
-    WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED, IDI_APPLICATION,
+    WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
@@ -175,7 +175,7 @@ unsafe extern "system" fn wnd_proc(
                             quit_gui_async(ctx.runtime.clone());
                             let rt = ctx.runtime.clone();
                             let _ = std::thread::spawn(move || {
-                                let _ = desktop_model::daemonctl::stop_local_daemon_blocking(
+                                let _ = zenpie_gui_model::daemonctl::stop_local_daemon_blocking(
                                     &rt,
                                     None,
                                     Duration::from_secs(5),
@@ -239,7 +239,7 @@ pub(crate) fn run_windows_tray(home: Option<PathBuf>) {
 
     let _ = zenpie_x::ota::PendingHealth::confirm_healthy(
         &dirs.data,
-        desktop_model::updater::AssetFamily::Gui,
+        zenpie_gui_model::updater::AssetFamily::Gui,
         env!("CARGO_PKG_VERSION"),
     );
 
