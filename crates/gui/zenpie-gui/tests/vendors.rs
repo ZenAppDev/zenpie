@@ -527,6 +527,58 @@ fn agents_on_this_machine_come_first_and_never_mix_with_vendors() {
 }
 
 #[test]
+fn registry_agents_match_both_cli_names_and_desktop_app_paths() {
+    let mut live = fresh();
+    index(
+        &mut live,
+        &[
+            ("agent-agy", "Antigravity CLI", ""),
+            ("agent-cursor", "Cursor", ""),
+            ("agent-kiro-crew", "Kiro Crew", ""),
+            ("agent-omp", "Oh My Pi", ""),
+            ("agent-trae", "Trae", ""),
+            ("agent-zed", "Zed", ""),
+            ("agent-cline", "Cline", ""),
+            ("agent-roo", "Roo Code", ""),
+            ("agent-dsh", "Dsh", ""),
+            ("agent-freehand", "Freehand", ""),
+        ],
+    );
+    live.look_for_agents(|names| {
+        for expected in [
+            "agy",
+            "cursor",
+            "/Applications/Cursor.app/Contents/MacOS/Cursor",
+            "kiro-cli",
+            "omp",
+            "trae",
+            "zed",
+            "cline",
+            "roo",
+            "dsh",
+            "freehand",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "missing probe candidate: {expected}"
+            );
+        }
+        vec![
+            "agy".into(),
+            "/Applications/Cursor.app/Contents/MacOS/Cursor".into(),
+            "kiro-cli".into(),
+        ]
+    });
+    let found_names: Vec<String> = live
+        .new_agents()
+        .into_iter()
+        .filter(|a| a.found)
+        .map(|a| a.plugin.name)
+        .collect();
+    assert_eq!(found_names, ["Antigravity CLI", "Cursor", "Kiro Crew"]);
+}
+
+#[test]
 fn the_first_agent_brings_the_protocol_plugin_and_later_ones_do_not() {
     let mut live = fresh();
     index(

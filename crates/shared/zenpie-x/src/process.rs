@@ -313,6 +313,48 @@ fn search_bin_dirs_for_current_user() -> Vec<PathBuf> {
     dirs
 }
 
+fn expand_probe_candidate_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        let mut out = crate::dirs::home_dir()?;
+        for seg in rest.split(['/', '\\']).filter(|s| !s.is_empty()) {
+            out.push(seg);
+        }
+        return Some(out);
+    }
+    let env_prefixes: [(&str, &str); 3] = [
+        ("%LOCALAPPDATA%", "LOCALAPPDATA"),
+        ("%APPDATA%", "APPDATA"),
+        ("%ProgramFiles%", "ProgramFiles"),
+    ];
+    for (prefix, env_key) in env_prefixes {
+        if trimmed.len() > prefix.len()
+            && trimmed.is_char_boundary(prefix.len())
+            && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && let Some(rest) = trimmed[prefix.len()..]
+                .strip_prefix('/')
+                .or_else(|| trimmed[prefix.len()..].strip_prefix('\\'))
+        {
+            if !cfg!(windows) {
+                return None;
+            }
+            let base = std::env::var_os(env_key).filter(|v| !v.is_empty())?;
+            let mut out = PathBuf::from(base);
+            for seg in rest.split(['/', '\\']).filter(|s| !s.is_empty()) {
+                out.push(seg);
+            }
+            return Some(out);
+        }
+    }
+    Some(PathBuf::from(trimmed))
+}
+
 fn binary_found_in_dirs(binary: &str, dirs: &[PathBuf]) -> bool {
     let trimmed = binary.trim();
     if trimmed.is_empty() {
@@ -320,7 +362,7 @@ fn binary_found_in_dirs(binary: &str, dirs: &[PathBuf]) -> bool {
     }
     let p = Path::new(trimmed);
     if p.is_absolute() || trimmed.contains(['/', '\\']) {
-        return p.is_file();
+        return expand_probe_candidate_path(trimmed).is_some_and(|cand| cand.is_file());
     }
     let exts: Vec<String> = if cfg!(windows) {
         if p.extension().is_some() {
@@ -613,5 +655,20 @@ mod tests {
         let known = "cmd";
         let found = programs_on_this_machine(&[known, "__zenpie_nonexistent_binary_987654__"]);
         assert_eq!(found, vec![known.to_string()]);
+    }
+
+    #[test]
+    fn expand_probe_candidate_path_handles_tilde_and_platform_vars() {
+        if let Some(home) = crate::dirs::home_dir() {
+            assert_eq!(
+                expand_probe_candidate_path("~/.opencode/bin/opencode"),
+                Some(home.join(".opencode").join("bin").join("opencode"))
+            );
+        }
+        #[cfg(not(windows))]
+        assert_eq!(
+            expand_probe_candidate_path("%LOCALAPPDATA%/Programs/cursor/Cursor.exe"),
+            None
+        );
     }
 }

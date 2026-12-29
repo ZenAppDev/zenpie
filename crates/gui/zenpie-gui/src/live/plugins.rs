@@ -10,20 +10,88 @@ use super::needs::{Need, needs_of};
 /// The plugin that takes any address.
 pub(super) const ANY_ADDRESS: &str = "provider-custom";
 
-/// The command each agent is started with, to say which agents this machine has before their
-/// plugins are installed. An installed plugin finds its agent by itself.
-const PROGRAMS: [(&str, &str); 11] = [
-    ("agent-claude", "claude"),
-    ("agent-codex", "codex"),
-    ("agent-pi", "pi"),
-    ("agent-gemini-cli", "gemini"),
-    ("agent-opencode", "opencode"),
-    ("agent-copilot-cli", "copilot"),
-    ("agent-qwen-cli", "qwen"),
-    ("agent-kimi-cli", "kimi"),
-    ("agent-aider", "aider"),
-    ("agent-goose", "goose"),
-    ("agent-crush", "crush"),
+/// The CLI command(s) and default desktop binary paths each agent can be detected with before its
+/// plugin is installed. An installed plugin finds its agent by itself.
+/// Kept in sync with all `agent` slot plugins in the official registry (`zenpie-plugins/agents`).
+const PROGRAMS: [(&str, &[&str]); 21] = [
+    ("agent-claude", &["claude"]),
+    ("agent-codex", &["codex"]),
+    ("agent-pi", &["pi"]),
+    ("agent-omp", &["omp", "%LOCALAPPDATA%/omp/omp.exe"]),
+    (
+        "agent-opencode",
+        &[
+            "opencode",
+            "~/.opencode/bin/opencode",
+            "/Applications/OpenCode.app/Contents/MacOS/OpenCode",
+            "~/Applications/OpenCode.app/Contents/MacOS/OpenCode",
+            "/Applications/OpenCode Beta.app/Contents/MacOS/OpenCode Beta",
+            "~/Applications/OpenCode Beta.app/Contents/MacOS/OpenCode Beta",
+            "/Applications/OpenCode Dev.app/Contents/MacOS/OpenCode Dev",
+            "~/Applications/OpenCode Dev.app/Contents/MacOS/OpenCode Dev",
+            "/Applications/OpenCode (Rune).app/Contents/MacOS/opencode-desktop",
+            "~/Applications/OpenCode (Rune).app/Contents/MacOS/opencode-desktop",
+            "%LOCALAPPDATA%/Programs/ai.opencode.desktop/OpenCode.exe",
+            "%LOCALAPPDATA%/Programs/OpenCode/OpenCode.exe",
+            "%LOCALAPPDATA%/OpenCode/OpenCode.exe",
+            "%ProgramFiles%/OpenCode/OpenCode.exe",
+            "/opt/OpenCode/ai.opencode",
+            "/usr/bin/opencode-rune",
+        ],
+    ),
+    ("agent-dsh", &["dsh"]),
+    ("agent-gemini-cli", &["gemini"]),
+    ("agent-agy", &["agy"]),
+    ("agent-copilot-cli", &["copilot"]),
+    ("agent-qwen-cli", &["qwen"]),
+    ("agent-kimi-cli", &["kimi"]),
+    ("agent-kiro-crew", &["kiro-cli"]),
+    ("agent-aider", &["aider"]),
+    ("agent-goose", &["goose"]),
+    ("agent-crush", &["crush"]),
+    (
+        "agent-freehand",
+        &[
+            "freehand",
+            "/Applications/Freehand.app/Contents/MacOS/Freehand",
+            "~/Applications/Freehand.app/Contents/MacOS/Freehand",
+            "%LOCALAPPDATA%/Programs/Freehand/Freehand.exe",
+            "%LOCALAPPDATA%/Programs/freehand-desktop/Freehand.exe",
+            "%ProgramFiles%/Freehand/Freehand.exe",
+            "/opt/Freehand/freehand-desktop",
+        ],
+    ),
+    (
+        "agent-cursor",
+        &[
+            "cursor",
+            "/Applications/Cursor.app/Contents/MacOS/Cursor",
+            "~/Applications/Cursor.app/Contents/MacOS/Cursor",
+            "%LOCALAPPDATA%/Programs/cursor/Cursor.exe",
+            "/opt/Cursor/cursor",
+        ],
+    ),
+    (
+        "agent-trae",
+        &[
+            "trae",
+            "/Applications/Trae.app/Contents/MacOS/Trae",
+            "~/Applications/Trae.app/Contents/MacOS/Trae",
+            "%LOCALAPPDATA%/Programs/Trae/Trae.exe",
+        ],
+    ),
+    (
+        "agent-zed",
+        &[
+            "zed",
+            "/Applications/Zed.app/Contents/MacOS/zed",
+            "~/Applications/Zed.app/Contents/MacOS/zed",
+            "/Applications/Zed Preview.app/Contents/MacOS/zed",
+            "~/Applications/Zed Preview.app/Contents/MacOS/zed",
+        ],
+    ),
+    ("agent-cline", &["cline"]),
+    ("agent-roo", &["roo"]),
 ];
 
 /// Lets an agent use a vendor that speaks another protocol. It asks for no permission.
@@ -130,13 +198,16 @@ impl Live {
         all
     }
 
-    /// Look for agent programs with `find`, which gets their names and returns those it found.
+    /// Look for agent programs with `find`, which gets their names/paths and returns those it found.
     pub fn look_for_agents(&mut self, find: impl FnOnce(&[&str]) -> Vec<String>) {
-        let names = PROGRAMS.map(|(_, program)| program);
+        let names: Vec<&str> = PROGRAMS
+            .iter()
+            .flat_map(|(_, probes)| probes.iter().copied())
+            .collect();
         let there = find(&names);
         self.found = PROGRAMS
             .iter()
-            .filter(|(_, program)| there.iter().any(|t| t == program))
+            .filter(|(_, probes)| probes.iter().any(|p| there.iter().any(|t| t == p)))
             .map(|(plugin, _)| plugin.to_string())
             .collect();
     }
