@@ -451,7 +451,7 @@ function VendorDrawer({
 
   return (
     <Frame
-      pic={<BrandLogo hint={row.name} w={26} marks={marks} />}
+      pic={<BrandLogo hint={row.name} icon={row.icon} w={26} marks={marks} />}
       title={row.name}
       sub={[row.plan, row.fetchState === 'waiting' ? '正在获取模型' : ''].filter(Boolean).join(' · ')}
       foot={
@@ -1029,6 +1029,7 @@ function NewVendorDrawer({
                 icon={
                   <BrandLogo
                     hint={label}
+                    icon={item.kind === 'address' ? null : item.icon}
                     w={22}
                     marks={snapshot.marks}
                     globeFallback={item.kind !== 'ready' && item.isAnyAddress}
@@ -1065,6 +1066,7 @@ function NewVendorDrawer({
       </Button>
       <BrandLogo
         hint={titleLabel}
+        icon={chosen.kind === 'address' ? null : chosen.icon}
         w={24}
         marks={snapshot.marks}
         globeFallback={chosen.kind !== 'ready' && chosen.isAnyAddress}

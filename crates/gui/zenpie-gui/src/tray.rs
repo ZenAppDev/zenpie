@@ -189,14 +189,17 @@ impl TraySummary {
             .enumerate()
             .map(|(idx, v)| {
                 let (mut entry, key) = adapt_vendor_quota(v);
-                entry.icon_svg = lookup_vendor_svg(&snap.marks, v);
+                entry.icon_svg = v.icon.clone().or_else(|| lookup_vendor_svg(&snap.marks, v));
                 (idx, key, entry)
             })
             .collect();
         let local_len = adapted.len();
         for (offset, rq) in snap.remote_quotas.iter().enumerate() {
             let (mut entry, key) = adapt_remote_quota(rq);
-            entry.icon_svg = lookup_svg_by_terms(&snap.marks, &[&rq.plugin, &rq.id, &rq.name]);
+            entry.icon_svg = rq
+                .icon
+                .clone()
+                .or_else(|| lookup_svg_by_terms(&snap.marks, &[&rq.plugin, &rq.id, &rq.name]));
             adapted.push((local_len + offset, key, entry));
         }
 

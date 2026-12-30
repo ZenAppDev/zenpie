@@ -26,6 +26,7 @@ pub struct UiInFlight {
     pub agent_id: String,
     pub agent_name: String,
     pub canonical_id: String,
+    pub agent_icon: Option<String>,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub phase: &'static str,
@@ -66,6 +67,7 @@ pub struct UiTraceRow {
     pub started_at_ms: u64,
     pub agent: String,
     pub canonical_id: String,
+    pub agent_icon: Option<String>,
     pub model: String,
     pub provider: String,
     pub route_name: Option<String>,
@@ -117,6 +119,7 @@ pub struct UiUsagePoint {
 pub struct UiUsageBucket {
     pub key: String,
     pub label: String,
+    pub icon: Option<String>,
     pub requests: u64,
     pub failed_requests: u64,
     pub input_tokens: u64,
@@ -207,6 +210,7 @@ pub struct UiInstalledPlugin {
     pub active: bool,
     pub state_label: String,
     pub has_update: bool,
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -410,15 +414,18 @@ pub fn project_inflight(live: &Live) -> Vec<UiInFlight> {
                 (Some(toks), None) if toks > 0 => compute_tps(toks, elapsed_ms),
                 _ => None,
             };
+            let agent_id = agent_row
+                .map(|a| a.plugin_id.clone())
+                .unwrap_or_else(|| raw_agent.to_string());
+            let agent_icon = live.agent_icon(&agent_id).map(Into::into);
             UiInFlight {
                 request_id: r.request_id.clone(),
-                agent_id: agent_row
-                    .map(|a| a.plugin_id.clone())
-                    .unwrap_or_else(|| raw_agent.to_string()),
+                agent_id,
                 agent_name: agent_row
                     .map(|a| a.name.clone())
                     .unwrap_or_else(|| raw_agent.to_string()),
                 canonical_id,
+                agent_icon,
                 context_window: ctx_index.get(r.model.as_deref()),
                 model: r.model.clone(),
                 provider: r.provider.clone(),
@@ -453,11 +460,11 @@ pub fn project_traces(live: &Live) -> Vec<UiTraceRow> {
     live.traces
         .iter()
         .take(60)
-        .map(|t| project_trace_row(&ctx_index, t))
+        .map(|t| project_trace_row(live, &ctx_index, t))
         .collect()
 }
 
-fn project_trace_row(ctx_index: &ContextWindowIndex<'_>, t: &TraceRow) -> UiTraceRow {
+fn project_trace_row(live: &Live, ctx_index: &ContextWindowIndex<'_>, t: &TraceRow) -> UiTraceRow {
     let model = t
         .served_model
         .as_deref()
@@ -488,11 +495,17 @@ fn project_trace_row(ctx_index: &ContextWindowIndex<'_>, t: &TraceRow) -> UiTrac
             detail: h.detail.clone(),
         })
         .collect::<Vec<_>>();
+    let canonical_id = canonical_agent_id(&t.agent);
+    let agent_icon = live
+        .agent_icon(&t.agent)
+        .or_else(|| live.agent_icon(&canonical_id))
+        .map(Into::into);
     UiTraceRow {
         request_id: t.request_id.clone(),
         started_at_ms: t.started_at_ms,
         agent: t.agent.clone(),
-        canonical_id: canonical_agent_id(&t.agent),
+        canonical_id,
+        agent_icon,
         context_window: ctx_index.get(Some(&model)),
         model,
         provider: t.provider.clone(),
@@ -528,7 +541,10 @@ pub fn project_usage_status(live: &Live) -> Option<UiUsageStatus> {
     })
 }
 
-fn project_buckets(map: &BTreeMap<String, UsageBucketDto>) -> Vec<UiUsageBucket> {
+fn project_buckets(
+    map: &BTreeMap<String, UsageBucketDto>,
+    icon_for: impl Fn(&str, Option<&str>) -> Option<String>,
+) -> Vec<UiUsageBucket> {
     let mut list: Vec<UiUsageBucket> = map
         .iter()
         .map(|(k, b)| {
@@ -540,6 +556,7 @@ fn project_buckets(map: &BTreeMap<String, UsageBucketDto>) -> Vec<UiUsageBucket>
                 .then_some((b.cache_read_tokens as f64 / prompt_total as f64) * 100.0);
             let avg_tps = compute_tps(b.output_tokens + b.reasoning_tokens, b.generation_ms_sum);
             UiUsageBucket {
+                icon: icon_for(k, b.label.as_deref()),
                 key: k.clone(),
                 label: b.label.clone().unwrap_or_else(|| k.clone()),
                 requests: b.requests,
@@ -599,9 +616,13 @@ pub fn project_usage_summary(live: &Live) -> Option<UiUsageSummary> {
         billed_cost_usd: s.billed_cost_usd,
         cache_saved_usd: s.cache_saved_usd,
         timeseries: s.timeseries.iter().map(project_point).collect(),
-        by_agent: project_buckets(&s.by_agent),
-        by_model: project_buckets(&s.by_model),
-        by_provider: project_buckets(&s.by_provider),
+        by_agent: project_buckets(&s.by_agent, |k, _| live.agent_icon(k).map(Into::into)),
+        by_model: project_buckets(&s.by_model, |_, _| None),
+        by_provider: project_buckets(&s.by_provider, |k, label| {
+            live.provider_icon(k)
+                .or_else(|| label.and_then(|l| live.provider_icon(l)))
+                .map(Into::into)
+        }),
     })
 }
 
@@ -712,6 +733,7 @@ pub fn project_plugins(live: &Live) -> Vec<UiInstalledPlugin> {
                 active: p.active,
                 state_label: p.state_label.clone(),
                 has_update,
+                icon: live.icon(&p.id).map(Into::into),
             }
         })
         .collect()

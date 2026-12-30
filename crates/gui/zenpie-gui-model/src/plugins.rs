@@ -319,7 +319,7 @@ impl PluginCenter {
         let gw_plugins = gw_plugins_res.map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
 
         let mut updates: BTreeMap<String, PluginUpdateStatus> = BTreeMap::new();
-        for st in gw_updates_res.map_err(|e| PluginCenterError::Gateway(e.to_string()))? {
+        for st in gw_updates_res.unwrap_or_default() {
             updates.insert(st.id().to_string(), st);
         }
 

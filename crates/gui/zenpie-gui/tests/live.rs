@@ -272,6 +272,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             agent_id: "a1".into(),
             agent_name: "Pi".into(),
             canonical_id: "pi".into(),
+            agent_icon: None,
             model: Some("deepseek/deepseek-v4".into()),
             provider: Some("DeepSeek".into()),
             phase: "thinking",
@@ -290,6 +291,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             agent_id: "a2".into(),
             agent_name: "Claude Code".into(),
             canonical_id: "claude".into(),
+            agent_icon: None,
             model: Some("anthropic/claude-opus-5-6".into()),
             provider: Some("Anthropic".into()),
             phase: "answering",
@@ -308,6 +310,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             agent_id: "a3".into(),
             agent_name: "Codex".into(),
             canonical_id: "codex".into(),
+            agent_icon: None,
             model: Some("openai/gpt-5.3-codex".into()),
             provider: Some("OpenAI".into()),
             phase: "tool",
@@ -326,6 +329,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             agent_id: "a4".into(),
             agent_name: "Gemini CLI".into(),
             canonical_id: "gemini".into(),
+            agent_icon: None,
             model: Some("google/gemini-3.1-pro".into()),
             provider: Some("Google".into()),
             phase: "answering",
@@ -344,6 +348,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             agent_id: "a5".into(),
             agent_name: "OpenCode".into(),
             canonical_id: "opencode".into(),
+            agent_icon: None,
             model: Some("moonshot/kimi-k3".into()),
             provider: Some("Kimi".into()),
             phase: "routing",
@@ -362,6 +367,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             agent_id: "a6".into(),
             agent_name: "Cursor".into(),
             canonical_id: "cursor".into(),
+            agent_icon: None,
             model: Some("anthropic/claude-sonnet-4-6".into()),
             provider: Some("Anthropic".into()),
             phase: "thinking",
@@ -395,6 +401,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
         auth_methods: Vec::new(),
         keyless: false,
         has_settings: false,
+        icon: None,
     };
     let mk_single = |rem: f64, hint: &str| {
         Some(UiQuota {
@@ -522,6 +529,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             started_at_ms: now_ms - 120_000,
             agent: "Codex".into(),
             canonical_id: "codex".into(),
+            agent_icon: None,
             model: "openrouter/gpt-5.3-codex".into(),
             provider: "OpenRouter".into(),
             route_name: Some("coding".into()),
@@ -551,6 +559,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             started_at_ms: now_ms - 15_000,
             agent: "Pi".into(),
             canonical_id: "pi".into(),
+            agent_icon: None,
             model: "deepseek/deepseek-v4".into(),
             provider: "DeepSeek".into(),
             route_name: None,
@@ -647,6 +656,7 @@ fn tray_resvg_rasterizes_plugin_svgs_and_detects_monochrome_tint() {
         auth_methods: Vec::new(),
         keyless: false,
         has_settings: false,
+        icon: None,
     }];
     let tray = TraySummary::from_snapshot_at(&snap, 1_700_000_000_000, UsageRange::Today);
     assert_eq!(tray.vendors[0].icon_svg.as_deref(), Some(color_svg));
@@ -831,6 +841,7 @@ fn quota_adapter_handles_aside_only_clamping_iso_reset_and_used_only() {
         auth_methods: Vec::new(),
         keyless: false,
         has_settings: false,
+        icon: None,
     };
 
     // 1. `aside`-only windows fall back to rendering aside windows, clamping out-of-range values
@@ -1541,4 +1552,267 @@ fn workspace_switch_clears_quotas_and_gateway_ota_and_filters_active_remote_node
     assert_eq!(snap.remote_quotas.len(), 1);
     assert_eq!(snap.remote_quotas[0].node_id, "gpu-box");
     assert_eq!(snap.remote_quotas[0].quota.used, Some(30.0));
+}
+
+#[test]
+fn locally_installed_plugin_icons_flow_through_snapshot_and_beat_catalog_icons() {
+    use std::collections::BTreeMap;
+    use zenpie_api::{
+        PoolKeyStatus, PoolStatus, ProviderDescriptorInfo, RequestTrace, UsageBucketDto,
+        UsageSummaryDto,
+    };
+    use zenpie_gui::snapshot::{UiAddable, UiSnapshot};
+    use zenpie_gui_model::federation::trace_row;
+    use zenpie_gui_model::plugins::{
+        InstalledPluginRow, LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
+    };
+
+    let local_tencent_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#006EFF"/></svg>"##;
+    let catalog_tencent_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#999999"/></svg>"##;
+    let custom_corp_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="20" height="20" fill="#12AA55"/></svg>"##;
+    let custom_addr_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" fill="currentColor"/></svg>"##;
+    let local_agent_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><polygon points="12,2 22,20 2,20" fill="#E6532C"/></svg>"##;
+
+    let mut live = Live::default();
+    let mut local_icons = BTreeMap::new();
+    local_icons.insert("provider-tencent".into(), local_tencent_svg.into());
+    local_icons.insert("acme-llm".into(), custom_corp_svg.into());
+    local_icons.insert("provider-custom".into(), custom_addr_svg.into());
+    local_icons.insert("agent-mybot".into(), local_agent_svg.into());
+
+    let mk_installed = |id: &str, name: &str, slot: &str, host: PluginHost| InstalledPluginRow {
+        id: id.into(),
+        name: name.into(),
+        version: "0.1.0".into(),
+        kind: "wasm".into(),
+        slots: vec![slot.into()],
+        host,
+        source: "local".into(),
+        enabled: true,
+        active: true,
+        state_label: "已激活".into(),
+        sha256: None,
+        update: None,
+        can_rollback: false,
+        pinned: false,
+        pending_reasons: Vec::new(),
+        capabilities: Default::default(),
+    };
+
+    live.receive(Update::LocalPlugins(LocalPluginsSnapshot {
+        installed: vec![
+            mk_installed(
+                "provider-tencent",
+                "腾讯云 TokenHub",
+                "provider",
+                PluginHost::Gateway,
+            ),
+            mk_installed(
+                "acme-llm",
+                "阿克梅内网模型",
+                "provider",
+                PluginHost::Gateway,
+            ),
+            mk_installed(
+                "provider-custom",
+                "自定义模型接口",
+                "provider",
+                PluginHost::Gateway,
+            ),
+            mk_installed("agent-mybot", "MyBot", "agent", PluginHost::Local),
+        ],
+        update_count: 0,
+        descriptions: BTreeMap::new(),
+        icons: local_icons,
+    }));
+
+    // Remote catalog icons arriving AFTER LocalPlugins must NOT overwrite local plugin icons.
+    let mut catalog_icons = BTreeMap::new();
+    catalog_icons.insert("provider-tencent".into(), catalog_tencent_svg.into());
+    live.receive(Update::RemoteCatalog(RemoteCatalogSnapshot {
+        icons: catalog_icons.clone(),
+        ..Default::default()
+    }));
+    live.receive(Update::CatalogIcons(catalog_icons));
+
+    live.receive(Update::Providers(vec![
+        ProviderDescriptorInfo {
+            plugin_id: "provider-tencent".into(),
+            provider_id: "tokenhub".into(),
+            name: "腾讯云 TokenHub".into(),
+            plugin_name: "腾讯云 TokenHub".into(),
+            ..Default::default()
+        },
+        ProviderDescriptorInfo {
+            plugin_id: "acme-llm".into(),
+            provider_id: "acme-prod".into(),
+            name: "阿克梅内网模型".into(),
+            plugin_name: "阿克梅内网模型".into(),
+            ..Default::default()
+        },
+    ]));
+    live.receive(Update::KeyPools(vec![PoolStatus {
+        plugin: "provider-tencent".into(),
+        pool: "tokenhub".into(),
+        strategy: "priority".into(),
+        keys: vec![PoolKeyStatus {
+            id: 1,
+            label: "default".into(),
+            masked: "sk-****".into(),
+            health: "healthy".into(),
+            weight: 1,
+            priority: 0,
+            cooldown_secs: None,
+        }],
+    }]));
+    live.receive(Update::DetailedModels(vec![InferenceModelItem {
+        id: "tokenhub/hunyuan-turbo".into(),
+        owned_by: "Tencent".into(),
+        protocols: vec!["openai".into()],
+        providers: vec![ModelProviderOrigin {
+            plugin: "provider-tencent".into(),
+            provider: "tokenhub".into(),
+            label: "腾讯云 TokenHub".into(),
+        }],
+        ..Default::default()
+    }]));
+    live.receive(Update::Agents(vec![LiveAgentRow {
+        plugin_id: "agent-mybot".into(),
+        name: "MyBot".into(),
+        version: "0.1.0".into(),
+        active: true,
+        detected: true,
+        binary_path: None,
+        last_snapshot: None,
+        rules_support: Default::default(),
+        private_state: Default::default(),
+        policy: AgentSyncPolicy::default(),
+        launch_status: None,
+        capabilities: Default::default(),
+    }]));
+    live.receive(Update::InFlightSnapshot(vec![InFlightRequest {
+        request_id: "req-mybot".into(),
+        agent: Some("mybot".into()),
+        model: Some("tokenhub/hunyuan-turbo".into()),
+        provider: Some("tokenhub".into()),
+        phase: RequestPhase::Answering,
+        ..Default::default()
+    }]));
+    live.receive(Update::Traces(vec![trace_row(
+        &RequestTrace {
+            request_id: "tr-mybot".into(),
+            agent: Some("mybot".into()),
+            provider: Some("tokenhub".into()),
+            status: 200,
+            ..Default::default()
+        },
+        &[],
+    )]));
+    let mut by_agent = BTreeMap::new();
+    by_agent.insert(
+        "mybot".into(),
+        UsageBucketDto {
+            requests: 2,
+            input_tokens: 100,
+            output_tokens: 50,
+            ..Default::default()
+        },
+    );
+    let mut by_provider = BTreeMap::new();
+    by_provider.insert(
+        "tokenhub".into(),
+        UsageBucketDto {
+            requests: 2,
+            input_tokens: 100,
+            output_tokens: 50,
+            ..Default::default()
+        },
+    );
+    live.receive(Update::UsageSummary(UsageSummaryDto {
+        available: true,
+        range: "today".into(),
+        requests: 2,
+        by_agent,
+        by_provider,
+        ..Default::default()
+    }));
+
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+
+    // 1. Local plugin icon wins over remote catalog icon for provider-tencent.
+    assert_eq!(live.icon("provider-tencent"), Some(local_tencent_svg));
+    assert_eq!(
+        snap.marks.get("tencent").map(String::as_str),
+        Some(local_tencent_svg)
+    );
+    assert_eq!(
+        snap.marks.get("tokenhub").map(String::as_str),
+        Some(local_tencent_svg)
+    );
+    assert_eq!(
+        snap.marks.get("腾讯云 tokenhub").map(String::as_str),
+        Some(local_tencent_svg)
+    );
+
+    // 2. Non-`provider-` local provider plugin is indexed in marks and addable.
+    assert_eq!(
+        snap.marks.get("acme-llm").map(String::as_str),
+        Some(custom_corp_svg)
+    );
+    assert_eq!(
+        snap.marks.get("acme-prod").map(String::as_str),
+        Some(custom_corp_svg)
+    );
+    assert_eq!(
+        snap.marks.get("阿克梅内网模型").map(String::as_str),
+        Some(custom_corp_svg)
+    );
+
+    // 3. provider-custom does NOT pollute vendor marks, but DOES appear in installed plugins list.
+    assert!(!snap.marks.contains_key("provider-custom"));
+    assert!(!snap.marks.contains_key("custom"));
+    assert_eq!(
+        snap.plugins
+            .iter()
+            .find(|p| p.id == "provider-custom")
+            .and_then(|p| p.icon.as_deref()),
+        Some(custom_addr_svg)
+    );
+
+    // 4. Direct icon fields on UiVendorRow, UiAddable::Ready, UiVendorRef, UiInstalledPlugin.
+    assert_eq!(snap.vendors[0].icon.as_deref(), Some(local_tencent_svg));
+    assert_eq!(
+        snap.choice_vendors[0].icon.as_deref(),
+        Some(local_tencent_svg)
+    );
+    let acme_addable = snap
+        .addable
+        .iter()
+        .find(|a| matches!(a, UiAddable::Ready { plugin, .. } if plugin == "acme-llm"))
+        .expect("acme-llm in addable");
+    match acme_addable {
+        UiAddable::Ready { icon, .. } => assert_eq!(icon.as_deref(), Some(custom_corp_svg)),
+        _ => unreachable!(),
+    }
+
+    // 5. Local agent icon flows to UiAgent, UiInFlight, UiTraceRow, UiUsageBucket, and UiInstalledPlugin.
+    assert_eq!(snap.agents[0].icon.as_deref(), Some(local_agent_svg));
+    assert_eq!(
+        snap.inflight[0].agent_icon.as_deref(),
+        Some(local_agent_svg)
+    );
+    assert_eq!(snap.traces[0].agent_icon.as_deref(), Some(local_agent_svg));
+    let usage = snap.usage_summary.expect("usage summary");
+    assert_eq!(usage.by_agent[0].icon.as_deref(), Some(local_agent_svg));
+    assert_eq!(
+        usage.by_provider[0].icon.as_deref(),
+        Some(local_tencent_svg)
+    );
+    assert_eq!(
+        snap.plugins
+            .iter()
+            .find(|p| p.id == "agent-mybot")
+            .and_then(|p| p.icon.as_deref()),
+        Some(local_agent_svg)
+    );
 }

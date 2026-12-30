@@ -78,7 +78,7 @@ function InFlightRow({ item, compact }: { item: UiInFlight; compact: boolean }) 
     >
       <div className="flex min-w-0 items-center gap-3">
         <span className="grid w-[44px] shrink-0 place-items-center">
-          <AgentPic id={item.canonicalId} icon={null} w={compact ? 24 : 28} s={item.phase} stage />
+          <AgentPic id={item.canonicalId} icon={item.agentIcon ?? null} w={compact ? 24 : 28} s={item.phase} stage />
         </span>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -185,7 +185,7 @@ function TraceItem({
 
         <span className="flex min-w-0 items-center gap-2">
           <span className="grid w-5 shrink-0 place-items-center">
-            <AgentPic id={trace.canonicalId} icon={null} w={18} s={failed ? 'failed' : 'idle'} />
+            <AgentPic id={trace.canonicalId} icon={trace.agentIcon ?? null} w={18} s={failed ? 'failed' : 'idle'} />
           </span>
           <span className="min-w-0 flex-1">
             <span className="block truncate font-mono text-[12.5px] font-medium text-foreground" title={trace.model}>

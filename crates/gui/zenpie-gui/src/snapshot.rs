@@ -110,6 +110,7 @@ pub struct UiChoice {
 pub struct UiVendorRef {
     pub id: String,
     pub name: String,
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -166,6 +167,7 @@ pub struct UiVendorRow {
     pub auth_methods: Vec<UiAuthMethod>,
     pub keyless: bool,
     pub has_settings: bool,
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -189,12 +191,14 @@ pub enum UiAddable {
         name: String,
         paused: bool,
         is_any_address: bool,
+        icon: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Ready {
         plugin: String,
         name: String,
         plans: Vec<UiPlan>,
+        icon: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Address {
@@ -285,6 +289,7 @@ pub struct UiRemoteQuotaRow {
     pub id: String,
     pub name: String,
     pub quota: UiQuota,
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -385,9 +390,18 @@ impl UiSnapshot {
         let choice_vendors = live
             .vendors()
             .into_iter()
-            .map(|v| UiVendorRef {
-                id: v.id.clone(),
-                name: v.name.clone(),
+            .map(|v| {
+                let icon = vendor_rows
+                    .iter()
+                    .find(|row| row.at.id == v.id && row.address.is_none())
+                    .and_then(|row| live.vendor_icon(&row.at.plugin))
+                    .or_else(|| live.provider_icon(&v.id))
+                    .map(Into::into);
+                UiVendorRef {
+                    id: v.id.clone(),
+                    name: v.name.clone(),
+                    icon,
+                }
             })
             .collect();
         let vendors = vendor_rows
@@ -397,7 +411,7 @@ impl UiSnapshot {
         let remote_quotas = live
             .remote_quota_rows()
             .into_iter()
-            .map(project_remote_quota)
+            .map(|row| project_remote_quota(live, row))
             .collect();
         let active_remote_id = live.workspace_active.remote_id();
         let remote_quota_nodes = live
@@ -411,8 +425,12 @@ impl UiSnapshot {
                 error: n.error.clone(),
             })
             .collect();
-        let addable = live.addable("").into_iter().map(project_addable).collect();
-        let any_address = live.any_address().map(project_addable);
+        let addable = live
+            .addable("")
+            .into_iter()
+            .map(|item| project_addable(live, item))
+            .collect();
+        let any_address = live.any_address().map(|item| project_addable(live, item));
         let getting = live.getting.as_ref().map(|g| UiGetting {
             id: g.id().to_string(),
             needs: g
@@ -672,7 +690,11 @@ fn project_quota(q: &Quota) -> UiQuota {
     }
 }
 
-fn project_remote_quota(row: RemoteQuotaRow) -> UiRemoteQuotaRow {
+fn project_remote_quota(live: &Live, row: RemoteQuotaRow) -> UiRemoteQuotaRow {
+    let icon = live
+        .vendor_icon(&row.plugin)
+        .or_else(|| live.provider_icon(&row.id))
+        .map(Into::into);
     UiRemoteQuotaRow {
         node_id: row.node_id,
         node_name: row.node_name,
@@ -680,6 +702,7 @@ fn project_remote_quota(row: RemoteQuotaRow) -> UiRemoteQuotaRow {
         id: row.id,
         name: row.name,
         quota: project_quota(&row.quota),
+        icon,
     }
 }
 
@@ -735,13 +758,23 @@ fn project_vendor(live: &Live, row: &VendorRow) -> UiVendorRow {
         auth_methods: project_auth_methods(&row.auth_methods),
         keyless: row.keyless,
         has_settings: row.has_settings,
+        icon: row
+            .address
+            .is_none()
+            .then(|| live.vendor_icon(&row.at.plugin))
+            .flatten()
+            .map(Into::into),
     }
 }
 
-fn project_addable(item: Addable) -> UiAddable {
+fn project_addable(live: &Live, item: Addable) -> UiAddable {
     let is_any_address = item.is_any_address();
     match item {
         Addable::Plugin(p) => UiAddable::Plugin {
+            icon: (!is_any_address)
+                .then(|| live.vendor_icon(&p.id))
+                .flatten()
+                .map(Into::into),
             id: p.id,
             name: p.name,
             paused: p.paused,
@@ -752,6 +785,7 @@ fn project_addable(item: Addable) -> UiAddable {
             name,
             plans,
         } => UiAddable::Ready {
+            icon: live.vendor_icon(&plugin).map(Into::into),
             plugin,
             name,
             plans: plans

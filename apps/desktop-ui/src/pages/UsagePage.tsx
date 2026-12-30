@@ -348,9 +348,9 @@ function BreakdownTable({
               >
                 <div className="flex min-w-0 items-center gap-2.5">
                   {kind === 'agent' ? (
-                    <AgentPic id={r.key} icon={null} w={20} s="idle" />
+                    <AgentPic id={r.key} icon={r.icon ?? null} w={20} s="idle" />
                   ) : (
-                    <BrandLogo hint={r.key} w={17} marks={marks} />
+                    <BrandLogo hint={r.key} icon={kind === 'provider' ? r.icon : null} w={17} marks={marks} />
                   )}
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium text-foreground" title={r.label}>
@@ -514,7 +514,7 @@ export function UsagePage({
             return (
               <div key={`${v.plugin}:${v.id}`} className="flex items-start gap-3 rounded-xl border px-3.5 py-3">
                 <span className="mt-0.5 shrink-0">
-                  <BrandLogo hint={v.name} w={19} marks={snapshot.marks} />
+                  <BrandLogo hint={v.name} icon={v.icon} w={19} marks={snapshot.marks} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-2">
@@ -571,7 +571,7 @@ export function UsagePage({
                 className="flex items-start gap-3 rounded-xl border px-3.5 py-3"
               >
                 <span className="mt-0.5 shrink-0">
-                  <BrandLogo hint={rq.name} w={19} marks={snapshot.marks} />
+                  <BrandLogo hint={rq.name} icon={rq.icon} w={19} marks={snapshot.marks} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-2">

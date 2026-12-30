@@ -103,8 +103,10 @@ pub struct Live {
     /// Programs found on this machine, by the plugin that would look after them.
     found: BTreeSet<String>,
     pub index_loading: bool,
-    /// One SVG mark for each plugin.
-    icons: BTreeMap<String, String>,
+    /// SVG marks from locally installed plugins (always take precedence over catalog icons).
+    local_icons: BTreeMap<String, String>,
+    /// SVG marks from remote plugin catalogs.
+    catalog_icons: BTreeMap<String, String>,
     pub getting: Option<Getting>,
     last_request: u64,
     asked: BTreeSet<String>,
@@ -219,6 +221,8 @@ impl Live {
                     self.quotas.clear();
                     self.remote_quota_nodes.clear();
                     self.gateway_ota = None;
+                    self.local_icons.clear();
+                    self.catalog_icons.clear();
                 }
             }
             Update::RemoteProbeTesting(testing) => self.remote_probe_testing = testing,
@@ -288,7 +292,7 @@ impl Live {
                     self.address_plugin = None;
                 }
                 self.installed = plugins.installed;
-                self.icons.extend(plugins.icons);
+                self.local_icons = plugins.icons;
             }
             Update::PluginUiLoaded {
                 plugin_id,
@@ -304,9 +308,11 @@ impl Live {
             }
             Update::RemoteCatalog(index) => {
                 self.offered = index.catalog;
-                self.icons.extend(index.icons);
+                if !index.icons.is_empty() {
+                    self.catalog_icons = index.icons;
+                }
             }
-            Update::CatalogIcons(icons) => self.icons.extend(icons),
+            Update::CatalogIcons(icons) => self.catalog_icons = icons,
             Update::CatalogSyncing(busy) => self.index_loading = busy,
             Update::InstallPreviewReady { request_id, dialog } => {
                 self.previewed(request_id, Ok(dialog));
