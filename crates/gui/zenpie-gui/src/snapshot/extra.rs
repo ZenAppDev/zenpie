@@ -13,7 +13,7 @@ use zenpie_gui_model::local_gateway::LocalGatewayAvailability;
 use zenpie_gui_model::matrix::canonical_agent_id;
 use zenpie_gui_model::plugins::PluginHost;
 use zenpie_gui_model::session::{OtaSnapshot, WorkspaceTarget};
-use zenpie_x::ota::UpdateState;
+use zenpie_x::ota::{UpdateChannel, UpdateState};
 
 use crate::live::{Live, phase_text};
 
@@ -325,6 +325,17 @@ pub struct UiOtaComponentState {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UiOtaPrefs {
+    pub channel: &'static str,
+    pub auto_check: bool,
+    pub auto_download: bool,
+    pub auto_apply: bool,
+    pub auto_update_plugins: bool,
+    pub auto_update_skills: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UiOtaState {
     pub current_version: String,
     pub state: &'static str,
@@ -335,6 +346,7 @@ pub struct UiOtaState {
     pub auto_disabled: bool,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
+    pub prefs: UiOtaPrefs,
     pub gui: UiOtaComponentState,
     pub gateway: UiOtaComponentState,
 }
@@ -973,6 +985,23 @@ pub fn project_ota(live: &Live) -> UiOtaState {
     } else {
         &gui
     };
+    let raw_prefs = live
+        .gui_ota
+        .as_ref()
+        .or(live.gateway_ota.as_ref())
+        .map(|o| o.prefs.clone())
+        .unwrap_or_default();
+    let prefs = UiOtaPrefs {
+        channel: match raw_prefs.channel {
+            UpdateChannel::Prerelease => "prerelease",
+            UpdateChannel::Stable => "stable",
+        },
+        auto_check: raw_prefs.auto_check,
+        auto_download: raw_prefs.auto_download,
+        auto_apply: raw_prefs.auto_apply_when_idle,
+        auto_update_plugins: raw_prefs.auto_update_plugins,
+        auto_update_skills: raw_prefs.auto_update_skills,
+    };
     UiOtaState {
         current_version: gui_version,
         state: primary.state,
@@ -987,6 +1016,7 @@ pub fn project_ota(live: &Live) -> UiOtaState {
         auto_disabled: gui.auto_disabled && gateway.auto_disabled,
         downloaded_bytes: primary.downloaded_bytes,
         total_bytes: primary.total_bytes,
+        prefs,
         gui,
         gateway,
     }

@@ -220,6 +220,10 @@ impl GuiOtaManager {
         Self::snapshot_from(&driver)
     }
 
+    pub fn can_auto_attempt(&self, version: &str) -> bool {
+        self.lock_driver().can_auto_attempt(version)
+    }
+
     fn snapshot_from(driver: &OtaDriver) -> OtaSnapshot {
         let state = state_from_driver(driver);
         let topbar_hint = hint_for_state(&state, "客户端");

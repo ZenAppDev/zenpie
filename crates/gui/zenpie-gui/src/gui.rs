@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::app_actor::{
@@ -25,6 +25,8 @@ struct AddAddressResult {
     snapshot: UiSnapshot,
 }
 
+struct InitialPage(Mutex<Option<String>>);
+
 fn env_flag(name: &str) -> bool {
     std::env::var(name)
         .ok()
@@ -32,11 +34,20 @@ fn env_flag(name: &str) -> bool {
 }
 
 #[tauri::command]
-fn ui_ready(window: tauri::WebviewWindow, actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
+fn ui_ready(
+    window: tauri::WebviewWindow,
+    actor: State<'_, Arc<AppActor>>,
+    initial_page: State<'_, InitialPage>,
+) -> UiSnapshot {
     let no_focus = env_flag("ZENPIE_NO_FOCUS");
     let _ = window.show();
     if !no_focus {
         let _ = window.set_focus();
+    }
+    if let Some(page) = initial_page.0.lock().ok().and_then(|mut slot| slot.take()) {
+        let _ = window
+            .app_handle()
+            .emit("zenpie:navigate", serde_json::json!({ "page": page }));
     }
     #[cfg(debug_assertions)]
     if let Ok(script_path) = std::env::var("ZENPIE_VERIFY_SCRIPT")
@@ -624,6 +635,26 @@ fn ota_check(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
 }
 
 #[tauri::command]
+fn ota_set_prefs(
+    actor: State<'_, Arc<AppActor>>,
+    channel: Option<String>,
+    auto_check: Option<bool>,
+    auto_download: Option<bool>,
+    auto_apply: Option<bool>,
+    auto_update_plugins: Option<bool>,
+    auto_update_skills: Option<bool>,
+) -> UiSnapshot {
+    actor.ota_set_prefs(
+        channel.as_deref(),
+        auto_check,
+        auto_download,
+        auto_apply,
+        auto_update_plugins,
+        auto_update_skills,
+    )
+}
+
+#[tauri::command]
 fn ota_download(
     actor: State<'_, Arc<AppActor>>,
     target: Option<String>,
@@ -902,8 +933,6 @@ async fn verify_capture_png(
 }
 
 pub fn run_window(options: crate::GuiStartOptions) {
-    use tauri::Emitter;
-
     #[cfg(windows)]
     crate::host::win_shell::register_shortcut_backends();
 
@@ -1034,6 +1063,7 @@ pub fn run_window(options: crate::GuiStartOptions) {
                 workspace_probe_remote,
                 workspace_connect_remote,
                 ota_check,
+                ota_set_prefs,
                 ota_download,
                 ota_apply,
                 install_local_gateway,
@@ -1075,6 +1105,7 @@ pub fn run_window(options: crate::GuiStartOptions) {
             instance_release.clone(),
         );
         app.manage(Arc::clone(&actor));
+        app.manage(InitialPage(Mutex::new(initial_page)));
 
         let no_focus = env_flag("ZENPIE_NO_FOCUS");
         let is_dark = theme_opt
@@ -1118,14 +1149,6 @@ pub fn run_window(options: crate::GuiStartOptions) {
                 app_handle.exit(0);
             }
         });
-
-        if let Some(page) = initial_page {
-            let nav_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(120)).await;
-                let _ = nav_handle.emit("zenpie:navigate", serde_json::json!({ "page": page }));
-            });
-        }
 
         let ipc_handle = app.handle().clone();
         let ipc_window = window.clone();
