@@ -186,7 +186,15 @@ jobs:
 
   release-publish:
     needs: [release-plan, release-tag, release-desktop, release-gateway, release-docker]
-    if: needs.release-plan.outputs.release == 'true'
+    if: >-
+      always()
+      && !cancelled()
+      && needs.release-plan.result == 'success'
+      && needs.release-plan.outputs.release == 'true'
+      && needs.release-tag.result == 'success'
+      && (needs.release-desktop.result == 'success' || (needs.release-plan.outputs.build_desktop != 'true' && needs.release-desktop.result == 'skipped'))
+      && (needs.release-gateway.result == 'success' || (needs.release-plan.outputs.build_gateway != 'true' && needs.release-gateway.result == 'skipped'))
+      && (needs.release-docker.result == 'success' || (needs.release-plan.outputs.build_docker != 'true' && needs.release-docker.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write

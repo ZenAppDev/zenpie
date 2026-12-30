@@ -250,14 +250,14 @@ impl SyncWorker {
 
     async fn initialize(&mut self, ensure_daemon_on_start: bool, daemon_preexisting: bool) {
         if ensure_daemon_on_start && !daemon_preexisting {
-            if let Some(conn) = probe_local_admin(&self.dirs).await {
-                self.admin = Some(conn);
-                self.owned_daemon = false;
-            } else if let Some(bin) = find_daemon_binary(&self.dirs)
+            if let Some(bin) = find_daemon_binary(&self.dirs)
                 && let Ok(ctl) = DaemonCtl::start(&DaemonOptions::new(bin)).await
             {
                 self.owned_daemon = !ctl.attached();
                 self.admin = Some((ctl.admin().clone(), compact_host_port(ctl.inference_url())));
+            } else if let Some(conn) = probe_local_admin(&self.dirs).await {
+                self.admin = Some(conn);
+                self.owned_daemon = false;
             } else {
                 self.owned_daemon = false;
             }
