@@ -3,7 +3,7 @@
     reason = "Windows 原生系统托盘直接调用 Shell_NotifyIconW 与弹出菜单，实现轻量常驻托盘并按需拉起 zenpie-gui"
 )]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
@@ -17,13 +17,13 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, IDI_APPLICATION, LoadIconW,
-    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_CONTEXTMENU,
-    WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+    WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use super::process_link::{open_main_window_async, quit_gui_async};
 use super::single_instance::{TrayCommand, acquire_tray_instance};
@@ -31,7 +31,13 @@ use super::single_instance::{TrayCommand, acquire_tray_instance};
 const TRAY_MSG: u32 = WM_APP + 1;
 const WM_TRAY_IPC_WAKE: u32 = WM_APP + 2;
 const CMD_OPEN: usize = 1001;
-const CMD_QUIT_ALL: usize = 1002;
+const CMD_LIVE: usize = 1002;
+const CMD_CHECK_UPDATE: usize = 1003;
+const CMD_SETTINGS: usize = 1004;
+const CMD_RESTART_GATEWAY: usize = 1005;
+const CMD_OPEN_LOGS: usize = 1006;
+const CMD_QUIT_GUI: usize = 1007;
+const CMD_QUIT_ALL: usize = 1008;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -39,10 +45,55 @@ static TASKBAR_CREATED_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::At
 
 struct TrayCtx {
     home: Option<PathBuf>,
-    runtime: PathBuf,
+    dirs: zenpie_x::dirs::Dirs,
     hicon: HICON,
     owns_icon: bool,
     cmd_rx: UnboundedReceiver<TrayCommand>,
+}
+
+fn wide_null(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn is_local_gateway_running(state_dir: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(state_dir.join("running.json")) else {
+        return false;
+    };
+    let Ok(val) = zenpie_x::json::from_slice::<zenpie_x::json::Value>(&bytes) else {
+        return false;
+    };
+    val.get("pid")
+        .and_then(zenpie_x::json::Value::as_u64)
+        .and_then(|p| u32::try_from(p).ok())
+        .is_some_and(zenpie_x::ota::replace::is_pid_alive)
+}
+
+fn restart_local_gateway_async(dirs: zenpie_x::dirs::Dirs, home: Option<PathBuf>) {
+    let _ = std::thread::Builder::new()
+        .name("zenpie-tray-restart-gw".into())
+        .spawn(move || {
+            let _ = zenpie_gui_model::daemonctl::stop_local_daemon_blocking(
+                &dirs.runtime,
+                None,
+                Duration::from_secs(5),
+            );
+            if let Some(bin) = zenpie_gui_model::daemonctl::DaemonCtl::locate_binary(&dirs, None) {
+                let mut opts = zenpie_gui_model::daemonctl::DaemonOptions::new(bin);
+                opts.home = home;
+                let _ = zenpie_gui_model::daemonctl::block_on_current_thread(
+                    zenpie_gui_model::daemonctl::DaemonCtl::start(&opts),
+                );
+            }
+        });
+}
+
+fn open_logs_async(logs_dir: PathBuf) {
+    let _ = std::thread::Builder::new()
+        .name("zenpie-tray-open-logs".into())
+        .spawn(move || {
+            let _ = std::fs::create_dir_all(&logs_dir);
+            let _ = zenpie_x::process::open_path_in_file_manager(&logs_dir);
+        });
 }
 
 fn fill_tip(buf: &mut [u16; 128], tip: &str) {
@@ -123,13 +174,44 @@ fn delete_notify_icon(hwnd: HWND) {
     }
 }
 
-fn show_context_menu(hwnd: HWND) -> usize {
+fn show_context_menu(hwnd: HWND, gateway_running: bool) -> usize {
+    let header_text = if gateway_running {
+        concat!("ZenPie v", env!("CARGO_PKG_VERSION"), "  ·  网关运行中")
+    } else {
+        concat!("ZenPie v", env!("CARGO_PKG_VERSION"), "  ·  网关未运行")
+    };
+    let header_wide = wide_null(header_text);
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
         };
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | MF_GRAYED,
+            0,
+            PCWSTR::from_raw(header_wide.as_ptr()),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("打开 ZenPie"));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT_ALL, w!("退出 ZenPie"));
+        let _ = SetMenuDefaultItem(menu, CMD_OPEN as u32, 0);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_LIVE, w!("实时流量"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, w!("检查更新…"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("本机设置…"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_RESTART_GATEWAY,
+            if gateway_running {
+                w!("重启后台网关")
+            } else {
+                w!("启动后台网关")
+            },
+        );
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_LOGS, w!("打开日志目录"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT_GUI, w!("仅关闭主窗口"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT_ALL, w!("完全退出 ZenPie"));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
@@ -206,39 +288,78 @@ unsafe extern "system" fn wnd_proc(
                     WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_SELECT | NIN_KEYSELECT => {
                         open_main_window_async(
                             ctx.home.clone(),
-                            ctx.runtime.clone(),
+                            ctx.dirs.runtime.clone(),
                             None,
                             None,
                             None,
                         );
                     }
-                    WM_RBUTTONUP | WM_CONTEXTMENU => match show_context_menu(hwnd) {
-                        CMD_OPEN => {
-                            open_main_window_async(
-                                ctx.home.clone(),
-                                ctx.runtime.clone(),
-                                None,
-                                None,
-                                None,
-                            );
-                        }
-                        CMD_QUIT_ALL => {
-                            quit_gui_async(ctx.runtime.clone());
-                            let rt = ctx.runtime.clone();
-                            let _ = std::thread::spawn(move || {
-                                let _ = zenpie_gui_model::daemonctl::stop_local_daemon_blocking(
-                                    &rt,
+                    WM_RBUTTONUP | WM_CONTEXTMENU => {
+                        let gw_running = is_local_gateway_running(&ctx.dirs.state);
+                        match show_context_menu(hwnd, gw_running) {
+                            CMD_OPEN => {
+                                open_main_window_async(
+                                    ctx.home.clone(),
+                                    ctx.dirs.runtime.clone(),
                                     None,
-                                    Duration::from_secs(5),
+                                    None,
+                                    None,
                                 );
-                            });
-                            delete_notify_icon(hwnd);
-                            unsafe {
-                                let _ = DestroyWindow(hwnd);
                             }
+                            CMD_LIVE => {
+                                open_main_window_async(
+                                    ctx.home.clone(),
+                                    ctx.dirs.runtime.clone(),
+                                    Some("live".into()),
+                                    None,
+                                    None,
+                                );
+                            }
+                            CMD_CHECK_UPDATE => {
+                                open_main_window_async(
+                                    ctx.home.clone(),
+                                    ctx.dirs.runtime.clone(),
+                                    Some("update".into()),
+                                    None,
+                                    None,
+                                );
+                            }
+                            CMD_SETTINGS => {
+                                open_main_window_async(
+                                    ctx.home.clone(),
+                                    ctx.dirs.runtime.clone(),
+                                    Some("settings:general".into()),
+                                    None,
+                                    None,
+                                );
+                            }
+                            CMD_RESTART_GATEWAY => {
+                                restart_local_gateway_async(ctx.dirs.clone(), ctx.home.clone());
+                            }
+                            CMD_OPEN_LOGS => {
+                                open_logs_async(ctx.dirs.logs.clone());
+                            }
+                            CMD_QUIT_GUI => {
+                                quit_gui_async(ctx.dirs.runtime.clone());
+                            }
+                            CMD_QUIT_ALL => {
+                                quit_gui_async(ctx.dirs.runtime.clone());
+                                let rt = ctx.dirs.runtime.clone();
+                                let _ = std::thread::spawn(move || {
+                                    let _ = zenpie_gui_model::daemonctl::stop_local_daemon_blocking(
+                                        &rt,
+                                        None,
+                                        Duration::from_secs(5),
+                                    );
+                                });
+                                delete_notify_icon(hwnd);
+                                unsafe {
+                                    let _ = DestroyWindow(hwnd);
+                                }
+                            }
+                            _ => {}
                         }
-                        _ => {}
-                    },
+                    }
                     _ => {}
                 }
             }
@@ -347,7 +468,7 @@ pub(crate) fn run_windows_tray(home: Option<PathBuf>) {
 
     let mut ctx = Box::new(TrayCtx {
         home,
-        runtime: dirs.runtime.clone(),
+        dirs,
         hicon,
         owns_icon,
         cmd_rx,

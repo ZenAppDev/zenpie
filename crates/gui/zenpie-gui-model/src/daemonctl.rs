@@ -21,7 +21,9 @@ use self::lifecycle::{
     wait_for_ports_or_daemon_before_spawn, wait_for_starting_daemon,
     wait_graceful_or_force_terminate,
 };
-pub use self::lifecycle::{stop_local_daemon_blocking, stop_running_daemon};
+pub use self::lifecycle::{
+    block_on_current_thread, stop_local_daemon_blocking, stop_running_daemon,
+};
 pub use self::version::{
     VersionAlignmentDecision, normalize_version, probe_binary_version_blocking,
 };

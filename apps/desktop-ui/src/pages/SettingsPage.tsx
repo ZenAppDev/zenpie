@@ -13,7 +13,7 @@ import { Button } from '@/components/panelui/button';
 import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { Line, Notice, Seg, Sub } from '../components/shared';
-import type { UiSnapshot } from '../types';
+import type { UiOtaComponentState, UiOtaPrefs, UiSnapshot } from '../types';
 
 export type SettingsSection = 'plugins' | 'network' | 'sync' | 'general';
 
@@ -651,6 +651,126 @@ function SyncSection({
   );
 }
 
+function UpdateComponentRow({
+  title,
+  version,
+  emptyVersionLabel,
+  comp,
+  primaryAction,
+  actionTestId,
+  onDownload,
+  onApply,
+  onRetry,
+}: {
+  title: string;
+  version: string | null;
+  emptyVersionLabel?: string;
+  comp?: UiOtaComponentState;
+  primaryAction: boolean;
+  actionTestId?: string;
+  onDownload: () => void;
+  onApply: () => void;
+  onRetry: () => void;
+}) {
+  const state = comp?.state ?? 'idle';
+  const pct =
+    comp && comp.totalBytes && comp.totalBytes > 0
+      ? Math.min(100, Math.round((comp.downloadedBytes / comp.totalBytes) * 100))
+      : null;
+  const targetVer = comp?.readyVersion ?? comp?.availableVersion ?? '';
+
+  return (
+    <div className="flex min-h-14 items-center justify-between gap-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">{title}</span>
+          <span className="font-mono text-[12px] text-muted-foreground">
+            {version ? `v${version}` : (emptyVersionLabel ?? '—')}
+          </span>
+          {state === 'available' && comp?.availableVersion ? (
+            <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[12px] font-medium text-foreground">
+              新版本 v{comp.availableVersion}
+            </span>
+          ) : state === 'ready' ? (
+            <span className="rounded-sm bg-success-soft px-1.5 py-0.5 text-[12px] text-success">
+              {targetVer ? `v${targetVer} 已就绪` : '更新已就绪'}
+            </span>
+          ) : state === 'downloading' ? (
+            <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[12px] text-muted-foreground tabular-nums">
+              {pct !== null ? `下载中 ${pct}%` : targetVer ? `正在下载 v${targetVer}…` : '正在下载…'}
+            </span>
+          ) : state === 'applying' ? (
+            <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[12px] text-muted-foreground">
+              正在重启更新
+            </span>
+          ) : state === 'failed' ? (
+            <span className="rounded-sm bg-destructive-soft px-1.5 py-0.5 text-[12px] text-destructive">
+              更新失败
+            </span>
+          ) : null}
+        </div>
+        {state === 'downloading' && pct !== null ? (
+          <div
+            role="progressbar"
+            aria-valuenow={pct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={`${title}下载进度`}
+            className="mt-1.5 h-1 w-48 max-w-full overflow-hidden rounded-full bg-foreground/10"
+          >
+            <div className="h-full bg-foreground transition-[width] duration-150" style={{ width: `${pct}%` }} />
+          </div>
+        ) : state === 'failed' && comp?.error ? (
+          <p className="mt-0.5 truncate text-[12px] text-destructive" title={comp.error}>
+            {comp.error}
+          </p>
+        ) : null}
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        {state === 'applying' ? (
+          <Button size="sm" loading disabled data-t={actionTestId}>
+            更新中
+          </Button>
+        ) : state === 'ready' ? (
+          <Button
+            size="sm"
+            variant={primaryAction ? 'default' : 'secondary'}
+            data-t={actionTestId}
+            onClick={onApply}
+          >
+            重启更新
+          </Button>
+        ) : state === 'downloading' ? (
+          <Button size="sm" variant="secondary" loading disabled data-t={actionTestId}>
+            下载中
+          </Button>
+        ) : state === 'available' ? (
+          <Button
+            size="sm"
+            variant={primaryAction ? 'default' : 'secondary'}
+            data-t={actionTestId}
+            onClick={onDownload}
+          >
+            下载
+          </Button>
+        ) : state === 'failed' ? (
+          <Button size="sm" variant="secondary" onClick={onRetry}>
+            重试
+          </Button>
+        ) : state === 'checking' ? (
+          <span className="text-[12px] text-muted-foreground">检查中…</span>
+        ) : state === 'up_to_date' ? (
+          <span className="text-[12px] text-muted-foreground">已是最新</span>
+        ) : (
+          <span className="text-[12px] text-muted-foreground">
+            {version ? '待检查' : (emptyVersionLabel ?? '未就绪')}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function GeneralSection({
   snapshot,
   themeMode,
@@ -659,6 +779,7 @@ function GeneralSection({
   onSetAutostart,
   onCliInstall,
   onOtaCheck,
+  onOtaSetPrefs,
   onOtaDownload,
   onOtaApply,
   onInstallLocalGateway,
@@ -674,6 +795,7 @@ function GeneralSection({
   onSetAutostart: (on: boolean) => void;
   onCliInstall: (install: boolean) => void;
   onOtaCheck: () => void;
+  onOtaSetPrefs: (patch: Partial<UiOtaPrefs>) => void;
   onOtaDownload: (target?: 'gui' | 'gateway' | null) => void;
   onOtaApply: (target?: 'gui' | 'gateway' | null) => void;
   onInstallLocalGateway: () => void;
@@ -684,16 +806,12 @@ function GeneralSection({
 }) {
   const prefs = snapshot.prefs;
   const ota = snapshot.ota;
+  const otaPrefs = ota.prefs;
   const localGw = snapshot.workspace.localGateway;
   const isRemote = snapshot.workspace.active !== 'local';
   const activeRemoteName =
     snapshot.workspace.servers.find((s) => s.id === snapshot.workspace.active)?.name ??
     snapshot.workspace.active;
-
-  const downloadPct =
-    ota.totalBytes && ota.totalBytes > 0
-      ? Math.min(100, Math.round((ota.downloadedBytes / ota.totalBytes) * 100))
-      : null;
 
   const guiOta = ota.gui;
   const gwOta = ota.gateway;
@@ -701,127 +819,19 @@ function GeneralSection({
   const gwVer = gwOta?.currentVersion || (isRemote ? null : prefs.serviceVersion);
   const guiState = guiOta?.state ?? ota.state;
   const gwState = gwOta?.state ?? 'idle';
-  const guiReady = guiState === 'ready';
-  const gwReady = gwState === 'ready';
-  const guiAvailable = guiState === 'available';
-  const gwAvailable = gwState === 'available';
-  const bothReady = guiReady && gwReady;
-  const canApplyBoth =
-    !isRemote &&
-    ((guiReady && (gwReady || gwAvailable)) || (gwReady && (guiReady || guiAvailable)));
-  const downloadTarget: 'gui' | 'gateway' | null = guiAvailable
-    ? 'gui'
-    : gwAvailable
-      ? 'gateway'
-      : null;
-  const applyTarget: 'gui' | 'gateway' | null = canApplyBoth
-    ? null
-    : guiReady
-      ? 'gui'
-      : gwReady
-        ? 'gateway'
-        : null;
-  const secondaryOtaAction: {
-    label: string;
-    onClick: () => void;
-    testId: string;
-  } | null = (() => {
-    if (ota.state === 'applying' || ota.state === 'downloading') return null;
-    if (isRemote) {
-      if (guiReady && gwReady) {
-        return {
-          label: '重启更新远程网关',
-          onClick: () => onOtaApply('gateway'),
-          testId: 'ota-action-gateway',
-        };
-      }
-      if (guiReady && gwAvailable) {
-        return {
-          label: `下载远程网关 v${gwOta?.availableVersion ?? ''}`,
-          onClick: () => onOtaDownload('gateway'),
-          testId: 'ota-action-gateway',
-        };
-      }
-      if (gwReady && guiAvailable) {
-        return {
-          label: `下载桌面端 v${guiOta?.availableVersion ?? ''}`,
-          onClick: () => onOtaDownload('gui'),
-          testId: 'ota-action-gui',
-        };
-      }
-    }
-    if (guiAvailable && gwAvailable) {
-      return {
-        label: `下载网关 v${gwOta?.availableVersion ?? ''}`,
-        onClick: () => onOtaDownload('gateway'),
-        testId: 'ota-action-gateway',
-      };
-    }
-    return null;
-  })();
+  const guiActionable = guiState === 'available' || guiState === 'ready';
+  const gwActionable = gwState === 'available' || gwState === 'ready';
+  const busyOta =
+    guiState === 'downloading' ||
+    guiState === 'applying' ||
+    gwState === 'downloading' ||
+    gwState === 'applying';
+  const canUpdateBoth = !isRemote && !busyOta && guiActionable && gwActionable;
+  const bothReady = guiState === 'ready' && gwState === 'ready';
+  const notesUrl = ota.notesUrl;
+  const autoCheckAndDownload = otaPrefs.autoCheck && otaPrefs.autoDownload;
+  const autoExt = otaPrefs.autoUpdatePlugins && otaPrefs.autoUpdateSkills;
 
-  const formatComponentSummary = (
-    label: string,
-    version: string | null,
-    comp: typeof guiOta,
-  ): string | null => {
-    if (!version && (!comp || comp.state === 'idle')) return null;
-    const base = version ? `${label} v${version}` : label;
-    if (!comp) return base;
-    switch (comp.state) {
-      case 'available':
-        return `${base}（可更新 v${comp.availableVersion ?? ''}）`;
-      case 'downloading': {
-        const pct =
-          comp.totalBytes && comp.totalBytes > 0
-            ? Math.min(100, Math.round((comp.downloadedBytes / comp.totalBytes) * 100))
-            : null;
-        return pct !== null
-          ? `${base}（下载中 ${pct}%）`
-          : `${base}（下载 v${comp.availableVersion ?? ''}…）`;
-      }
-      case 'applying':
-        return `${base}（正在重启更新）`;
-      case 'ready':
-        return `${base}（v${comp.readyVersion ?? comp.availableVersion ?? ''} 已就绪）`;
-      case 'failed':
-        return `${base}（${comp.error || '检查失败'}）`;
-      default:
-        return base;
-    }
-  };
-
-  const versionParts = [
-    formatComponentSummary('桌面', guiVer || null, guiOta),
-    formatComponentSummary(isRemote ? '远程网关' : '网关', gwVer || null, gwOta),
-  ].filter((part): part is string => Boolean(part));
-
-  const otaStatusText = (() => {
-    switch (ota.state) {
-      case 'checking':
-        return '正在检查更新…';
-      case 'up_to_date':
-        return '已是最新版本';
-      case 'available':
-        return guiAvailable && gwAvailable
-          ? '桌面端与网关均有新版本'
-          : `发现新版本 v${ota.availableVersion}`;
-      case 'downloading':
-        return downloadPct !== null
-          ? `正在下载 v${ota.availableVersion ?? ''}（${downloadPct}%）`
-          : `正在下载 v${ota.availableVersion ?? ''}…`;
-      case 'applying':
-        return `正在重启更新 v${ota.readyVersion ?? ota.availableVersion ?? ''}…`;
-      case 'ready':
-        if (bothReady && !isRemote) return '桌面端与网关更新已就绪，重启后生效';
-        if (canApplyBoth) return '更新已就绪，重启时将一并更新桌面端与网关';
-        return `v${ota.readyVersion ?? ota.availableVersion ?? ''} 已下载，重启后生效`;
-      case 'failed':
-        return ota.error || '检查更新失败';
-      default:
-        return '点击检查新版本';
-    }
-  })();
   return (
     <div className="space-y-2">
       {isRemote ? (
@@ -914,59 +924,122 @@ function GeneralSection({
             )}
           </Line>
         ) : null}
-        <Line n="应用更新">
-          <div className="flex flex-wrap items-center gap-2">
-            {ota.state === 'applying' ? (
-              <Button size="sm" loading disabled data-t="ota-action">
-                正在重启更新
-              </Button>
-            ) : ota.state === 'ready' ? (
-              <Button size="sm" data-t="ota-action" onClick={() => onOtaApply(applyTarget)}>
-                立即重启更新
-              </Button>
-            ) : ota.state === 'available' ? (
-              <Button size="sm" data-t="ota-action" onClick={() => onOtaDownload(downloadTarget)}>
-                下载 v{ota.availableVersion}
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="secondary"
-                data-t="ota-action"
-                loading={ota.state === 'checking' || ota.state === 'downloading'}
-                onClick={onOtaCheck}
-              >
-                {ota.state === 'downloading' ? '正在下载' : '检查更新'}
-              </Button>
-            )}
-            {secondaryOtaAction ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                data-t={secondaryOtaAction.testId}
-                onClick={secondaryOtaAction.onClick}
-              >
-                {secondaryOtaAction.label}
-              </Button>
-            ) : null}
-            <span
-              className={`text-[13px] ${ota.state === 'failed' ? 'text-destructive' : ota.state === 'ready' || ota.state === 'available' ? 'text-foreground' : 'text-muted-foreground'}`}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-5 pb-1">
+        <Sub flush>{isRemote ? '本机应用 · 软件更新' : '软件更新'}</Sub>
+        <div className="flex items-center gap-2">
+          {canUpdateBoth ? (
+            <Button size="sm" data-t="ota-action" onClick={() => onOtaApply(null)}>
+              {bothReady ? '重启更新全部' : '一键更新全部'}
+            </Button>
+          ) : null}
+          {notesUrl ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-muted-foreground"
+              onClick={() => onOpenExternalUrl(notesUrl)}
             >
-              {versionParts.length > 0 ? `${versionParts.join(' · ')} · ` : ''}
-              {otaStatusText}
-            </span>
-            {ota.notesUrl ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-[12px] text-muted-foreground"
-                onClick={() => onOpenExternalUrl(ota.notesUrl!)}
-              >
-                <ExternalLinkIcon className="size-3.5" />
-                更新说明
-              </Button>
-            ) : null}
-          </div>
+              <ExternalLinkIcon className="size-3.5" />
+              更新说明
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            data-t="ota-check"
+            loading={ota.state === 'checking'}
+            disabled={ota.state === 'applying'}
+            className="-mr-2.5 text-muted-foreground"
+            onClick={onOtaCheck}
+          >
+            <RefreshCwIcon className="size-3.5" />
+            检查更新
+          </Button>
+        </div>
+      </div>
+
+      <div className="divide-y border-y">
+        <UpdateComponentRow
+          title="桌面端"
+          version={guiVer || null}
+          comp={guiOta}
+          primaryAction={!canUpdateBoth && guiActionable}
+          actionTestId={!canUpdateBoth && guiActionable ? 'ota-action' : 'ota-action-gui'}
+          onDownload={() => onOtaDownload('gui')}
+          onApply={() => onOtaApply('gui')}
+          onRetry={onOtaCheck}
+        />
+        <UpdateComponentRow
+          title={isRemote ? '远程网关' : '本地网关'}
+          version={gwVer || null}
+          emptyVersionLabel={isRemote ? '未连接' : '未运行'}
+          comp={gwOta}
+          primaryAction={!canUpdateBoth && !guiActionable && gwActionable}
+          actionTestId={
+            !canUpdateBoth && !guiActionable && gwActionable ? 'ota-action' : 'ota-action-gateway'
+          }
+          onDownload={() => onOtaDownload('gateway')}
+          onApply={() => onOtaApply('gateway')}
+          onRetry={onOtaCheck}
+        />
+      </div>
+
+      <div>
+        <Line n="更新通道">
+          <Seg
+            label="更新通道"
+            t="ota-channel"
+            v={otaPrefs.channel}
+            opts={[
+              ['stable', '正式版'],
+              ['prerelease', '测试版'],
+            ]}
+            on={(v) => onOtaSetPrefs({ channel: v === 'prerelease' ? 'prerelease' : 'stable' })}
+          />
+          <span className="text-[13px] text-muted-foreground">
+            {otaPrefs.channel === 'prerelease' ? '接收预发布测试版本（RC）' : '仅接收稳定正式版本'}
+          </span>
+        </Line>
+        <Line n="自动更新">
+          <Switch
+            data-t="ota-auto-update"
+            checked={autoCheckAndDownload}
+            disabled={ota.autoDisabled}
+            aria-label="自动检查并下载更新"
+            onCheckedChange={(on) =>
+              onOtaSetPrefs(
+                on
+                  ? { autoCheck: true, autoDownload: true }
+                  : { autoCheck: false, autoDownload: false, autoApply: false },
+              )
+            }
+          />
+          <span className="text-[13px] text-muted-foreground">
+            {ota.autoDisabled ? '当前构建环境已禁用自动更新' : '后台自动检查并下载新版本'}
+          </span>
+        </Line>
+        <Line n="空闲安装">
+          <Switch
+            data-t="ota-auto-apply"
+            checked={otaPrefs.autoApply}
+            disabled={ota.autoDisabled || !autoCheckAndDownload}
+            aria-label="空闲时自动安装更新"
+            onCheckedChange={(on) => onOtaSetPrefs({ autoApply: on })}
+          />
+          <span className="text-[13px] text-muted-foreground">无活跃请求时自动重启完成网关更新</span>
+        </Line>
+        <Line n="插件与技能">
+          <Switch
+            data-t="ota-auto-ext"
+            checked={autoExt}
+            aria-label="自动更新插件与技能"
+            onCheckedChange={(on) =>
+              onOtaSetPrefs({ autoUpdatePlugins: on, autoUpdateSkills: on })
+            }
+          />
+          <span className="text-[13px] text-muted-foreground">后台自动升级已安装的官方插件与技能</span>
         </Line>
       </div>
 
@@ -1008,6 +1081,7 @@ export function SettingsPage({
   onProbeRemote,
   onConnectRemote,
   onOtaCheck,
+  onOtaSetPrefs,
   onOtaDownload,
   onOtaApply,
   onInstallLocalGateway,
@@ -1045,6 +1119,7 @@ export function SettingsPage({
     switchImmediately: boolean;
   }) => Promise<void>;
   onOtaCheck: () => void;
+  onOtaSetPrefs: (patch: Partial<UiOtaPrefs>) => void;
   onOtaDownload: (target?: 'gui' | 'gateway' | null) => void;
   onOtaApply: (target?: 'gui' | 'gateway' | null) => void;
   onInstallLocalGateway: () => void;
@@ -1125,6 +1200,7 @@ export function SettingsPage({
           onSetAutostart={onSetAutostart}
           onCliInstall={onCliInstall}
           onOtaCheck={onOtaCheck}
+          onOtaSetPrefs={onOtaSetPrefs}
           onOtaDownload={onOtaDownload}
           onOtaApply={onOtaApply}
           onInstallLocalGateway={onInstallLocalGateway}

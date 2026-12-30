@@ -654,6 +654,15 @@ export interface UiOtaComponentState {
   totalBytes: number | null;
 }
 
+export interface UiOtaPrefs {
+  channel: 'stable' | 'prerelease';
+  autoCheck: boolean;
+  autoDownload: boolean;
+  autoApply: boolean;
+  autoUpdatePlugins: boolean;
+  autoUpdateSkills: boolean;
+}
+
 export interface UiOtaState {
   currentVersion: string;
   state: 'idle' | 'checking' | 'available' | 'downloading' | 'applying' | 'ready' | 'up_to_date' | 'failed';
@@ -664,6 +673,7 @@ export interface UiOtaState {
   autoDisabled: boolean;
   downloadedBytes: number;
   totalBytes: number | null;
+  prefs: UiOtaPrefs;
   gui?: UiOtaComponentState;
   gateway?: UiOtaComponentState;
 }
