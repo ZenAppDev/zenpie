@@ -573,8 +573,10 @@ impl AppActor {
                 .router_config
                 .clone()
                 .unwrap_or_else(RouterConfigDto::default);
-            cfg.routes = build_router_routes(routes);
-            cfg.default_route = default_route.filter(|s| !s.trim().is_empty());
+            cfg.routes = build_router_routes(routes, &cfg.routes);
+            cfg.default_route = default_route
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             st.live.router_config = Some(cfg.clone());
             vec![Command::SaveRouterConfig(cfg)]
         })

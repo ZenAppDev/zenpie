@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use zenpie_api::{
-    NetworkConfigDto, NetworkZone, ProxyTargetDto, RouterCandidateDto, RouterRouteDto,
+    NetworkConfigDto, NetworkZone, ProxyTargetDto, RouterRouteDto,
     UsageBucketDto, UsageSummaryDto, UsageTimePointDto,
 };
 use zenpie_gui_model::cli_install::CliInstallStatus;
@@ -709,25 +709,44 @@ pub fn project_router(live: &Live) -> UiRouterState {
     }
 }
 
-pub fn build_router_routes(routes: Vec<UiRoute>) -> Vec<RouterRouteDto> {
+pub fn build_router_routes(
+    routes: Vec<UiRoute>,
+    existing: &[RouterRouteDto],
+) -> Vec<RouterRouteDto> {
     routes
         .into_iter()
-        .map(|r| RouterRouteDto {
-            enabled: r.enabled,
-            name: r.name,
-            display_name: r.display_name,
-            strategy: r.strategy,
-            candidates: r
+        .map(|r| {
+            let name = r.name.trim().to_string();
+            let display_name = r
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let prev = existing.iter().find(|p| p.name == name);
+            let candidates = r
                 .candidates
                 .into_iter()
-                .map(|c| RouterCandidateDto {
-                    enabled: c.enabled,
-                    provider: c.provider,
-                    model: c.model,
-                    ..Default::default()
+                .map(|c| {
+                    let prev_cand = prev.and_then(|p| {
+                        p.candidates
+                            .iter()
+                            .find(|pc| pc.model == c.model && pc.provider == c.provider)
+                    });
+                    let mut dto = prev_cand.cloned().unwrap_or_default();
+                    dto.enabled = c.enabled;
+                    dto.provider = c.provider;
+                    dto.model = c.model;
+                    dto
                 })
-                .collect(),
-            ..Default::default()
+                .collect();
+            let mut dto = prev.cloned().unwrap_or_default();
+            dto.enabled = r.enabled;
+            dto.name = name;
+            dto.display_name = display_name;
+            dto.strategy = r.strategy;
+            dto.candidates = candidates;
+            dto
         })
         .collect()
 }
@@ -1060,5 +1079,89 @@ pub fn project_prefs(live: &Live) -> UiPrefs {
         cli_path,
         cli_busy: live.cli_busy,
         service_version: live.service_version.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenpie_api::RouterCandidateDto;
+
+    use super::*;
+
+    #[test]
+    fn build_router_routes_normalizes_optional_display_name_and_preserves_metadata() {
+        let existing = vec![RouterRouteDto {
+            enabled: true,
+            name: "coding-fallback".into(),
+            display_name: Some("旧名称".into()),
+            max_context_tokens: Some(200_000),
+            strategy: "failover".into(),
+            allow_protocol_translation: false,
+            reasoning_efforts: vec!["high".into()],
+            candidates: vec![RouterCandidateDto {
+                enabled: true,
+                plugin: Some("provider-anthropic".into()),
+                provider: Some("anthropic".into()),
+                pool: Some("default".into()),
+                model: "anthropic/claude-sonnet-4-6".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+
+        let built = build_router_routes(
+            vec![
+                UiRoute {
+                    enabled: true,
+                    name: " coding-fallback ".into(),
+                    display_name: Some("   ".into()),
+                    strategy: "round_robin".into(),
+                    candidates: vec![
+                        UiRouteCandidate {
+                            enabled: true,
+                            provider: Some("anthropic".into()),
+                            model: "anthropic/claude-sonnet-4-6".into(),
+                        },
+                        UiRouteCandidate {
+                            enabled: true,
+                            provider: Some("openai".into()),
+                            model: "openai/gpt-5.3-codex".into(),
+                        },
+                    ],
+                    breaker_state: None,
+                },
+                UiRoute {
+                    enabled: true,
+                    name: "fast-route".into(),
+                    display_name: Some(" 极速路由 ".into()),
+                    strategy: "failover".into(),
+                    candidates: vec![UiRouteCandidate {
+                        enabled: true,
+                        provider: Some("deepseek".into()),
+                        model: "deepseek/deepseek-v4".into(),
+                    }],
+                    breaker_state: None,
+                },
+            ],
+            &existing,
+        );
+
+        assert_eq!(built.len(), 2);
+        assert_eq!(built[0].name, "coding-fallback");
+        assert_eq!(built[0].display_name, None);
+        assert_eq!(built[0].strategy, "round_robin");
+        assert_eq!(built[0].max_context_tokens, Some(200_000));
+        assert!(!built[0].allow_protocol_translation);
+        assert_eq!(built[0].reasoning_efforts, vec!["high".to_string()]);
+        assert_eq!(built[0].candidates.len(), 2);
+        assert_eq!(
+            built[0].candidates[0].plugin.as_deref(),
+            Some("provider-anthropic")
+        );
+        assert_eq!(built[0].candidates[0].pool.as_deref(), Some("default"));
+        assert_eq!(built[0].candidates[1].model, "openai/gpt-5.3-codex");
+
+        assert_eq!(built[1].name, "fast-route");
+        assert_eq!(built[1].display_name.as_deref(), Some("极速路由"));
     }
 }

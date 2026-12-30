@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
   ArrowDownIcon,
   ArrowRightIcon,
   ArrowUpIcon,
   GitBranchIcon,
+  PencilIcon,
   PlusIcon,
   Trash2Icon,
 } from 'lucide-react';
@@ -14,7 +15,7 @@ import { BrandLogo } from '../art';
 import { AddRow, Notice, OfferModelsPicker, Pick, QuotaBar, Seg, Sub, Unit } from '../components/shared';
 import { Faces } from '../components/tools';
 import { useI18n, type PluralFn, type TranslateFn } from '../i18n';
-import type { DrawerState, UiRoute, UiSnapshot, UiVendorRow } from '../types';
+import type { DrawerState, UiRoute, UiRouteCandidate, UiSnapshot, UiVendorRow } from '../types';
 
 export type VendorView = 'vendors' | 'routes';
 
@@ -49,6 +50,249 @@ function candidateVendorHint(model: string, provider: string | null): string {
   return model.includes('/') ? model.split('/')[0]! : model;
 }
 
+function RouteEditor({
+  mode,
+  initialRoute,
+  existingNames,
+  snapshot,
+  onCancel,
+  onSubmit,
+}: {
+  mode: 'create' | 'edit';
+  initialRoute?: UiRoute;
+  existingNames: string[];
+  snapshot: UiSnapshot;
+  onCancel: () => void;
+  onSubmit: (route: UiRoute) => void;
+}) {
+  const { t } = useI18n();
+  const fieldId = useId();
+  const [routeId, setRouteId] = useState(initialRoute?.name ?? '');
+  const [displayName, setDisplayName] = useState(initialRoute?.displayName ?? '');
+  const [strategy, setStrategy] = useState(initialRoute?.strategy ?? 'failover');
+  const [candidates, setCandidates] = useState<UiRouteCandidate[]>(
+    () => initialRoute?.candidates.map((c) => ({ ...c })) ?? [],
+  );
+  const [candidateModel, setCandidateModel] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const availableChoices = snapshot.choices.filter(
+    (c) => !candidates.some((cand) => cand.model === c.id),
+  );
+  const selectedModel = availableChoices.some((c) => c.id === candidateModel)
+    ? candidateModel
+    : (availableChoices[0]?.id ?? '');
+
+  const addCandidate = () => {
+    if (!selectedModel) return;
+    const choice = snapshot.choices.find((c) => c.id === selectedModel);
+    if (!choice) return;
+    const nextCandidates: UiRouteCandidate[] = [
+      ...candidates,
+      { enabled: true, provider: choice.vendorId ?? null, model: choice.id },
+    ];
+    setCandidates(nextCandidates);
+    const nextAvailable = snapshot.choices.find(
+      (c) => !nextCandidates.some((cand) => cand.model === c.id),
+    );
+    setCandidateModel(nextAvailable?.id ?? '');
+  };
+
+  const removeCandidate = (idx: number) => {
+    setCandidates((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const moveCandidate = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= candidates.length) return;
+    setCandidates((prev) => {
+      const list = [...prev];
+      const [moved] = list.splice(idx, 1);
+      list.splice(target, 0, moved!);
+      return list;
+    });
+  };
+
+  const handleSubmit = () => {
+    const cleanId = routeId.trim();
+    if (!cleanId || candidates.length === 0) return;
+    if (existingNames.some((n) => n.toLowerCase() === cleanId.toLowerCase())) {
+      setFormError(t('vendors.routes.duplicateId', { id: cleanId }));
+      return;
+    }
+    const cleanDisplayName = displayName.trim();
+    onSubmit({
+      enabled: initialRoute?.enabled ?? true,
+      name: cleanId,
+      displayName: cleanDisplayName || null,
+      strategy,
+      candidates,
+      breakerState:
+        initialRoute && initialRoute.name === cleanId ? initialRoute.breakerState : null,
+    });
+  };
+
+  return (
+    <div className="space-y-3">
+      {formError ? <Notice tone="danger">{formError}</Notice> : null}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_136px]">
+        <div>
+          <label htmlFor={`${fieldId}-id`} className="mb-1.5 block text-[12px] text-muted-foreground">
+            {t('vendors.routes.idLabel')}
+          </label>
+          <Input
+            id={`${fieldId}-id`}
+            data-t="route-name"
+            aria-label={t('vendors.routes.idLabel')}
+            placeholder={t('vendors.routes.idPlaceholder')}
+            value={routeId}
+            onChange={(e) => {
+              setRouteId(e.target.value);
+              setFormError(null);
+            }}
+          />
+        </div>
+        <div>
+          <label
+            htmlFor={`${fieldId}-display-name`}
+            className="mb-1.5 block text-[12px] text-muted-foreground"
+          >
+            {t('vendors.routes.displayNameLabel')}
+          </label>
+          <Input
+            id={`${fieldId}-display-name`}
+            data-t="route-display-name"
+            aria-label={t('vendors.routes.displayNameLabel')}
+            placeholder={t('vendors.routes.displayNamePlaceholder')}
+            value={displayName}
+            onChange={(e) => {
+              setDisplayName(e.target.value);
+              setFormError(null);
+            }}
+          />
+        </div>
+        <div>
+          <span className="mb-1.5 block text-[12px] text-muted-foreground">
+            {t('vendors.routes.strategyLabel')}
+          </span>
+          <Pick
+            label={t('vendors.routes.strategyLabel')}
+            t="route-strategy"
+            v={strategy}
+            opts={[
+              ['failover', t('vendors.routes.strategy.failover')],
+              ['round_robin', t('vendors.routes.strategy.roundRobin')],
+            ]}
+            on={setStrategy}
+            w="w-full"
+          />
+        </div>
+      </div>
+
+      <div>
+        <span className="mb-1.5 block text-[12px] text-muted-foreground">
+          {t('vendors.routes.candidatesLabel')}
+        </span>
+        {availableChoices.length > 0 ? (
+          <div className="flex items-center gap-2">
+            <Pick
+              label={t('vendors.routes.pickCandidate')}
+              t="route-cand-pick"
+              v={selectedModel}
+              opts={availableChoices.map((c) => [
+                c.id,
+                t('vendors.routes.candidateOption', { model: c.name, vendor: c.vendorName }),
+              ])}
+              on={setCandidateModel}
+              w="flex-1"
+            />
+            <Button variant="secondary" data-t="route-cand-add" onClick={addCandidate}>
+              {t('vendors.routes.addCandidate')}
+            </Button>
+          </div>
+        ) : (
+          <p className="text-[12.5px] text-muted-foreground">
+            {snapshot.choices.length === 0
+              ? t('vendors.routes.noChoices')
+              : t('vendors.routes.allChoicesAdded')}
+          </p>
+        )}
+        {candidates.length > 0 ? (
+          <ol className="mt-2.5 divide-y rounded-lg border bg-background">
+            {candidates.map((cand, i) => (
+              <li
+                key={`${cand.model}-${i}`}
+                className="flex items-center justify-between gap-2 px-3 py-2 text-[13px]"
+              >
+                <span className="flex min-w-0 items-center gap-2 font-mono text-[12.5px]">
+                  <span className="min-w-6 shrink-0 font-mono text-[12px] text-muted-foreground tabular-nums">
+                    {t('vendors.routes.order', { index: i + 1 })}
+                  </span>
+                  <BrandLogo
+                    hint={candidateVendorHint(cand.model, cand.provider)}
+                    w={15}
+                    marks={snapshot.marks}
+                  />
+                  <span className="truncate text-foreground">{cand.model}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-0.5">
+                  {candidates.length > 1 ? (
+                    <>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={i === 0}
+                        aria-label={t('vendors.routes.moveUp')}
+                        className="size-6"
+                        onClick={() => moveCandidate(i, -1)}
+                      >
+                        <ArrowUpIcon className="size-3" />
+                      </Button>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={i === candidates.length - 1}
+                        aria-label={t('vendors.routes.moveDown')}
+                        className="size-6"
+                        onClick={() => moveCandidate(i, 1)}
+                      >
+                        <ArrowDownIcon className="size-3" />
+                      </Button>
+                    </>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    data-t={`route-cand-remove:${cand.model}`}
+                    className="h-6 px-1.5 text-muted-foreground hover:text-destructive"
+                    onClick={() => removeCandidate(i)}
+                  >
+                    {t('vendors.routes.removeCandidate')}
+                  </Button>
+                </span>
+              </li>
+            ))}
+          </ol>
+        ) : null}
+      </div>
+
+      <div className="flex justify-end gap-2">
+        <Button size="sm" variant="ghost" data-t="route-cancel" onClick={onCancel}>
+          {t('vendors.routes.cancel')}
+        </Button>
+        <Button
+          size="sm"
+          data-t="route-save"
+          disabled={!routeId.trim() || candidates.length === 0}
+          onClick={handleSubmit}
+        >
+          {mode === 'edit' ? t('vendors.routes.saveChanges') : t('vendors.routes.save')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function RoutesPanel({
   snapshot,
   onSaveRouter,
@@ -62,44 +306,22 @@ function RoutesPanel({
 }) {
   const { t } = useI18n();
   const [adding, setAdding] = useState(false);
-  const [name, setName] = useState('');
-  const [strategy, setStrategy] = useState('failover');
-  const [picked, setPicked] = useState<string[]>([]);
-  const [candidateModel, setCandidateModel] = useState(snapshot.choices[0]?.id ?? '');
+  const [editingRouteName, setEditingRouteName] = useState<string | null>(null);
+  const [confirmRemoveName, setConfirmRemoveName] = useState<string | null>(null);
 
   const routes = snapshot.router.routes;
-  const [confirmRemoveIdx, setConfirmRemoveIdx] = useState<number | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
 
-  const addCandidate = () => {
-    const id = candidateModel || snapshot.choices[0]?.id;
-    if (!id || picked.includes(id)) return;
-    setPicked([...picked, id]);
+  const handleCreate = (next: UiRoute) => {
+    onSaveRouter([...routes, next], snapshot.router.defaultRoute ?? next.name);
+    setAdding(false);
   };
 
-  const handleCreate = () => {
-    const clean = name.trim();
-    if (!clean || picked.length === 0) return;
-    if (routes.some((r) => r.name.toLowerCase() === clean.toLowerCase())) {
-      setFormError(t('vendors.routes.duplicateName', { name: clean }));
-      return;
-    }
-    const next: UiRoute = {
-      enabled: true,
-      name: clean,
-      displayName: clean,
-      strategy,
-      candidates: picked.map((m) => {
-        const choice = snapshot.choices.find((c) => c.id === m);
-        return { enabled: true, provider: choice?.vendorId ?? null, model: m };
-      }),
-      breakerState: null,
-    };
-    onSaveRouter([...routes, next], snapshot.router.defaultRoute ?? clean);
-    setName('');
-    setPicked([]);
-    setFormError(null);
-    setAdding(false);
+  const handleSaveEdit = (originalName: string, updated: UiRoute) => {
+    const next = routes.map((r) => (r.name === originalName ? updated : r));
+    const nextDefault =
+      snapshot.router.defaultRoute === originalName ? updated.name : snapshot.router.defaultRoute;
+    onSaveRouter(next, nextDefault);
+    setEditingRouteName(null);
   };
 
   const toggleRoute = (idx: number, enabled: boolean) => {
@@ -112,7 +334,10 @@ function RoutesPanel({
     const next = routes.filter((_, i) => i !== idx);
     const nextDefault =
       snapshot.router.defaultRoute === removed?.name ? (next[0]?.name ?? null) : snapshot.router.defaultRoute;
-    setConfirmRemoveIdx(null);
+    setConfirmRemoveName(null);
+    if (removed && editingRouteName === removed.name) {
+      setEditingRouteName(null);
+    }
     onSaveRouter(next, nextDefault);
   };
 
@@ -162,7 +387,8 @@ function RoutesPanel({
           data-t="route-new"
           disabled={!snapshot.router.active || snapshot.choices.length === 0}
           onClick={() => {
-            setFormError(null);
+            setEditingRouteName(null);
+            setConfirmRemoveName(null);
             setAdding((v) => !v);
           }}
         >
@@ -172,106 +398,41 @@ function RoutesPanel({
       </div>
 
       {adding ? (
-        <div className="async-reveal space-y-3 rounded-xl border bg-muted/30 p-4">
-          {formError ? <Notice tone="danger">{formError}</Notice> : null}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="route-name-input" className="mb-1.5 block text-[12px] text-muted-foreground">
-                {t('vendors.routes.nameLabel')}
-              </label>
-              <Input
-                id="route-name-input"
-                data-t="route-name"
-                aria-label={t('vendors.routes.nameLabel')}
-                placeholder={t('vendors.routes.namePlaceholder')}
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  setFormError(null);
-                }}
-              />
-            </div>
-            <div>
-              <span className="mb-1.5 block text-[12px] text-muted-foreground">{t('vendors.routes.strategyLabel')}</span>
-              <Pick
-                label={t('vendors.routes.strategyLabel')}
-                t="route-strategy"
-                v={strategy}
-                opts={[
-                  ['failover', t('vendors.routes.strategy.failover')],
-                  ['round_robin', t('vendors.routes.strategy.roundRobin')],
-                ]}
-                on={setStrategy}
-                w="w-full"
-              />
-            </div>
-          </div>
-
-          <div>
-            <span className="mb-1.5 block text-[12px] text-muted-foreground">{t('vendors.routes.candidatesLabel')}</span>
-            <div className="flex items-center gap-2">
-              <Pick
-                label={t('vendors.routes.pickCandidate')}
-                t="route-cand-pick"
-                v={candidateModel || snapshot.choices[0]?.id || ''}
-                opts={snapshot.choices.map((c) => [
-                  c.id,
-                  t('vendors.routes.candidateOption', { model: c.name, vendor: c.vendorName }),
-                ])}
-                on={setCandidateModel}
-                w="flex-1"
-              />
-              <Button variant="secondary" data-t="route-cand-add" onClick={addCandidate}>
-                {t('vendors.routes.addCandidate')}
-              </Button>
-            </div>
-            {picked.length > 0 ? (
-              <ol className="mt-2.5 divide-y rounded-lg border bg-background">
-                {picked.map((id, i) => (
-                  <li key={id} className="flex items-center justify-between gap-2 px-3 py-2 text-[13px]">
-                    <span className="flex min-w-0 items-center gap-2 font-mono text-[12.5px]">
-                      <span className="min-w-6 shrink-0 font-mono text-[12px] text-muted-foreground tabular-nums">
-                        {t('vendors.routes.order', { index: i + 1 })}
-                      </span>
-                      <BrandLogo hint={id} w={15} marks={snapshot.marks} />
-                      <span className="truncate text-foreground">{id}</span>
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 px-1.5 text-muted-foreground"
-                      onClick={() => setPicked(picked.filter((x) => x !== id))}
-                    >
-                      {t('vendors.routes.removeCandidate')}
-                    </Button>
-                  </li>
-                ))}
-              </ol>
-            ) : null}
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>
-              {t('vendors.routes.cancel')}
-            </Button>
-            <Button
-              size="sm"
-              data-t="route-save"
-              disabled={!name.trim() || picked.length === 0}
-              onClick={handleCreate}
-            >
-              {t('vendors.routes.save')}
-            </Button>
-          </div>
+        <div className="async-reveal rounded-xl border bg-muted/30 p-4">
+          <RouteEditor
+            mode="create"
+            existingNames={routes.map((r) => r.name)}
+            snapshot={snapshot}
+            onCancel={() => setAdding(false)}
+            onSubmit={handleCreate}
+          />
         </div>
       ) : null}
 
       {routes.length > 0 ? (
-        <div className="divide-y rounded-xl border">
+        <div className="divide-y overflow-hidden rounded-xl border">
           {routes.map((route, rIdx) => {
+            if (editingRouteName === route.name) {
+              return (
+                <div key={route.name} className="async-reveal bg-muted/30 p-4">
+                  <RouteEditor
+                    mode="edit"
+                    initialRoute={route}
+                    existingNames={routes.filter((r) => r.name !== route.name).map((r) => r.name)}
+                    snapshot={snapshot}
+                    onCancel={() => setEditingRouteName(null)}
+                    onSubmit={(updated) => handleSaveEdit(route.name, updated)}
+                  />
+                </div>
+              );
+            }
+
             const uniqueHints = Array.from(
               new Set(route.candidates.map((c) => candidateVendorHint(c.model, c.provider))),
             ).slice(0, 3);
+            const displayName = route.displayName?.trim() || '';
+            const hasCustomName = displayName.length > 0 && displayName !== route.name;
+
             return (
               <div key={route.name} className="space-y-2.5 px-4 py-3.5">
                 <div className="flex items-center justify-between gap-3">
@@ -294,15 +455,26 @@ function RoutesPanel({
                     </span>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className="truncate text-[14.5px] font-semibold"
-                          title={route.displayName || route.name}
-                        >
-                          {route.displayName || route.name}
-                        </span>
-                        <span className="rounded-sm border px-1.5 py-0.5 font-mono text-[12px] text-muted-foreground">
-                          {route.name}
-                        </span>
+                        {hasCustomName ? (
+                          <>
+                            <span
+                              className="truncate text-[14.5px] font-semibold"
+                              title={displayName}
+                            >
+                              {displayName}
+                            </span>
+                            <span className="rounded-sm border px-1.5 py-0.5 font-mono text-[12px] text-muted-foreground">
+                              {route.name}
+                            </span>
+                          </>
+                        ) : (
+                          <span
+                            className="truncate font-mono text-[14px] font-semibold"
+                            title={route.name}
+                          >
+                            {route.name}
+                          </span>
+                        )}
                         <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[12px] text-muted-foreground">
                           {route.strategy === 'round_robin'
                             ? t('vendors.routes.strategy.roundRobin')
@@ -324,13 +496,8 @@ function RoutesPanel({
                       </div>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Switch
-                      checked={route.enabled}
-                      aria-label={route.name}
-                      onCheckedChange={(on) => toggleRoute(rIdx, on)}
-                    />
-                    {confirmRemoveIdx === rIdx ? (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {confirmRemoveName === route.name ? (
                       <div className="flex items-center gap-1.5">
                         <Button
                           size="sm"
@@ -340,20 +507,47 @@ function RoutesPanel({
                         >
                           {t('vendors.routes.confirmDelete')}
                         </Button>
-                        <Button size="sm" variant="ghost" onClick={() => setConfirmRemoveIdx(null)}>
+                        <Button size="sm" variant="ghost" onClick={() => setConfirmRemoveName(null)}>
                           {t('vendors.routes.cancel')}
                         </Button>
                       </div>
                     ) : (
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        aria-label={t('vendors.routes.deleteAria', { name: route.name })}
-                        className="text-muted-foreground hover:text-destructive"
-                        onClick={() => setConfirmRemoveIdx(rIdx)}
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
+                      <>
+                        <Switch
+                          checked={route.enabled}
+                          aria-label={route.name}
+                          onCheckedChange={(on) => toggleRoute(rIdx, on)}
+                        />
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          data-t={`route-edit:${route.name}`}
+                          aria-label={t('vendors.routes.editAria', { name: route.name })}
+                          title={t('vendors.routes.edit')}
+                          className="text-muted-foreground hover:text-foreground"
+                          onClick={() => {
+                            setAdding(false);
+                            setConfirmRemoveName(null);
+                            setEditingRouteName(route.name);
+                          }}
+                        >
+                          <PencilIcon className="size-3.5" />
+                        </Button>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={t('vendors.routes.deleteAria', { name: route.name })}
+                          title={t('vendors.routes.delete')}
+                          className="text-muted-foreground hover:text-destructive"
+                          onClick={() => {
+                            setAdding(false);
+                            setEditingRouteName(null);
+                            setConfirmRemoveName(route.name);
+                          }}
+                        >
+                          <Trash2Icon className="size-3.5" />
+                        </Button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -430,7 +624,15 @@ function RoutesPanel({
                 </Button>
               ) : null
             ) : (
-              <Button size="sm" variant="secondary" onClick={() => setAdding(true)}>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setEditingRouteName(null);
+                  setConfirmRemoveName(null);
+                  setAdding(true);
+                }}
+              >
                 <PlusIcon className="size-3.5" />
                 {t('vendors.routes.new')}
               </Button>
