@@ -702,12 +702,12 @@ fn cancel_stage_detail(tracker: &StreamTelemetryTracker) -> String {
 async fn finalize_telemetry_completion(
     s: &Arc<Shared>,
     status: u16,
-    stream_err_code: Option<String>,
+    stream_err: Option<zenpie_host::bus::PluginError>,
     client_dropped: bool,
     tracker: StreamTelemetryTracker,
     completion: StreamCompletionContext,
 ) {
-    let stream_err = stream_err_code.is_some();
+    let has_stream_err = stream_err.is_some();
     let StreamCompletionContext {
         guard,
         mut trace,
@@ -717,7 +717,7 @@ async fn finalize_telemetry_completion(
         inbound_protocol,
         ..
     } = completion;
-    if let Some(code_str) = stream_err_code.as_deref()
+    if let Some(err) = stream_err.as_ref()
         && let Some((candidate, outcome_session)) = dmeta.stream_failure_outcome.take()
     {
         crate::gateway::inference::route_resolve::report_outcome(
@@ -728,7 +728,7 @@ async fn finalize_telemetry_completion(
                 ok: false,
                 detail: "stream_interrupted",
                 status: None,
-                error_code: Some(code_str),
+                error_code: Some(err.code.as_wit()),
                 affinity_break: true,
                 failover_rebind: false,
                 clear_affinity: true,
@@ -799,8 +799,36 @@ async fn finalize_telemetry_completion(
     {
         trace.served_model = Some(upstream_model);
     }
-    let stream_ok = !stream_err && !client_dropped;
-    let final_status = if stream_err {
+    let secret_refs: Vec<&str> = extra_secrets.iter().map(String::as_str).collect();
+    if let Some(err) = stream_err.as_ref() {
+        let detail = super::summarize_error_text(
+            s,
+            &secret_refs,
+            &format!("{}: {}", err.code.as_wit(), err.message),
+        );
+        tracing::warn!(
+            req_id = %trace.request_id,
+            provider = dmeta
+                .provider_id
+                .as_deref()
+                .or(dmeta.target_id.as_deref())
+                .unwrap_or(""),
+            model = trace
+                .actual_model
+                .as_deref()
+                .or(trace.model.as_deref())
+                .unwrap_or(""),
+            code = err.code.as_wit(),
+            elapsed_ms = trace.total_ms,
+            error = %detail,
+            "流式推理响应中断"
+        );
+        if trace.error_summary.is_none() {
+            trace.error_summary = Some(detail);
+        }
+    }
+    let stream_ok = !has_stream_err && !client_dropped;
+    let final_status = if has_stream_err {
         502
     } else if client_dropped {
         if trace.error_summary.is_none() {
@@ -848,7 +876,6 @@ async fn finalize_telemetry_completion(
         stream_ok,
         cost,
     );
-    let secret_refs: Vec<&str> = extra_secrets.iter().map(String::as_str).collect();
     s.pipeline.emit_event(s, ev_type, ev, &secret_refs);
 }
 
@@ -893,7 +920,7 @@ pub(in crate::gateway::inference) async fn wrap_telemetry_body(
             req_t0,
         )
         .with_expect_stream(completion.expect_stream);
-        let mut stream_err_code: Option<String> = None;
+        let mut stream_err: Option<zenpie_host::bus::PluginError> = None;
         let mut client_dropped = false;
         let mut delivered_completion = false;
         loop {
@@ -909,7 +936,7 @@ pub(in crate::gateway::inference) async fn wrap_telemetry_body(
                     match inner_body.try_next_chunk() {
                         TryNextChunk::Closed => break,
                         TryNextChunk::Item(Err(e)) => {
-                            stream_err_code = Some(e.code.as_wit().to_string());
+                            stream_err = Some(e);
                             break;
                         }
                         TryNextChunk::Pending | TryNextChunk::Item(Ok(_)) => {
@@ -962,7 +989,7 @@ pub(in crate::gateway::inference) async fn wrap_telemetry_body(
                     }
                 }
                 Err(e) => {
-                    stream_err_code = Some(e.code.as_wit().to_string());
+                    stream_err = Some(e.clone());
                     let _ = tx.send(Err(e)).await;
                     break;
                 }
@@ -970,15 +997,8 @@ pub(in crate::gateway::inference) async fn wrap_telemetry_body(
         }
         drop(inner_body);
         drop((_hold, _leases));
-        finalize_telemetry_completion(
-            &s,
-            status,
-            stream_err_code,
-            client_dropped,
-            tracker,
-            completion,
-        )
-        .await;
+        finalize_telemetry_completion(&s, status, stream_err, client_dropped, tracker, completion)
+            .await;
     });
     resp.body = observed_body;
     resp
