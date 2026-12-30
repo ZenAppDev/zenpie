@@ -57,7 +57,9 @@ pub enum PluginCenterError {
 impl std::fmt::Display for PluginCenterError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Gateway(v0) => f.write_str(&host_f(HostKey::PluginsErrGateway, &[("detail", v0)])),
+            Self::Gateway(v0) => {
+                f.write_str(&host_f(HostKey::PluginsErrGateway, &[("detail", v0)]))
+            }
             Self::ConfirmMismatch => f.write_str(host_t(HostKey::PluginsErrConfirmMismatch)),
             Self::Decode(v0) => f.write_str(&host_f(HostKey::PluginsErrDecode, &[("detail", v0)])),
         }

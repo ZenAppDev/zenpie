@@ -226,7 +226,10 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
                     .as_deref()
                     .unwrap_or_else(|| host_t(HostKey::SessionRemoteLabel));
                 let ms = latency_ms.to_string();
-                host_f(HostKey::SessionSwitchedRemote, &[("name", name), ("ms", &ms)])
+                host_f(
+                    HostKey::SessionSwitchedRemote,
+                    &[("name", name), ("ms", &ms)],
+                )
             }
         });
         let _ = p.bg_tx.send(BgWorkerMsg::BootstrapFinished {

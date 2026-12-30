@@ -82,9 +82,8 @@ fn compare(
                 let before = a.map(|v| shown(v, secret));
                 let mut after = b.map(|v| shown(v, secret));
                 if !secret && before == after {
-                    after = after.map(|text| {
-                        host_f(HostKey::ChangesContentUpdated, &[("text", &text)])
-                    });
+                    after = after
+                        .map(|text| host_f(HostKey::ChangesContentUpdated, &[("text", &text)]));
                 }
                 out.push(UiSetting {
                     group,

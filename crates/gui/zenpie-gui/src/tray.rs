@@ -279,11 +279,7 @@ impl TraySummary {
                     && hit >= 1.0
                 {
                     let pct_s = format!("{hit:.0}");
-                    parts.push(tray_fmt(
-                        locale,
-                        TrayKey::UsageCacheHit,
-                        &[("pct", &pct_s)],
-                    ));
+                    parts.push(tray_fmt(locale, TrayKey::UsageCacheHit, &[("pct", &pct_s)]));
                 }
                 let req_s = u.requests.to_string();
                 let req_key = if is_singular(locale, u.requests) {
@@ -644,7 +640,11 @@ fn compact_reset_label(raw: &str, locale: Locale) -> Option<String> {
             && !dur.is_empty()
             && dur.bytes().all(|b| b.is_ascii_alphanumeric())
         {
-            return Some(tray_fmt(locale, TrayKey::QuotaResetIn, &[("duration", dur)]));
+            return Some(tray_fmt(
+                locale,
+                TrayKey::QuotaResetIn,
+                &[("duration", dur)],
+            ));
         }
         return Some(trimmed.to_string());
     }
@@ -904,6 +904,7 @@ fn project_trace_row(t: &UiTraceRow, now_ms: u64, locale: Locale) -> TrayRequest
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn showcase_summary(kind: &str, locale: Locale) -> Option<TraySummary> {
     let reset_in = |dur: &str| tray_fmt(locale, TrayKey::QuotaResetIn, &[("duration", dur)]);
     let usage_line = |cost: &str, tokens: &str, cache_pct: &str, reqs: &str| {
@@ -3496,9 +3497,8 @@ mod macos {
                                 continue;
                             };
                             let _ = live.receive(update);
-                            let next_locale = is_prefs_update.then(|| {
-                                crate::locale::resolve_active_locale(live.prefs().locale)
-                            });
+                            let next_locale = is_prefs_update
+                                .then(|| crate::locale::resolve_active_locale(live.prefs().locale));
                             let questions = live.questions();
                             let ask = !asked_usage && live.usage_status.is_some();
                             if ask {
@@ -3577,9 +3577,8 @@ pub fn run_tray_with_home(home: Option<std::path::PathBuf>) {
 
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        let loc = crate::locale::resolve_active_locale(
-            zenpie_gui_model::i18n::LocalePreference::System,
-        );
+        let loc =
+            crate::locale::resolve_active_locale(zenpie_gui_model::i18n::LocalePreference::System);
         zenpie_gui_model::i18n::set_current_locale(loc);
         eprintln!("{}", tray_text(loc, TrayKey::ErrorUnsupportedPlatform));
         crate::gui::run_window(crate::GuiStartOptions {
@@ -3592,7 +3591,9 @@ pub fn run_tray_with_home(home: Option<std::path::PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snapshot::{UiInFlight, UiKey, UiOffer, UiQuota, UiQuotaWindow, UiTraceRow, UiVendorRow};
+    use crate::snapshot::{
+        UiInFlight, UiKey, UiOffer, UiQuota, UiQuotaWindow, UiTraceRow, UiVendorRow,
+    };
     use zenpie_api::UsageSummaryDto;
     use zenpie_gui_model::session::Update;
 
@@ -3734,28 +3735,36 @@ mod tests {
         );
 
         assert_eq!(
-            adapt_vendor_quota_locale(&v_one_model, Locale::EnUs).0.display,
+            adapt_vendor_quota_locale(&v_one_model, Locale::EnUs)
+                .0
+                .display,
             TrayQuotaDisplay::Fallback {
                 text: "1 model".into(),
                 warn: false
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_three_models, Locale::EnUs).0.display,
+            adapt_vendor_quota_locale(&v_three_models, Locale::EnUs)
+                .0
+                .display,
             TrayQuotaDisplay::Fallback {
                 text: "3 models".into(),
                 warn: false
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_one_key, Locale::EnUs).0.display,
+            adapt_vendor_quota_locale(&v_one_key, Locale::EnUs)
+                .0
+                .display,
             TrayQuotaDisplay::Fallback {
                 text: "1 key".into(),
                 warn: false
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_two_keys, Locale::EnUs).0.display,
+            adapt_vendor_quota_locale(&v_two_keys, Locale::EnUs)
+                .0
+                .display,
             TrayQuotaDisplay::Fallback {
                 text: "2 keys".into(),
                 warn: false
@@ -3769,28 +3778,37 @@ mod tests {
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_waiting, Locale::EnUs).0.display,
+            adapt_vendor_quota_locale(&v_waiting, Locale::EnUs)
+                .0
+                .display,
             TrayQuotaDisplay::Fallback {
                 text: "Syncing".into(),
                 warn: false
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_one_model, Locale::ZhCn).0.display,
+            adapt_vendor_quota_locale(&v_one_model, Locale::ZhCn)
+                .0
+                .display,
             TrayQuotaDisplay::Fallback {
                 text: "1 个模型".into(),
                 warn: false
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_two_keys, Locale::ZhCn).0.display,
+            adapt_vendor_quota_locale(&v_two_keys, Locale::ZhCn)
+                .0
+                .display,
             TrayQuotaDisplay::Fallback {
                 text: "2 个密钥".into(),
                 warn: false
             }
         );
 
-        match adapt_vendor_quota_locale(&v_default_win, Locale::EnUs).0.display {
+        match adapt_vendor_quota_locale(&v_default_win, Locale::EnUs)
+            .0
+            .display
+        {
             TrayQuotaDisplay::Meters { items, .. } => {
                 assert_eq!(items[0].label, "Quota");
                 assert_eq!(items[0].reset_hint.as_deref(), Some("Resets 09:00"));
@@ -3855,7 +3873,8 @@ mod tests {
             },
         ];
 
-        let en = TraySummary::from_snapshot_at_locale(&snap, now_ms, UsageRange::Today, Locale::EnUs);
+        let en =
+            TraySummary::from_snapshot_at_locale(&snap, now_ms, UsageRange::Today, Locale::EnUs);
         assert_eq!(en.requests[0].status_text, "Answering");
         assert_eq!(en.requests[0].telemetry_right, "↑42K cache 78%  ↓~620  6s");
         assert_eq!(en.requests[1].status_text, "Connecting");
@@ -3865,7 +3884,8 @@ mod tests {
             "$0.24   43K tok   Cache 77%   1 req"
         );
 
-        let zh = TraySummary::from_snapshot_at_locale(&snap, now_ms, UsageRange::Today, Locale::ZhCn);
+        let zh =
+            TraySummary::from_snapshot_at_locale(&snap, now_ms, UsageRange::Today, Locale::ZhCn);
         assert_eq!(zh.requests[0].status_text, "回答中");
         assert_eq!(zh.requests[0].telemetry_right, "↑42K 缓存78%  ↓~620  6s");
         assert_eq!(zh.requests[1].status_text, "连接中");
@@ -3913,7 +3933,10 @@ mod tests {
         let en_idle =
             TraySummary::from_snapshot_at_locale(&snap, now_ms, UsageRange::Today, Locale::EnUs);
         assert_eq!(en_idle.requests[0].status_text, "Failed");
-        assert_eq!(en_idle.requests[0].telemetry_right, "↑10K cache 50%  3m ago");
+        assert_eq!(
+            en_idle.requests[0].telemetry_right,
+            "↑10K cache 50%  3m ago"
+        );
         assert_eq!(
             en_idle.usage.as_ref().expect("usage").summary_text,
             "$0.24   43K tok   Cache 77%   148 reqs"

@@ -345,10 +345,9 @@ impl DaemonCtl {
             }
         };
         let addr = |k: &str| {
-            status[k]
-                .as_str()
-                .map(str::to_string)
-                .ok_or_else(|| DaemonError::Ipc(host_f(HostKey::DaemonStatusMissingField, &[("field", k)])))
+            status[k].as_str().map(str::to_string).ok_or_else(|| {
+                DaemonError::Ipc(host_f(HostKey::DaemonStatusMissingField, &[("field", k)]))
+            })
         };
         let (admin_base, inference) = (
             format!("http://{}", addr("admin_addr")?),

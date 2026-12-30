@@ -680,7 +680,8 @@ fn validate_external_url(url: &str) -> Result<String, String> {
     {
         return Err(host_t(HostKey::ErrorUrlControlChars).into());
     }
-    let parsed = tauri::Url::parse(url).map_err(|_| host_t(HostKey::ErrorInvalidUrl).to_string())?;
+    let parsed =
+        tauri::Url::parse(url).map_err(|_| host_t(HostKey::ErrorInvalidUrl).to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err(host_t(HostKey::ErrorOnlyHttpHttps).into());
     }

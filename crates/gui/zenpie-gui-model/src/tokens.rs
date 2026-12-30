@@ -11,8 +11,8 @@ pub use fonts::{
     sidebar_collapsed, size, step_text_scale, type_scale,
 };
 
-use surfaces::{compose_palette, surface_for_preset};
 use crate::i18n::{HostKey, Locale, current_locale, host_text};
+use surfaces::{compose_palette, surface_for_preset};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WindowBackdrop {

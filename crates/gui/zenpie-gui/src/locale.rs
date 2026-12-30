@@ -77,7 +77,7 @@ pub fn locale_override_code() -> Option<&'static str> {
     Some(resolve_preference_locale(ov).code())
 }
 
-#[cfg(any(target_os = "macos", not(target_os = "windows")))]
+#[cfg(not(target_os = "windows"))]
 fn detect_posix_env_locale() -> Option<String> {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(key) {

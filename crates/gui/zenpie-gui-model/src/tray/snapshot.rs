@@ -372,7 +372,10 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto, local
     }
 }
 
-pub(super) fn build_quota_items(resp: &ProviderQuotaResponse, locale: Locale) -> Vec<TrayQuotaItem> {
+pub(super) fn build_quota_items(
+    resp: &ProviderQuotaResponse,
+    locale: Locale,
+) -> Vec<TrayQuotaItem> {
     resp.entries
         .iter()
         .filter(|e| e.status == ProviderQuotaStatus::Ok)
@@ -863,6 +866,10 @@ pub(super) async fn stop_local_daemon_ipc(dirs: &Dirs, locale: Locale) -> Result
     .map(|_| ())
     .map_err(|e| {
         let err_s = e.to_string();
-        tray_fmt(locale, TrayKey::WorkerStopGatewayFailed, &[("error", &err_s)])
+        tray_fmt(
+            locale,
+            TrayKey::WorkerStopGatewayFailed,
+            &[("error", &err_s)],
+        )
     })
 }

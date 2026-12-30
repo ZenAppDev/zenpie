@@ -244,8 +244,11 @@ impl GuiOtaManager {
     fn snapshot_from(driver: &OtaDriver) -> OtaSnapshot {
         let state = state_from_driver(driver);
         let locale = current_locale();
-        let topbar_hint =
-            hint_for_state_for(&state, host_text(locale, HostKey::OpsOtaClientLabel), locale);
+        let topbar_hint = hint_for_state_for(
+            &state,
+            host_text(locale, HostKey::OpsOtaClientLabel),
+            locale,
+        );
         OtaSnapshot {
             prefs: driver.prefs().clone(),
             state,

@@ -135,8 +135,10 @@ fn parse_cli(raw: &[OsString]) -> Result<ParseOutcome, String> {
             "--theme" => cli.theme = Some(take_val(&args, &mut idx, f, v)?),
             "--lang" => {
                 let raw = take_val(&args, &mut idx, f, v)?;
-                let pref = zenpie_gui_model::i18n::LocalePreference::parse(&raw)
-                    .ok_or_else(|| format!("invalid --lang (expected system|zh-CN|en-US): {raw}"))?;
+                let pref =
+                    zenpie_gui_model::i18n::LocalePreference::parse(&raw).ok_or_else(|| {
+                        format!("invalid --lang (expected system|zh-CN|en-US): {raw}")
+                    })?;
                 cli.lang = Some(pref.as_key().to_string());
             }
             "--exit-after-ms" => {

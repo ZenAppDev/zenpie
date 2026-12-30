@@ -432,8 +432,8 @@ impl AppActor {
             })
             .await
             .map_err(|_| host_t(HostKey::AuthLocalImportFailed).to_string())??;
-            let local = probed
-                .ok_or_else(|| host_t(HostKey::AuthMissingLocalImportInfo).to_string())?;
+            let local =
+                probed.ok_or_else(|| host_t(HostKey::AuthMissingLocalImportInfo).to_string())?;
             return Ok(UiAuthStart {
                 auth_id,
                 method,
@@ -956,10 +956,7 @@ impl AppActor {
                         ),
                         None,
                         None,
-                        Some(host_f(
-                            HostKey::AuthMcpLoopbackFailed,
-                            &[("detail", &err)],
-                        )),
+                        Some(host_f(HostKey::AuthMcpLoopbackFailed, &[("detail", &err)])),
                     ),
                     _ => (
                         format!(

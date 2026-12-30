@@ -337,7 +337,10 @@ pub async fn dispatch_sync_and_io_command(
             match admin.sync_resolve(&path, choice).await {
                 Ok(st) => {
                     let _ = tx.send(Update::Sync(st));
-                    send_notice(tx, host_f(HostKey::SyncConflictResolved, &[("path", &path)]));
+                    send_notice(
+                        tx,
+                        host_f(HostKey::SyncConflictResolved, &[("path", &path)]),
+                    );
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -509,10 +512,7 @@ pub async fn dispatch_sync_and_io_command(
                     });
                     let _ = tx.send(Update::WebSearchPolicy(saved));
                     push_runtime_views(&admin, tx).await;
-                    send_notice(
-                        tx,
-                        host_f(HostKey::SyncWebSearchSaved, &[("label", label)]),
-                    );
+                    send_notice(tx, host_f(HostKey::SyncWebSearchSaved, &[("label", label)]));
                 }
                 Err(e) => {
                     let detail = e.to_string();

@@ -4,36 +4,92 @@ use zenpie_decl::PageLayout;
 use crate::i18n::{HostKey, Locale, current_locale, host_f, host_t, host_text};
 
 const SETTINGS_META: &[(SettingsSection, &str, HostKey)] = &[
-    (SettingsSection::General, "general", HostKey::ShellSettingsGeneral),
-    (SettingsSection::Appearance, "appearance", HostKey::ShellSettingsAppearance),
-    (SettingsSection::Network, "network", HostKey::ShellSettingsNetwork),
+    (
+        SettingsSection::General,
+        "general",
+        HostKey::ShellSettingsGeneral,
+    ),
+    (
+        SettingsSection::Appearance,
+        "appearance",
+        HostKey::ShellSettingsAppearance,
+    ),
+    (
+        SettingsSection::Network,
+        "network",
+        HostKey::ShellSettingsNetwork,
+    ),
     (SettingsSection::Sync, "sync", HostKey::ShellSettingsSync),
-    (SettingsSection::RemoteServers, "remote", HostKey::ShellSettingsRemote),
+    (
+        SettingsSection::RemoteServers,
+        "remote",
+        HostKey::ShellSettingsRemote,
+    ),
     (SettingsSection::About, "about", HostKey::ShellSettingsAbout),
 ];
 
 const CATEGORY_META: &[(PluginCategory, &str, HostKey)] = &[
     (PluginCategory::All, "all", HostKey::ShellCatAll),
     (PluginCategory::Core, "core", HostKey::ShellCatCore),
-    (PluginCategory::Provider, "provider", HostKey::ShellCatProvider),
+    (
+        PluginCategory::Provider,
+        "provider",
+        HostKey::ShellCatProvider,
+    ),
     (PluginCategory::Agent, "agent", HostKey::ShellCatAgent),
     (PluginCategory::Tools, "tools", HostKey::ShellCatTools),
-    (PluginCategory::Middleware, "middleware", HostKey::ShellCatMiddleware),
-    (PluginCategory::Observer, "observer", HostKey::ShellCatObserver),
+    (
+        PluginCategory::Middleware,
+        "middleware",
+        HostKey::ShellCatMiddleware,
+    ),
+    (
+        PluginCategory::Observer,
+        "observer",
+        HostKey::ShellCatObserver,
+    ),
 ];
 
 const SLOT_META: &[(&str, PluginCategory, Option<HostKey>)] = &[
     ("mcp", PluginCategory::Core, None),
-    ("skills", PluginCategory::Core, Some(HostKey::ShellSlotSkills)),
-    ("router", PluginCategory::Core, Some(HostKey::ShellSlotRouter)),
-    ("protocol", PluginCategory::Core, Some(HostKey::ShellSlotProtocol)),
-    ("catalog", PluginCategory::Core, Some(HostKey::ShellSlotCatalog)),
-    ("provider", PluginCategory::Provider, Some(HostKey::ShellCatProvider)),
+    (
+        "skills",
+        PluginCategory::Core,
+        Some(HostKey::ShellSlotSkills),
+    ),
+    (
+        "router",
+        PluginCategory::Core,
+        Some(HostKey::ShellSlotRouter),
+    ),
+    (
+        "protocol",
+        PluginCategory::Core,
+        Some(HostKey::ShellSlotProtocol),
+    ),
+    (
+        "catalog",
+        PluginCategory::Core,
+        Some(HostKey::ShellSlotCatalog),
+    ),
+    (
+        "provider",
+        PluginCategory::Provider,
+        Some(HostKey::ShellCatProvider),
+    ),
     ("agent", PluginCategory::Agent, Some(HostKey::ShellCatAgent)),
     ("tools", PluginCategory::Tools, Some(HostKey::ShellCatTools)),
     ("tool", PluginCategory::Tools, Some(HostKey::ShellCatTools)),
-    ("middleware", PluginCategory::Middleware, Some(HostKey::ShellCatMiddleware)),
-    ("observer", PluginCategory::Observer, Some(HostKey::ShellCatObserver)),
+    (
+        "middleware",
+        PluginCategory::Middleware,
+        Some(HostKey::ShellCatMiddleware),
+    ),
+    (
+        "observer",
+        PluginCategory::Observer,
+        Some(HostKey::ShellCatObserver),
+    ),
 ];
 
 #[derive(
@@ -186,7 +242,11 @@ impl PluginCategory {
         Self::slot_label_for(slots, current_locale())
     }
 
-    pub fn plugin_slot_label_for(plugin_id: &str, slots: &[String], locale: Locale) -> &'static str {
+    pub fn plugin_slot_label_for(
+        plugin_id: &str,
+        slots: &[String],
+        locale: Locale,
+    ) -> &'static str {
         if Self::is_catalog(plugin_id, slots) {
             host_text(locale, HostKey::ShellSlotCatalog)
         } else {

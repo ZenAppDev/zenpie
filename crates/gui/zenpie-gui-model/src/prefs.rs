@@ -324,7 +324,10 @@ impl DesktopPrefs {
         copy.text_scale = clamp_text_scale(copy.text_scale);
         let bytes = zenpie_x::json::to_vec_pretty(&copy).map_err(|e| {
             let detail = e.to_string();
-            std::io::Error::other(host_f(HostKey::PrefsSerializeFailed, &[("detail", &detail)]))
+            std::io::Error::other(host_f(
+                HostKey::PrefsSerializeFailed,
+                &[("detail", &detail)],
+            ))
         })?;
         zenpie_x::atomic_write(&config_dir.join(DESKTOP_PREFS_FILE), &bytes)
     }

@@ -504,7 +504,10 @@ pub async fn dispatch_command(
             crate::i18n::sync_current_locale_from_pref(prefs.locale);
             if let Err(e) = prefs.save(&rt.config_dir) {
                 let detail = e.to_string();
-                send_err(tx, host_f(HostKey::CmdSavePrefsFailed, &[("detail", &detail)]));
+                send_err(
+                    tx,
+                    host_f(HostKey::CmdSavePrefsFailed, &[("detail", &detail)]),
+                );
             }
         }
         Command::Hub { request, reply } => {
@@ -555,7 +558,10 @@ pub async fn dispatch_command(
                 }
                 Err(e) => {
                     let detail = e.to_string();
-                    send_err(tx, host_f(HostKey::CmdRemoveEntryFailed, &[("detail", &detail)]));
+                    send_err(
+                        tx,
+                        host_f(HostKey::CmdRemoveEntryFailed, &[("detail", &detail)]),
+                    );
                 }
             }
         }
@@ -854,15 +860,8 @@ pub async fn dispatch_command(
                         },
                         &[("id", &id)],
                     );
-                    finish_plugin_op(
-                        &gw,
-                        rt.active_workspace.is_local(),
-                        tx,
-                        &id,
-                        msg,
-                        enabled,
-                    )
-                    .await;
+                    finish_plugin_op(&gw, rt.active_workspace.is_local(), tx, &id, msg, enabled)
+                        .await;
                 }
                 Err(e) => send_err(tx, e),
             }

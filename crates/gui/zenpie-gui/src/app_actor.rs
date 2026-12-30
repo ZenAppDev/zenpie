@@ -130,8 +130,7 @@ impl AppActor {
                         st.last_error = Some(err);
                     }
                     if is_prefs_update {
-                        let resolved =
-                            crate::locale::resolve_active_locale(st.live.prefs().locale);
+                        let resolved = crate::locale::resolve_active_locale(st.live.prefs().locale);
                         zenpie_gui_model::i18n::set_current_locale(resolved);
                     }
                     let questions = st.live.questions();

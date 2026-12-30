@@ -48,9 +48,7 @@ impl LocalePreference {
         let normalized = normalize_tag(raw);
         match normalized.as_str() {
             "system" | "auto" => Some(Self::System),
-            "zh" | "zh-cn" | "zh-hans" | "zh-hans-cn" | "zh-sg" | "zh-hans-sg" => {
-                Some(Self::ZhCn)
-            }
+            "zh" | "zh-cn" | "zh-hans" | "zh-hans-cn" | "zh-sg" | "zh-hans-sg" => Some(Self::ZhCn),
             "en" | "en-us" => Some(Self::EnUs),
             _ => None,
         }
@@ -442,11 +440,23 @@ mod tests {
             SettingsSection::Network.label_for(Locale::EnUs),
             "Network & Proxy"
         );
-        assert_eq!(PluginCategory::Provider.label_for(Locale::EnUs), "Providers");
-        assert_eq!(ThemePreset::GoogleBlue.label_for(Locale::EnUs), "Google Blue");
+        assert_eq!(
+            PluginCategory::Provider.label_for(Locale::EnUs),
+            "Providers"
+        );
+        assert_eq!(
+            ThemePreset::GoogleBlue.label_for(Locale::EnUs),
+            "Google Blue"
+        );
         assert_eq!(AppearanceMode::System.label_for(Locale::EnUs), "System");
-        assert_eq!(load_mode_short_label_for(LoadMode::Dynamic, Locale::EnUs), "On demand");
-        assert_eq!(load_mode_short_label_for(LoadMode::Static, Locale::EnUs), "Always");
+        assert_eq!(
+            load_mode_short_label_for(LoadMode::Dynamic, Locale::EnUs),
+            "On demand"
+        );
+        assert_eq!(
+            load_mode_short_label_for(LoadMode::Static, Locale::EnUs),
+            "Always"
+        );
 
         let html_en = callback_html(Locale::EnUs, false);
         assert!(html_en.contains("lang=\"en-US\""));

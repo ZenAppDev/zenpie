@@ -594,12 +594,30 @@ mod tests {
 
     #[test]
     fn main_window_state_and_mcp_tags_localize() {
-        assert_eq!(MainWindowState::Checking.action_label_for(Locale::ZhCn), "检测主窗口");
-        assert_eq!(MainWindowState::Open.action_label_for(Locale::ZhCn), "关闭主窗口");
-        assert_eq!(MainWindowState::Closed.action_label_for(Locale::ZhCn), "打开主窗口");
-        assert_eq!(MainWindowState::Checking.action_label_for(Locale::EnUs), "Checking window");
-        assert_eq!(MainWindowState::Open.action_label_for(Locale::EnUs), "Close window");
-        assert_eq!(MainWindowState::Closed.action_label_for(Locale::EnUs), "Open window");
+        assert_eq!(
+            MainWindowState::Checking.action_label_for(Locale::ZhCn),
+            "检测主窗口"
+        );
+        assert_eq!(
+            MainWindowState::Open.action_label_for(Locale::ZhCn),
+            "关闭主窗口"
+        );
+        assert_eq!(
+            MainWindowState::Closed.action_label_for(Locale::ZhCn),
+            "打开主窗口"
+        );
+        assert_eq!(
+            MainWindowState::Checking.action_label_for(Locale::EnUs),
+            "Checking window"
+        );
+        assert_eq!(
+            MainWindowState::Open.action_label_for(Locale::EnUs),
+            "Close window"
+        );
+        assert_eq!(
+            MainWindowState::Closed.action_label_for(Locale::EnUs),
+            "Open window"
+        );
 
         let tool = TrayMcpItem {
             id: format!("{}search", crate::matrix::TOOL_PREFIX),
@@ -635,10 +653,22 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(tray_gateway_menu_label_for(&running, false, Locale::ZhCn), "服务运行中");
-        assert_eq!(tray_gateway_menu_label_for(&running, false, Locale::EnUs), "Gateway running");
-        assert_eq!(tray_gateway_menu_label_for(&running, true, Locale::EnUs), "Stopping gateway…");
-        assert_eq!(tray_gateway_menu_label_for(&stopped, true, Locale::EnUs), "Starting gateway…");
+        assert_eq!(
+            tray_gateway_menu_label_for(&running, false, Locale::ZhCn),
+            "服务运行中"
+        );
+        assert_eq!(
+            tray_gateway_menu_label_for(&running, false, Locale::EnUs),
+            "Gateway running"
+        );
+        assert_eq!(
+            tray_gateway_menu_label_for(&running, true, Locale::EnUs),
+            "Stopping gateway…"
+        );
+        assert_eq!(
+            tray_gateway_menu_label_for(&stopped, true, Locale::EnUs),
+            "Starting gateway…"
+        );
         assert_eq!(
             tray_gateway_menu_label_for(&stopped, false, Locale::EnUs),
             "Gateway stopped (click to start)"

@@ -89,7 +89,11 @@ fn format_refresh_models_outcome(
             )),
         };
     }
-    let total = scoped.iter().map(|p| p.models.len()).sum::<usize>().to_string();
+    let total = scoped
+        .iter()
+        .map(|p| p.models.len())
+        .sum::<usize>()
+        .to_string();
     Ok(host_f(
         HostKey::OpsRefreshAllModelsDone,
         &[("count", &total), ("suffix", &suffix)],
@@ -350,7 +354,11 @@ pub async fn dispatch_ops_command(
                         tx,
                         host_f(
                             HostKey::OpsPoolStrategySet,
-                            &[("plugin", &plugin), ("pool", &pool), ("strategy", &strategy)],
+                            &[
+                                ("plugin", &plugin),
+                                ("pool", &pool),
+                                ("strategy", &strategy),
+                            ],
                         ),
                     )
                     .await;
@@ -459,16 +467,17 @@ pub async fn dispatch_ops_command(
                                         &[("id", &id), ("count", &count), ("ms", &ms)],
                                     )
                                 }
-                                None => {
-                                    host_f(HostKey::OpsMcpTestOk, &[("id", &id), ("ms", &ms)])
-                                }
+                                None => host_f(HostKey::OpsMcpTestOk, &[("id", &id), ("ms", &ms)]),
                             }
                         } else {
                             let detail = res
                                 .message
                                 .as_deref()
                                 .unwrap_or_else(|| host_t(HostKey::OpsUnknownError));
-                            host_f(HostKey::OpsMcpTestFailed, &[("id", &id), ("detail", detail)])
+                            host_f(
+                                HostKey::OpsMcpTestFailed,
+                                &[("id", &id), ("detail", detail)],
+                            )
                         };
                         let _ = t_tx.send(Update::McpServerTested(res));
                         if ok {
@@ -481,7 +490,10 @@ pub async fn dispatch_ops_command(
                         let detail = e.to_string();
                         send_err(
                             &t_tx,
-                            host_f(HostKey::OpsMcpTestError, &[("id", &id), ("detail", &detail)]),
+                            host_f(
+                                HostKey::OpsMcpTestError,
+                                &[("id", &id), ("detail", &detail)],
+                            ),
                         );
                     }
                 }
@@ -1028,8 +1040,11 @@ fn dispatch_ota_check_gui(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
         let _guard = guard;
         match gui_ota.check(true).await {
             Ok((snap, _)) => {
-                let feedback =
-                    manual_ota_check_feedback(host_t(HostKey::OpsOtaClientLabel), &snap.state, false);
+                let feedback = manual_ota_check_feedback(
+                    host_t(HostKey::OpsOtaClientLabel),
+                    &snap.state,
+                    false,
+                );
                 let _ = tx.send(Update::GuiOta(snap));
                 if let Some(msg) = feedback {
                     let _ = tx.send(msg);
@@ -1148,10 +1163,7 @@ fn dispatch_ota_download_gui(
                 };
                 let _ = tx.send(Update::GuiOta(snap));
                 if let Some(ver) = ready_ver {
-                    send_notice(
-                        &tx,
-                        host_f(HostKey::OpsOtaGuiReady, &[("version", &ver)]),
-                    );
+                    send_notice(&tx, host_f(HostKey::OpsOtaGuiReady, &[("version", &ver)]));
                 }
             }
             Err(e) => {
@@ -1197,10 +1209,7 @@ fn dispatch_ota_download_gateway(
                 };
                 let _ = tx.send(Update::GatewayOta(snap));
                 if let Some(ver) = ready_ver {
-                    send_notice(
-                        &tx,
-                        host_f(HostKey::OpsOtaGwReady, &[("version", &ver)]),
-                    );
+                    send_notice(&tx, host_f(HostKey::OpsOtaGwReady, &[("version", &ver)]));
                 }
             }
             Err(e) => {
