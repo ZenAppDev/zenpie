@@ -674,6 +674,7 @@ export interface UiPrefs {
   reduceMotion: boolean;
   hideAccounts: boolean;
   favoriteModels: string[];
+  hiddenAgents: string[];
   autostart: boolean;
   cliInstalled: boolean;
   cliPath: string | null;

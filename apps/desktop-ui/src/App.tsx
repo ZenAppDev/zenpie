@@ -45,6 +45,28 @@ const DRAWER_W = 440;
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
 const IS_WINDOWS = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent);
 
+function AppMark({ className }: { className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 64 64"
+      aria-hidden="true"
+      className={className}
+    >
+      <g transform="translate(-0.91 -1.01) scale(0.25713)">
+        <path
+          fill="currentColor"
+          d="M38.42 61.79L114 23.99C120.94 20.52 129.09 20.47 136.07 23.85L212.81 61C220.79 64.86 225 71.58 225 80.44L225 149.25C225 161.93 216.43 168.36 207.33 165.08L152.09 145.19C149.29 144.19 148.54 140.58 150.69 138.53L174.8 115.58L38.83 68.23C35.91 67.21 35.65 63.18 38.42 61.79Z"
+        />
+        <path
+          fill="currentColor"
+          d="M37.95 136.71L91.74 113.54C94.3 112.44 96.4 112.24 98.31 112.71L105.19 114.43C109.23 115.43 111.04 120.15 108.71 123.6L85.23 158.41L186.28 195.99C189.49 197.18 189.81 201.59 186.82 203.24L134.87 231.92C127.2 236.15 118 236.55 109.99 233L40.58 202.24C34.44 199.53 31 194.23 31 187.52L31 147.27C31 142.43 33.51 138.62 37.95 136.71Z"
+        />
+      </g>
+    </svg>
+  );
+}
+
 const EMPTY_SNAPSHOT: UiSnapshot = {
   loaded: false,
   service: 'connecting',
@@ -104,6 +126,7 @@ const EMPTY_SNAPSHOT: UiSnapshot = {
     reduceMotion: false,
     hideAccounts: false,
     favoriteModels: [],
+    hiddenAgents: [],
     autostart: false,
     cliInstalled: false,
     cliPath: null,
@@ -329,6 +352,7 @@ function DesktopShell() {
   const effectiveOverride = themeOverrideActive ? snapshot.themeOverride : null;
   const themeMode = effectiveOverride ?? snapshot.prefs.appearanceMode;
   const favorites = snapshot.prefs.favoriteModels;
+  const hiddenAgents = snapshot.prefs.hiddenAgents ?? [];
   const handleThemeMode = useCallback(
     (mode: 'system' | 'light' | 'dark') => {
       setThemeOverrideActive(false);
@@ -339,6 +363,28 @@ function DesktopShell() {
   const handleFavoritesChange = useCallback(
     (favs: string[]) => apply(bridge.prefsSave({ favoriteModels: favs })),
     [apply],
+  );
+  const handleHideAgent = useCallback(
+    (id: string) => {
+      const lower = id.toLowerCase();
+      if (!hiddenAgents.some((x) => x.toLowerCase() === lower)) {
+        apply(bridge.prefsSave({ hiddenAgents: [...hiddenAgents, id] }));
+      }
+      setDrawer((curr) =>
+        curr && (curr.kind === 'new-agent' || curr.kind === 'agent') && curr.id === id ? null : curr,
+      );
+    },
+    [hiddenAgents, apply],
+  );
+  const handleShowAgent = useCallback(
+    (id: string) => {
+      const lower = id.toLowerCase();
+      const next = hiddenAgents.filter((x) => x.toLowerCase() !== lower);
+      if (next.length !== hiddenAgents.length) {
+        apply(bridge.prefsSave({ hiddenAgents: next }));
+      }
+    },
+    [hiddenAgents, apply],
   );
 
   const dark =
@@ -600,6 +646,7 @@ function DesktopShell() {
   const visibleNav = isRemote ? NAV.filter((n) => n.key !== 'agents') : NAV;
   const activeTab: TabKey = isRemote && tab === 'agents' ? 'prov' : tab;
   const title = visibleNav.find((n) => n.key === activeTab)?.label ?? '设置';
+  const appVersion = snapshot.ota.gui?.currentVersion || snapshot.ota.currentVersion;
 
   const handleSelectWorkspace = useCallback(
     (target: string) => {
@@ -632,9 +679,38 @@ function DesktopShell() {
       >
         <NavRail.Header
           data-tauri-drag-region
-          className="flex-col items-stretch gap-1 bg-transparent bg-none px-0 pb-2"
+          className="flex-col items-stretch gap-1.5 bg-transparent bg-none px-0 pb-2"
         >
-          <div data-tauri-drag-region className={IS_MAC ? 'h-8 w-full' : 'h-[5px] w-full'} />
+          {IS_MAC ? <div data-tauri-drag-region className="h-7 w-full" /> : null}
+          <div
+            data-tauri-drag-region
+            data-t="app-brand"
+            className="flex items-center gap-2 px-2 pt-1 pb-0.5 select-none"
+          >
+            <span
+              data-tauri-drag-region
+              className="flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-background text-foreground ring-1 ring-border"
+            >
+              <AppMark className="pointer-events-none size-3.5" />
+            </span>
+            <div data-tauri-drag-region className="min-w-0 flex-1 leading-none">
+              <span
+                data-tauri-drag-region
+                className="block truncate text-[13.5px] font-semibold tracking-[-0.015em] text-foreground"
+              >
+                ZenPie
+              </span>
+              {appVersion ? (
+                <span
+                  data-tauri-drag-region
+                  title={`v${appVersion}`}
+                  className="mt-0.5 block truncate font-mono text-[12px] text-muted-foreground tabular-nums"
+                >
+                  v{appVersion}
+                </span>
+              ) : null}
+            </div>
+          </div>
           <WorkspaceSwitcher
             workspace={snapshot.workspace}
             service={snapshot.service}
@@ -776,7 +852,9 @@ function DesktopShell() {
                   snapshot={snapshot}
                   drawer={drawer}
                   favorites={favorites}
+                  hiddenAgents={hiddenAgents}
                   onFavoritesChange={handleFavoritesChange}
+                  onHideAgent={handleHideAgent}
                   onOpenDrawer={openDrawer}
                   onRestartDaemon={() => void bridge.restartDaemon()}
                   onTurn={(id, on) => void handleTurn(id, on)}
@@ -863,7 +941,10 @@ function DesktopShell() {
           snapshot={snapshot}
           forAgent={snapshot.agents.find((a) => a.id === waitingAgent)?.name}
           favorites={favorites}
+          hiddenAgents={hiddenAgents}
           onFavoritesChange={handleFavoritesChange}
+          onHideAgent={handleHideAgent}
+          onShowAgent={handleShowAgent}
           onClose={closeDrawer}
           apply={apply}
           onExtView={setExtView}

@@ -25,6 +25,7 @@ MODULE_PATHS: Mapping[str, Tuple[str, ...]] = {
         "crates/shared/zenpie-decl/",
         "crates/shared/zenpie-x/",
         "scripts/build/",
+        "assets/brand/icons/",
         "Cargo.toml",
         "Cargo.lock",
         "scripts/release.py",

@@ -434,6 +434,7 @@ export const SAMPLE: UiSnapshot = {
     reduceMotion: false,
     hideAccounts: false,
     favoriteModels: [],
+    hiddenAgents: [],
     autostart: true,
     cliInstalled: true,
     cliPath: '/usr/local/bin/zenpie',

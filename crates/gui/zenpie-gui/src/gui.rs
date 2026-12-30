@@ -550,6 +550,7 @@ fn prefs_save(
     reduce_motion: Option<bool>,
     hide_accounts: Option<bool>,
     favorite_models: Option<Vec<String>>,
+    hidden_agents: Option<Vec<String>>,
 ) -> UiSnapshot {
     actor.prefs_save(
         appearance_mode,
@@ -557,6 +558,7 @@ fn prefs_save(
         reduce_motion,
         hide_accounts,
         favorite_models,
+        hidden_agents,
     )
 }
 

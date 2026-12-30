@@ -11,6 +11,8 @@ import { Sub } from './shared';
 export function NewAgentDrawer({
   snapshot,
   start,
+  hiddenAgents,
+  onShowAgent,
   onSyncIndex,
   onLookInto,
   onConfirmInstall,
@@ -19,6 +21,8 @@ export function NewAgentDrawer({
 }: {
   snapshot: UiSnapshot;
   start?: string;
+  hiddenAgents: string[];
+  onShowAgent: (id: string) => void;
   onSyncIndex: () => void;
   onLookInto: (id: string) => void;
   onConfirmInstall: () => void;
@@ -35,7 +39,6 @@ export function NewAgentDrawer({
   useEffect(() => {
     if (!added) return;
     onClose();
-    // Wait until the drawer finishes sliding out before clearing getting state, preventing mid-close flicker.
     const timer = window.setTimeout(() => onClearGetting(), 280);
     return () => window.clearTimeout(timer);
   }, [added, onClearGetting, onClose]);
@@ -71,11 +74,15 @@ export function NewAgentDrawer({
   }
 
   const q = query.trim().toLowerCase();
+  const hiddenSet = new Set(hiddenAgents.map((id) => id.toLowerCase()));
   const shown = snapshot.newAgents.filter((a) => `${a.name} ${a.id}`.toLowerCase().includes(q));
-  const groups: [string, UiNewAgent[]][] = [
-    ['已安装', shown.filter((a) => a.found)],
-    ['其他', shown.filter((a) => !a.found)],
-  ];
+  const hiddenInstalled = snapshot.agents.filter(
+    (a) => !a.on && hiddenSet.has(a.id.toLowerCase()) && `${a.name} ${a.id}`.toLowerCase().includes(q),
+  );
+  const detectedVisible = shown.filter((a) => a.found && !hiddenSet.has(a.id.toLowerCase()));
+  const hiddenDetected = shown.filter((a) => hiddenSet.has(a.id.toLowerCase()));
+  const others = shown.filter((a) => !a.found && !hiddenSet.has(a.id.toLowerCase()));
+  const hasHidden = hiddenInstalled.length + hiddenDetected.length > 0;
 
   return (
     <Frame title="添加 Agent">
@@ -94,26 +101,91 @@ export function NewAgentDrawer({
           />
         </Input.Group>
       </div>
-      {groups.map(([label, list]) =>
-        list.length > 0 ? (
-          <section key={label}>
-            <Sub>{label}</Sub>
-            {list.map((a) => (
-              <Opt
-                key={a.id}
-                t={`a:${a.id}`}
-                icon={<AgentPic id={a.canonicalId} icon={a.icon} w={24} />}
-                end={a.paused ? '已停用' : undefined}
-                onClick={() => setChosen(a)}
+      {detectedVisible.length > 0 ? (
+        <section>
+          <Sub>已安装</Sub>
+          {detectedVisible.map((a) => (
+            <Opt
+              key={a.id}
+              t={`a:${a.id}`}
+              icon={<AgentPic id={a.canonicalId} icon={a.icon} w={24} />}
+              end={a.paused ? '已停用' : undefined}
+              onClick={() => setChosen(a)}
+            >
+              {a.name}
+            </Opt>
+          ))}
+        </section>
+      ) : null}
+      {hasHidden ? (
+        <section>
+          <Sub>已隐藏</Sub>
+          {hiddenInstalled.map((a) => (
+            <div
+              key={a.id}
+              data-t={`a:${a.id}`}
+              className="-mx-3 flex min-h-12 w-[calc(100%+1.5rem)] items-center gap-2 rounded-lg px-3 transition-colors hover:bg-accent"
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-3 font-medium">
+                <AgentPic id={a.canonicalId} icon={a.icon} w={24} />
+                <span className="truncate">{a.name}</span>
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                data-t={`show:${a.id}`}
+                className="shrink-0 text-muted-foreground hover:text-foreground"
+                onClick={() => onShowAgent(a.id)}
               >
-                {a.name}
-              </Opt>
-            ))}
-          </section>
-        ) : null,
-      )}
+                显示
+              </Button>
+            </div>
+          ))}
+          {hiddenDetected.map((a) => (
+            <div
+              key={a.id}
+              className="-mx-3 flex min-h-12 w-[calc(100%+1.5rem)] items-center gap-2 rounded-lg px-3 transition-colors hover:bg-accent"
+            >
+              <button
+                type="button"
+                data-t={`a:${a.id}`}
+                onClick={() => setChosen(a)}
+                className="flex min-w-0 flex-1 items-center gap-3 text-left font-medium"
+              >
+                <AgentPic id={a.canonicalId} icon={a.icon} w={24} />
+                <span className="truncate">{a.name}</span>
+              </button>
+              <Button
+                variant="ghost"
+                size="sm"
+                data-t={`show:${a.id}`}
+                className="shrink-0 text-muted-foreground hover:text-foreground"
+                onClick={() => onShowAgent(a.id)}
+              >
+                显示
+              </Button>
+            </div>
+          ))}
+        </section>
+      ) : null}
+      {others.length > 0 ? (
+        <section>
+          <Sub>其他</Sub>
+          {others.map((a) => (
+            <Opt
+              key={a.id}
+              t={`a:${a.id}`}
+              icon={<AgentPic id={a.canonicalId} icon={a.icon} w={24} />}
+              end={a.paused ? '已停用' : undefined}
+              onClick={() => setChosen(a)}
+            >
+              {a.name}
+            </Opt>
+          ))}
+        </section>
+      ) : null}
       <IndexState snapshot={snapshot} what=" Agent " onSyncIndex={onSyncIndex} />
-      {shown.length === 0 && !snapshot.indexMissing ? (
+      {shown.length === 0 && hiddenInstalled.length === 0 && !snapshot.indexMissing ? (
         <p className="px-1 py-4 text-[13px] text-muted-foreground">无匹配结果</p>
       ) : null}
     </Frame>

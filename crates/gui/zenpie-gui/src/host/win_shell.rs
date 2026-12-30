@@ -16,13 +16,17 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize, IPersistFile,
 };
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
+    GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
     ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR,
-    SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+    SM_CXICON, SM_CXSMICON, SYSTEM_METRICS_INDEX, SendMessageW, WM_SETICON,
 };
 use windows::core::{BOOL, GUID, HSTRING, Interface};
 use zenpie_gui_model::win_shortcuts::{ShortcutBackends, ShortcutSpec};
@@ -64,6 +68,34 @@ pub(crate) fn pick_ico_frame(ico: &[u8], target: u32) -> Option<(&[u8], i32)> {
         }
     }
     best_ge.or(largest).map(|(dim, slice)| (slice, dim as i32))
+}
+
+pub(crate) fn enable_per_monitor_dpi_awareness() {
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+pub(crate) fn system_icon_px_for_dpi(metric: SYSTEM_METRICS_INDEX, dpi: u32) -> u32 {
+    let raw = if dpi > 0 {
+        unsafe { GetSystemMetricsForDpi(metric, dpi) }
+    } else {
+        unsafe { GetSystemMetrics(metric) }
+    };
+    raw.max(16) as u32
+}
+
+pub(crate) fn system_icon_px(metric: SYSTEM_METRICS_INDEX, hwnd: Option<HWND>) -> u32 {
+    let dpi = match hwnd {
+        Some(h) => {
+            let win_dpi = unsafe { GetDpiForWindow(h) };
+            if win_dpi > 0 {
+                win_dpi
+            } else {
+                unsafe { GetDpiForSystem() }
+            }
+        }
+        None => unsafe { GetDpiForSystem() },
+    };
+    system_icon_px_for_dpi(metric, dpi)
 }
 
 pub(crate) fn create_app_hicon(target_px: u32) -> Option<HICON> {
@@ -181,7 +213,7 @@ pub(crate) fn apply_window_chrome(hwnd_raw: *mut std::ffi::c_void, is_dark: bool
             std::mem::size_of::<BOOL>() as u32,
         )
     };
-    let big_px = unsafe { GetSystemMetrics(SM_CXICON) }.max(32) as u32;
+    let big_px = system_icon_px(SM_CXICON, Some(hwnd)).max(32);
     if let Some(big) = create_app_hicon(big_px) {
         unsafe {
             let _ = SendMessageW(
@@ -192,7 +224,7 @@ pub(crate) fn apply_window_chrome(hwnd_raw: *mut std::ffi::c_void, is_dark: bool
             );
         }
     }
-    let small_px = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+    let small_px = system_icon_px(SM_CXSMICON, Some(hwnd)).max(16);
     if let Some(small) = create_app_hicon(small_px) {
         unsafe {
             let _ = SendMessageW(
