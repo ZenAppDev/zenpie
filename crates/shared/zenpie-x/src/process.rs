@@ -425,6 +425,37 @@ pub fn configure_tokio_no_window(
     cmd
 }
 
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "Windows OTA helper requires clearing inherited std handles via kernel32"
+)]
+pub fn clear_std_handle_inheritance() {
+    use std::ffi::c_void;
+
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+    const INVALID_HANDLE_VALUE: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+        fn SetHandleInformation(h_object: *mut c_void, dw_mask: u32, dw_flags: u32) -> i32;
+    }
+
+    for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        let handle = unsafe { GetStdHandle(kind) };
+        if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn clear_std_handle_inheritance() {}
+
 #[inline(never)]
 fn spawn_detached_dyn(
     exe: &Path,

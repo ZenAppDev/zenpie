@@ -103,16 +103,31 @@ impl OtaDriver {
             return None;
         }
         if let Some(prepared) = self.verify_staged() {
+            let was_applying = matches!(self.status.phase, OtaPhase::Applying { .. });
             self.status.set_ready_from(&prepared);
+            if was_applying {
+                self.save_status();
+            }
             return Some(prepared);
         }
-        if matches!(self.status.phase, OtaPhase::Ready { .. }) {
+        if matches!(
+            self.status.phase,
+            OtaPhase::Ready { .. } | OtaPhase::Applying { .. }
+        ) {
             self.status.phase = OtaPhase::Idle;
             self.status.staged_sha256 = None;
             self.status.staged_at = None;
             self.save_status();
         }
         None
+    }
+
+    pub fn begin_applying(&mut self, version: &str) {
+        self.status.phase = OtaPhase::Applying {
+            version: version.to_string(),
+        };
+        self.status.last_error = None;
+        self.save_status();
     }
 
     pub fn config(&self) -> &OtaConfig {

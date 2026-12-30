@@ -30,6 +30,12 @@ pub(crate) struct InstanceGuard {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+impl InstanceGuard {
+    pub(crate) fn release_handle(&self) -> SingleInstanceRelease {
+        self.release.clone()
+    }
+}
+
 impl Drop for InstanceGuard {
     fn drop(&mut self) {
         self.release.release();

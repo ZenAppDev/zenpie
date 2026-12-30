@@ -167,6 +167,7 @@ fn apply_explicit_home_env(home: &std::path::Path) {
 }
 
 fn run_gui_ota_apply(apply: &zenpie_x::ota::replace::ApplyArgs) -> ExitCode {
+    zenpie_x::process::clear_std_handle_inheritance();
     let mut sink = Vec::new();
     let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
     if let Some(runtime_dir) = apply

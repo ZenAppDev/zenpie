@@ -236,11 +236,20 @@ pub(crate) fn run_windows_tray(home: Option<PathBuf>) {
         }
     };
 
-    let _ = zenpie_x::ota::PendingHealth::confirm_healthy(
-        &dirs.data,
-        zenpie_gui_model::updater::AssetFamily::Gui,
-        env!("CARGO_PKG_VERSION"),
-    );
+    if let Ok(exe) = std::env::current_exe()
+        && matches!(
+            zenpie_gui_model::updater::DesktopUpdater::startup_reconcile(
+                &dirs,
+                &exe,
+                env!("CARGO_PKG_VERSION"),
+                true,
+            ),
+            zenpie_x::ota::PendingUpdate::Armed(_)
+        )
+    {
+        drop(_guard);
+        return;
+    }
 
     let sm_icon = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
     let (hicon, owns_icon) = match super::win_shell::create_app_hicon(sm_icon) {

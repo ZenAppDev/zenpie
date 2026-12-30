@@ -7,6 +7,11 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize, IPersistFile,
@@ -15,8 +20,11 @@ use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
     ShellLink,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, HICON, LR_DEFAULTCOLOR};
-use windows::core::{GUID, HSTRING, Interface};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateIconFromResourceEx, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR,
+    SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+};
+use windows::core::{BOOL, GUID, HSTRING, Interface};
 use zenpie_gui_model::win_shortcuts::{ShortcutBackends, ShortcutSpec};
 
 const ICON_VERSION: u32 = 0x0003_0000;
@@ -31,7 +39,8 @@ pub(crate) fn pick_ico_frame(ico: &[u8], target: u32) -> Option<(&[u8], i32)> {
     if kind != 1 || count == 0 || ico.len() < 6 + count * 16 {
         return None;
     }
-    let mut best: Option<(u32, &[u8], i32)> = None;
+    let mut best_ge: Option<(u32, &[u8])> = None;
+    let mut largest: Option<(u32, &[u8])> = None;
     for i in 0..count {
         let base = 6 + i * 16;
         let raw_w = u32::from(ico[base]);
@@ -47,17 +56,23 @@ pub(crate) fn pick_ico_frame(ico: &[u8], target: u32) -> Option<(&[u8], i32)> {
         let Some(slice) = ico.get(off..off.saturating_add(len)) else {
             continue;
         };
-        let dist = dim.abs_diff(target);
-        if best.is_none_or(|(best_dist, _, _)| dist < best_dist) {
-            best = Some((dist, slice, dim as i32));
+        if dim >= target && best_ge.is_none_or(|(best_dim, _)| dim < best_dim) {
+            best_ge = Some((dim, slice));
+        }
+        if largest.is_none_or(|(max_dim, _)| dim > max_dim) {
+            largest = Some((dim, slice));
         }
     }
-    best.map(|(_, slice, dim)| (slice, dim))
+    best_ge.or(largest).map(|(dim, slice)| (slice, dim as i32))
 }
 
 pub(crate) fn create_app_hicon(target_px: u32) -> Option<HICON> {
-    let (slice, dim) = pick_ico_frame(APP_ICO, target_px)?;
-    unsafe { CreateIconFromResourceEx(slice, true, ICON_VERSION, dim, dim, LR_DEFAULTCOLOR) }.ok()
+    let desired = target_px.max(16) as i32;
+    let (slice, _) = pick_ico_frame(APP_ICO, target_px)?;
+    unsafe {
+        CreateIconFromResourceEx(slice, true, ICON_VERSION, desired, desired, LR_DEFAULTCOLOR)
+    }
+    .ok()
 }
 
 struct ComGuard {
@@ -144,6 +159,50 @@ fn desktop_dir() -> Option<PathBuf> {
 
 fn programs_dir() -> Option<PathBuf> {
     known_folder(&FOLDERID_Programs)
+}
+
+pub(crate) fn apply_window_chrome(hwnd_raw: *mut std::ffi::c_void, is_dark: bool) {
+    let hwnd = HWND(hwnd_raw);
+    let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corner).cast(),
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        )
+    };
+    let dark = BOOL::from(is_dark);
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        )
+    };
+    let big_px = unsafe { GetSystemMetrics(SM_CXICON) }.max(32) as u32;
+    if let Some(big) = create_app_hicon(big_px) {
+        unsafe {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(big.0 as isize)),
+            );
+        }
+    }
+    let small_px = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+    if let Some(small) = create_app_hicon(small_px) {
+        unsafe {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(small.0 as isize)),
+            );
+        }
+    }
 }
 
 pub(crate) fn register_shortcut_backends() {

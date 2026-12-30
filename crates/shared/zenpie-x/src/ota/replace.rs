@@ -118,6 +118,7 @@ fn parse_apply_args_vec(list: Vec<std::ffi::OsString>) -> Result<Option<ApplyArg
 }
 
 pub fn run_apply_helper(args: &ApplyArgs, wait_stdin_eof: bool) -> Result<(), OtaError> {
+    crate::process::clear_std_handle_inheritance();
     if wait_stdin_eof {
         let _ = io::stdin().read_to_end(&mut Vec::new());
     }
@@ -588,9 +589,10 @@ pub fn spawn_apply_helper(
     let update_dir = manifest.family.update_dir(data_dir);
     fs::create_dir_all(&update_dir).map_err(|e| io_path(&update_dir, e))?;
 
+    crate::process::clear_std_handle_inheritance();
     let (helper_path, owns_artifact) = if cfg!(windows) {
         let copy = update_dir.join(format!("zenpie-update-helper-{}.exe", unique_stamp()));
-        copy_file_synced(current_exe, &copy)?;
+        copy_file_fast(current_exe, &copy)?;
         (copy, true)
     } else {
         (current_exe.to_path_buf(), false)
@@ -679,6 +681,15 @@ fn retry_win_lock(
     delay_ms: impl Fn(u32) -> u64,
 ) -> io::Result<()> {
     retry_win_lock_dyn(max_retries, &mut op, &delay_ms)
+}
+
+pub(crate) fn copy_file_fast(src: &Path, dst: &Path) -> Result<(), OtaError> {
+    retry_win_lock(
+        COPY_MAX_RETRIES,
+        |_| fs::copy(src, dst).map(|_| ()),
+        |_| 100,
+    )
+    .map_err(|e| OtaError::Io(format!("拷贝 {} -> {}: {e}", src.display(), dst.display())))
 }
 
 pub(crate) fn copy_file_synced(src: &Path, dst: &Path) -> Result<(), OtaError> {

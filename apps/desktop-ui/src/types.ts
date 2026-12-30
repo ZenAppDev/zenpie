@@ -644,7 +644,7 @@ export interface UiWorkspaceState {
 
 export interface UiOtaComponentState {
   currentVersion: string;
-  state: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'up_to_date' | 'failed';
+  state: 'idle' | 'checking' | 'available' | 'downloading' | 'applying' | 'ready' | 'up_to_date' | 'failed';
   availableVersion: string | null;
   readyVersion: string | null;
   notesUrl: string | null;
@@ -656,7 +656,7 @@ export interface UiOtaComponentState {
 
 export interface UiOtaState {
   currentVersion: string;
-  state: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'up_to_date' | 'failed';
+  state: 'idle' | 'checking' | 'available' | 'downloading' | 'applying' | 'ready' | 'up_to_date' | 'failed';
   availableVersion: string | null;
   readyVersion: string | null;
   notesUrl: string | null;

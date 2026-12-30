@@ -132,8 +132,10 @@
   * {
     border-color: var(--border);
     outline-color: color-mix(in oklab, var(--ring) 50%, transparent);
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in oklab, var(--foreground) 22%, transparent) transparent;
+    scrollbar-width: none;
+  }
+  *::-webkit-scrollbar {
+    display: none;
   }
   /* Drawn inside: rows reach to the edge of what scrolls and an outline around them would be cut. */
   :focus-visible {

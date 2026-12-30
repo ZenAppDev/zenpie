@@ -24,5 +24,5 @@ export function Scroll({ className = '', at, children }: { className?: string; a
   }, []);
   /* A different list starts at its top. */
   useLayoutEffect(() => { held.current = null; pad.current!.style.height = '0px'; box.current!.scrollTop = 0; }, [at]);
-  return <div ref={box} data-scroll className={`overflow-y-auto [overflow-anchor:none] [scrollbar-gutter:stable] ${className}`}><div ref={body} className="flow-root">{children}</div><div ref={pad} aria-hidden /></div>;
+  return <div ref={box} data-scroll className={`overflow-y-auto [overflow-anchor:none] ${className}`}><div ref={body} className="flow-root">{children}</div><div ref={pad} aria-hidden /></div>;
 }

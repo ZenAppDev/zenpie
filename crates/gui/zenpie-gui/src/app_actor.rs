@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use zenpie_api::{
@@ -20,10 +20,12 @@ use zenpie_api::{
 use zenpie_gui_model::hub::{Request, Response};
 use zenpie_gui_model::plugins::PluginHost;
 use zenpie_gui_model::session::{
-    Command, SessionStartOptions, WorkspaceTarget, connect_with_options_and_waker_and_ui_busy,
+    Command, SessionStartOptions, Update, WorkspaceTarget,
+    connect_with_options_and_waker_and_ui_busy,
 };
 
 use crate::add::Found;
+use crate::host::single_instance::SingleInstanceRelease;
 use crate::live::{Live, Target, VendorId, save_address};
 use crate::snapshot::{UiRoute, UiSnapshot, UiUndoNotice, build_router_routes, parse_proxy_target};
 pub use extensions::{UiAdded, UiLook, Wanted};
@@ -61,6 +63,7 @@ pub struct AppActor {
     commands: UnboundedSender<Command>,
     app: AppHandle,
     home: Option<std::path::PathBuf>,
+    instance_release: SingleInstanceRelease,
     next_undo: AtomicU64,
 }
 
@@ -69,6 +72,7 @@ impl AppActor {
         app: AppHandle,
         home: Option<std::path::PathBuf>,
         session_options: SessionStartOptions,
+        instance_release: SingleInstanceRelease,
     ) -> Arc<Self> {
         let (commands, mut updates) = connect_with_options_and_waker_and_ui_busy(
             session_options,
@@ -87,6 +91,7 @@ impl AppActor {
             commands,
             app,
             home,
+            instance_release,
             next_undo: AtomicU64::new(1),
         });
 
@@ -107,6 +112,16 @@ impl AppActor {
         tauri::async_runtime::spawn(async move {
             let ticking = Arc::new(AtomicBool::new(false));
             while let Some(update) = updates.recv().await {
+                if matches!(update, Update::QuitApp) {
+                    bg.instance_release.release();
+                    if let Some(window) = bg.app.get_webview_window("main") {
+                        let _ = window.hide();
+                    }
+                    bg.flush_pending_removals_async(Duration::from_millis(500))
+                        .await;
+                    bg.app.exit(0);
+                    break;
+                }
                 let (questions, busy, snap) = {
                     let mut st = bg.lock_state();
                     if let Some(err) = st.live.receive(update) {
@@ -402,15 +417,17 @@ impl AppActor {
         let _ = tokio::time::timeout(LISTED_FOR, seen).await;
     }
 
-    async fn settle(&self) {
+    async fn settle_within(&self, timeout: Duration) {
         let (reply, answer) = oneshot::channel();
         self.send_commands(vec![Command::Settle { reply }]);
-        let _ = tokio::time::timeout(FINISH_FOR, answer).await;
+        let _ = tokio::time::timeout(timeout, answer).await;
     }
 
-    /// Finish what the operator asked for before the C2 window process exits: removals that were
-    /// not undone, and changes made just before closing.
-    pub fn flush_pending_removals(&self) {
+    async fn settle(&self) {
+        self.settle_within(FINISH_FOR).await;
+    }
+
+    pub async fn flush_pending_removals_async(&self, settle_timeout: Duration) {
         let tokens: Vec<String> = {
             let mut st = self.lock_state();
             for item in st.undos.values_mut() {
@@ -421,12 +438,14 @@ impl AppActor {
             st.undos.keys().cloned().collect()
         };
         self.lock_state().found.clear();
-        tauri::async_runtime::block_on(async {
-            for token in tokens {
-                self.commit_removal(&token).await;
-            }
-            self.settle().await;
-        });
+        for token in tokens {
+            self.commit_removal(&token).await;
+        }
+        self.settle_within(settle_timeout).await;
+    }
+
+    pub fn flush_pending_removals(&self) {
+        tauri::async_runtime::block_on(self.flush_pending_removals_async(FINISH_FOR));
     }
 
     pub fn plugin_sync_index(&self) -> UiSnapshot {
@@ -458,6 +477,13 @@ impl AppActor {
     }
 
     pub fn on_window_close(&self) {
+        self.instance_release.release();
+        if zenpie_gui_model::updater::is_ota_apply_in_progress() {
+            tauri::async_runtime::block_on(
+                self.flush_pending_removals_async(Duration::from_millis(500)),
+            );
+            return;
+        }
         self.flush_pending_removals();
         let close_to_tray = self.lock_state().live.prefs().close_to_tray;
         let runtime_dir = match self.home.as_deref() {

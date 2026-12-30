@@ -891,7 +891,7 @@ fn project_ota_component(
             None,
         ),
         UpdateState::Applying { version } => (
-            "ready",
+            "applying",
             Some(version.clone()),
             Some(version.clone()),
             ota.status.offer.as_ref().and_then(|o| o.notes_url.clone()),
@@ -921,6 +921,7 @@ fn project_ota_component(
 
 fn ota_state_priority(state: &str) -> u8 {
     match state {
+        "applying" => 7,
         "ready" => 6,
         "downloading" => 5,
         "available" => 4,

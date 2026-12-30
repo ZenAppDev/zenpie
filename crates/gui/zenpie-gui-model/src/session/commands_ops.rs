@@ -176,7 +176,7 @@ pub async fn dispatch_ops_command(
         Command::OtaCheckGateway => dispatch_ota_check_gateway(rt, tx),
         Command::OtaDownloadGui(offer) => dispatch_ota_download_gui(rt, offer, tx),
         Command::OtaDownloadGateway(offer) => dispatch_ota_download_gateway(rt, offer, tx),
-        Command::OtaRestartGui => return dispatch_ota_restart_gui(rt, tx),
+        Command::OtaRestartGui => dispatch_ota_restart_gui(rt, tx),
         Command::OtaRestartGateway => dispatch_ota_restart_gateway(rt, tx).await,
         Command::OtaApplyBoth => dispatch_ota_apply_both(rt, tx),
         Command::RestartDaemon => dispatch_restart_daemon(rt, tx).await,
@@ -943,6 +943,38 @@ fn dispatch_ota_check_gateway(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update
     });
 }
 
+async fn apply_gui_update_and_quit(
+    gui_ota: &crate::updater::GuiOtaManager,
+    tx: &UnboundedSender<Update>,
+    notice: &str,
+    err_prefix: &str,
+) {
+    match gui_ota.mark_applying() {
+        Ok((_, snap)) => {
+            let _ = tx.send(Update::GuiOta(snap));
+        }
+        Err(e) => {
+            send_err(tx, format!("{err_prefix}：{e}"));
+            return;
+        }
+    }
+    send_notice(tx, notice);
+    let apply_ota = gui_ota.clone();
+    match tokio::task::spawn_blocking(move || apply_ota.apply_ready()).await {
+        Ok(Ok(_)) => {
+            let _ = tx.send(Update::QuitApp);
+        }
+        Ok(Err(e)) => {
+            let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
+            send_err(tx, format!("{err_prefix}：{e}"));
+        }
+        Err(e) => {
+            let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
+            send_err(tx, format!("{err_prefix}：{e}"));
+        }
+    }
+}
+
 fn dispatch_ota_download_gui(
     rt: &WorkspaceRuntime,
     offer: zenpie_x::ota::ReleaseOffer,
@@ -967,13 +999,13 @@ fn dispatch_ota_download_gui(
                 let ready = matches!(snap.state, zenpie_x::ota::UpdateState::Ready(_));
                 let _ = tx.send(Update::GuiOta(snap));
                 if ready {
-                    send_notice(&tx, "客户端更新包已校验完成，正在重启并安装…");
-                    match gui_ota.apply_ready() {
-                        Ok(_) => {
-                            let _ = tx.send(Update::QuitApp);
-                        }
-                        Err(e) => send_err(&tx, format!("重启更新客户端失败：{e}")),
-                    }
+                    apply_gui_update_and_quit(
+                        &gui_ota,
+                        &tx,
+                        "客户端更新包已校验完成，正在重启并安装…",
+                        "重启更新客户端失败",
+                    )
+                    .await;
                 }
             }
             Err(e) => {
@@ -1023,17 +1055,23 @@ fn dispatch_ota_download_gateway(
     });
 }
 
-fn dispatch_ota_restart_gui(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) -> CommandFlow {
-    match rt.gui_ota.apply_ready() {
-        Ok(_) => {
-            let _ = tx.send(Update::QuitApp);
-            CommandFlow::Break
-        }
-        Err(e) => {
-            send_err(tx, format!("重启更新客户端失败：{e}"));
-            CommandFlow::Continue
-        }
+fn dispatch_ota_restart_gui(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
+    if rt.ota_action_in_flight.swap(true, Ordering::AcqRel) {
+        return;
     }
+    let guard = OtaActionGuard(Arc::clone(&rt.ota_action_in_flight));
+    let gui_ota = rt.gui_ota.clone();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let _guard = guard;
+        apply_gui_update_and_quit(
+            &gui_ota,
+            &tx,
+            "正在重启并安装客户端更新…",
+            "重启更新客户端失败",
+        )
+        .await;
+    });
 }
 
 async fn dispatch_ota_restart_gateway(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
@@ -1132,12 +1170,12 @@ fn dispatch_ota_apply_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) 
             send_err(&tx, format!("触发本地服务重启更新失败：{e}"));
             return;
         }
-        send_notice(&tx, "正在同时更新本地服务与客户端并重启…");
-        match gui_ota.apply_ready() {
-            Ok(_) => {
-                let _ = tx.send(Update::QuitApp);
-            }
-            Err(e) => send_err(&tx, format!("本地服务已开始更新，但客户端重启失败：{e}")),
-        }
+        apply_gui_update_and_quit(
+            &gui_ota,
+            &tx,
+            "正在同时更新本地服务与客户端并重启…",
+            "本地服务已开始更新，但客户端重启失败",
+        )
+        .await;
     });
 }

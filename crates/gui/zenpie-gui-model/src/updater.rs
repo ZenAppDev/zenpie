@@ -63,12 +63,6 @@ impl DesktopUpdater {
         if is_update_disabled() {
             return PendingUpdate::None;
         }
-        let _ = cleanup_stale_stages(&std::env::temp_dir());
-        cleanup_previous_binaries(
-            &dirs.data,
-            AssetFamily::Gui,
-            std::slice::from_ref(&current_exe.to_path_buf()),
-        );
         if detect_external_package_manager(current_exe).is_some() {
             return PendingUpdate::None;
         }
@@ -99,11 +93,27 @@ impl DesktopUpdater {
                 Ok(())
             },
         );
+        if matches!(pending, PendingUpdate::Armed(_)) {
+            return pending;
+        }
         let ver = match &pending {
             PendingUpdate::Applied(v) => v.as_str(),
             _ => current_version,
         };
-        sync_windows_uninstall_version(AssetFamily::Gui, current_exe, ver);
+        let cleanup_data = dirs.data.clone();
+        let cleanup_exe = current_exe.to_path_buf();
+        let sync_ver = ver.to_string();
+        let _ = std::thread::Builder::new()
+            .name("zenpie-ota-cleanup".into())
+            .spawn(move || {
+                let _ = cleanup_stale_stages(&std::env::temp_dir());
+                cleanup_previous_binaries(
+                    &cleanup_data,
+                    AssetFamily::Gui,
+                    std::slice::from_ref(&cleanup_exe),
+                );
+                sync_windows_uninstall_version(AssetFamily::Gui, &cleanup_exe, &sync_ver);
+            });
         pending
     }
 }
@@ -340,25 +350,54 @@ impl GuiOtaManager {
         }
     }
 
+    pub fn mark_applying(&self) -> Result<(String, OtaSnapshot), String> {
+        let mut driver = self.lock_driver();
+        let prepared = driver
+            .verify_staged()
+            .ok_or_else(|| "未找到已就绪的客户端更新包".to_string())?;
+        driver.begin_applying(&prepared.version);
+        Ok((prepared.version, Self::snapshot_from(&driver)))
+    }
+
     pub fn apply_ready(&self) -> Result<String, String> {
+        if OTA_APPLY_IN_PROGRESS.swap(true, Ordering::AcqRel) {
+            return Err("客户端更新正在重启中".into());
+        }
+        struct ApplyResetGuard;
+        impl Drop for ApplyResetGuard {
+            fn drop(&mut self) {
+                OTA_APPLY_IN_PROGRESS.store(false, Ordering::Release);
+            }
+        }
+        let reset_guard = ApplyResetGuard;
+
         let prepared = {
-            let driver = self.lock_driver();
-            driver
-                .verify_staged()
-                .ok_or_else(|| "未找到已就绪的客户端更新包".to_string())?
+            let mut driver = self.lock_driver();
+            let Some(prepared) = driver.verify_staged() else {
+                let _ = driver.reload_from_disk();
+                return Err("未找到已就绪的客户端更新包".into());
+            };
+            driver.begin_applying(&prepared.version);
+            prepared
         };
+        let revert_driver = || {
+            let mut driver = self.lock_driver();
+            let _ = driver.reload_from_disk();
+        };
+
         let mut manifest = prepared.manifest.clone();
         manifest.relaunch_args = gui_relaunch_args(&self.dirs, self.relaunch_tray);
-        let manifest_bytes = zenpie_x::json::to_vec_pretty(&manifest)
-            .map_err(|e| format!("序列化客户端更新清单失败：{e}"))?;
-        zenpie_x::atomic_write(&prepared.manifest_path, &manifest_bytes)
-            .map_err(|e| format!("写入客户端更新清单失败：{e}"))?;
-
-        let mut disk_status = OtaStatus::load(&self.dirs.data, AssetFamily::Gui);
-        disk_status.phase = OtaPhase::Applying {
-            version: prepared.version.clone(),
+        let manifest_bytes = match zenpie_x::json::to_vec_pretty(&manifest) {
+            Ok(b) => b,
+            Err(e) => {
+                revert_driver();
+                return Err(format!("序列化客户端更新清单失败：{e}"));
+            }
         };
-        let _ = disk_status.save(&self.dirs.data, AssetFamily::Gui);
+        if let Err(e) = zenpie_x::atomic_write(&prepared.manifest_path, &manifest_bytes) {
+            revert_driver();
+            return Err(format!("写入客户端更新清单失败：{e}"));
+        }
 
         let peer_ipc = if self.relaunch_tray {
             "zenpie-gui"
@@ -371,7 +410,7 @@ impl GuiOtaManager {
             PEER_QUIESCE_TIMEOUT,
         );
 
-        let armed = spawn_apply_helper(
+        let armed = match spawn_apply_helper(
             &self.dirs.data,
             Some(&self.dirs.runtime),
             &prepared.manifest_path,
@@ -379,10 +418,15 @@ impl GuiOtaManager {
             &[std::process::id()],
             true,
             true,
-        )
-        .map_err(|e| e.to_string())?;
+        ) {
+            Ok(armed) => armed,
+            Err(e) => {
+                revert_driver();
+                return Err(e.to_string());
+            }
+        };
         armed.keep_until_exit();
-        set_ota_apply_in_progress(true);
+        std::mem::forget(reset_guard);
         Ok(prepared.version)
     }
 }

@@ -720,6 +720,8 @@ function GeneralSection({
         return downloadPct !== null
           ? `正在下载 v${ota.availableVersion ?? ''}（${downloadPct}%）`
           : `正在下载 v${ota.availableVersion ?? ''}…`;
+      case 'applying':
+        return `正在重启更新 v${ota.readyVersion ?? ota.availableVersion ?? ''}…`;
       case 'ready':
         return bothReady
           ? '桌面端与网关更新已就绪，重启后生效'
@@ -824,7 +826,11 @@ function GeneralSection({
         ) : null}
         <Line n="应用更新">
           <div className="flex flex-wrap items-center gap-2">
-            {ota.state === 'ready' ? (
+            {ota.state === 'applying' ? (
+              <Button size="sm" loading disabled data-t="ota-action">
+                正在重启更新
+              </Button>
+            ) : ota.state === 'ready' ? (
               <Button size="sm" data-t="ota-action" onClick={() => onOtaApply(applyTarget)}>
                 立即重启更新
               </Button>

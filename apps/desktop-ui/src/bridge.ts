@@ -272,5 +272,6 @@ export const bridge = {
   syncAction: (action: 'fetch' | 'pull' | 'push') => act('sync_action', { action }),
   openLogsDir: () => ask<void>('open_logs_dir', {}, undefined),
   clearCache: () => act('clear_cache'),
+  closeWindow: () => ask<void>('close_window', {}, undefined),
   openExternalUrl: (url: string) => ask<void>('open_external_url', { url }, undefined),
 };

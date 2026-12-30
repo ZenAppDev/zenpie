@@ -721,6 +721,11 @@ fn open_url_windows(url: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn close_window(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let validated = validate_external_url(&url)?;
     #[cfg(target_os = "macos")]
@@ -936,13 +941,27 @@ pub fn run_window(options: crate::GuiStartOptions) {
         None
     };
 
+    let instance_release = _instance_guard
+        .as_ref()
+        .map(crate::host::single_instance::InstanceGuard::release_handle)
+        .unwrap_or_default();
+
     if !is_verify {
+        if let Ok(exe) = std::env::current_exe()
+            && matches!(
+                zenpie_gui_model::updater::DesktopUpdater::startup_reconcile(
+                    &dirs,
+                    &exe,
+                    env!("CARGO_PKG_VERSION"),
+                    false,
+                ),
+                zenpie_x::ota::PendingUpdate::Armed(_)
+            )
+        {
+            drop(_instance_guard);
+            return;
+        }
         crate::host::single_instance::align_running_tray_version(&dirs.runtime);
-        let _ = zenpie_x::ota::PendingHealth::confirm_healthy(
-            &dirs.data,
-            zenpie_gui_model::updater::AssetFamily::Gui,
-            env!("CARGO_PKG_VERSION"),
-        );
         crate::host::process_link::ensure_tray_running(&dirs.runtime, options.home.as_deref());
     }
 
@@ -1021,6 +1040,7 @@ pub fn run_window(options: crate::GuiStartOptions) {
                 sync_action,
                 open_logs_dir,
                 clear_cache,
+                close_window,
                 open_external_url,
                 $($extra),*
             ]
@@ -1046,7 +1066,12 @@ pub fn run_window(options: crate::GuiStartOptions) {
     let initial_page = options.page.clone();
 
     let builder = builder.setup(move |app| {
-        let actor = AppActor::spawn(app.handle().clone(), home_opt, session_opts);
+        let actor = AppActor::spawn(
+            app.handle().clone(),
+            home_opt,
+            session_opts,
+            instance_release.clone(),
+        );
         app.manage(Arc::clone(&actor));
 
         let no_focus = env_flag("ZENPIE_NO_FOCUS");
@@ -1058,7 +1083,7 @@ pub fn run_window(options: crate::GuiStartOptions) {
 
         let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
             .title("ZenPie")
-            .inner_size(1080.0, 720.0)
+            .inner_size(1200.0, 800.0)
             .min_inner_size(860.0, 520.0)
             .center()
             .visible(false)
@@ -1075,7 +1100,14 @@ pub fn run_window(options: crate::GuiStartOptions) {
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true);
 
+        #[cfg(target_os = "windows")]
+        let win = win.decorations(false).shadow(true);
+
         let window = win.build()?;
+        #[cfg(target_os = "windows")]
+        if let Ok(hwnd) = window.hwnd() {
+            crate::host::win_shell::apply_window_chrome(hwnd.0, is_dark);
+        }
         let actor_on_close = Arc::clone(&actor);
         let app_handle = app.handle().clone();
         window.on_window_event(move |event| {
@@ -1096,6 +1128,7 @@ pub fn run_window(options: crate::GuiStartOptions) {
         let ipc_handle = app.handle().clone();
         let ipc_window = window.clone();
         let ipc_actor = Arc::clone(&actor);
+        let ipc_release = instance_release.clone();
         tauri::async_runtime::spawn(async move {
             while let Some(cmd) = gui_ipc_rx.recv().await {
                 match cmd {
@@ -1115,7 +1148,11 @@ pub fn run_window(options: crate::GuiStartOptions) {
                     }
                     crate::host::single_instance::GuiCommand::Quit
                     | crate::host::single_instance::GuiCommand::QuiesceForUpdate => {
-                        ipc_actor.flush_pending_removals();
+                        ipc_release.release();
+                        let _ = ipc_window.hide();
+                        ipc_actor
+                            .flush_pending_removals_async(Duration::from_millis(500))
+                            .await;
                         ipc_handle.exit(0);
                         break;
                     }
@@ -1131,9 +1168,13 @@ pub fn run_window(options: crate::GuiStartOptions) {
         }) {
             let exit_handle = app.handle().clone();
             let exit_actor = Arc::clone(&actor);
+            let exit_release = instance_release;
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(ms)).await;
-                exit_actor.flush_pending_removals();
+                exit_release.release();
+                exit_actor
+                    .flush_pending_removals_async(Duration::from_secs(3))
+                    .await;
                 exit_handle.exit(0);
             });
         }
