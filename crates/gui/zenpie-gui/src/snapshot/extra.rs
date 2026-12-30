@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use zenpie_api::{
-    NetworkConfigDto, NetworkZone, ProxyTargetDto, RouterRouteDto,
-    UsageBucketDto, UsageSummaryDto, UsageTimePointDto,
+    NetworkConfigDto, NetworkZone, ProxyTargetDto, RouterRouteDto, UsageBucketDto, UsageSummaryDto,
+    UsageTimePointDto,
 };
 use zenpie_gui_model::cli_install::CliInstallStatus;
 use zenpie_gui_model::federation::TraceRow;
