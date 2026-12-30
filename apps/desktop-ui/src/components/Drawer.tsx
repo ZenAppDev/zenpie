@@ -1098,6 +1098,8 @@ function NewVendorDrawer({
         id={chosen.id}
         paused={chosen.paused}
         title={headerTitle}
+        actionLabel={t('pluginGate.continue')}
+        pendingLabel={t('pluginGate.preparing')}
         snapshot={snapshot}
         onLookInto={onLookInto}
         onConfirmInstall={onConfirmInstall}
