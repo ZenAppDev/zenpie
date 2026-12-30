@@ -42,6 +42,7 @@ const NAV: { key: TabKey; label: string; icon: ReactNode }[] = [
 
 const NAV_W = 176;
 const DRAWER_W = 440;
+const EMPTY_LIST: string[] = [];
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
 const IS_WINDOWS = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent);
 
@@ -352,7 +353,7 @@ function DesktopShell() {
   const effectiveOverride = themeOverrideActive ? snapshot.themeOverride : null;
   const themeMode = effectiveOverride ?? snapshot.prefs.appearanceMode;
   const favorites = snapshot.prefs.favoriteModels;
-  const hiddenAgents = snapshot.prefs.hiddenAgents ?? [];
+  const hiddenAgents = snapshot.prefs.hiddenAgents ?? EMPTY_LIST;
   const handleThemeMode = useCallback(
     (mode: 'system' | 'light' | 'dark') => {
       setThemeOverrideActive(false);
