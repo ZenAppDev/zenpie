@@ -1,11 +1,14 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownIcon,
   ArrowRightIcon,
   ArrowUpIcon,
+  CheckIcon,
+  CopyIcon,
   GitBranchIcon,
   PencilIcon,
   PlusIcon,
+  ServerIcon,
   Trash2Icon,
 } from 'lucide-react';
 import { Button } from '@/components/panelui/button';
@@ -15,7 +18,14 @@ import { BrandLogo } from '../art';
 import { AddRow, Notice, OfferModelsPicker, Pick, QuotaBar, Seg, Sub, Unit } from '../components/shared';
 import { Faces } from '../components/tools';
 import { useI18n, type PluralFn, type TranslateFn } from '../i18n';
-import type { DrawerState, UiRoute, UiRouteCandidate, UiSnapshot, UiVendorRow } from '../types';
+import type {
+  DrawerState,
+  UiDirectModel,
+  UiRoute,
+  UiRouteCandidate,
+  UiSnapshot,
+  UiVendorRow,
+} from '../types';
 
 export type VendorView = 'vendors' | 'routes';
 
@@ -50,18 +60,26 @@ function candidateVendorHint(model: string, provider: string | null): string {
   return model.includes('/') ? model.split('/')[0]! : model;
 }
 
+interface CandidateOption {
+  id: string;
+  vendorId: string;
+  vendorName: string;
+}
+
 function RouteEditor({
   mode,
   initialRoute,
   existingNames,
-  snapshot,
+  candidateOptions,
+  marks,
   onCancel,
   onSubmit,
 }: {
   mode: 'create' | 'edit';
   initialRoute?: UiRoute;
   existingNames: string[];
-  snapshot: UiSnapshot;
+  candidateOptions: CandidateOption[];
+  marks: Record<string, string>;
   onCancel: () => void;
   onSubmit: (route: UiRoute) => void;
 }) {
@@ -76,7 +94,7 @@ function RouteEditor({
   const [candidateModel, setCandidateModel] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const availableChoices = snapshot.choices.filter(
+  const availableChoices = candidateOptions.filter(
     (c) => !candidates.some((cand) => cand.model === c.id),
   );
   const selectedModel = availableChoices.some((c) => c.id === candidateModel)
@@ -85,14 +103,14 @@ function RouteEditor({
 
   const addCandidate = () => {
     if (!selectedModel) return;
-    const choice = snapshot.choices.find((c) => c.id === selectedModel);
+    const choice = candidateOptions.find((c) => c.id === selectedModel);
     if (!choice) return;
     const nextCandidates: UiRouteCandidate[] = [
       ...candidates,
       { enabled: true, provider: choice.vendorId ?? null, model: choice.id },
     ];
     setCandidates(nextCandidates);
-    const nextAvailable = snapshot.choices.find(
+    const nextAvailable = candidateOptions.find(
       (c) => !nextCandidates.some((cand) => cand.model === c.id),
     );
     setCandidateModel(nextAvailable?.id ?? '');
@@ -201,7 +219,7 @@ function RouteEditor({
               v={selectedModel}
               opts={availableChoices.map((c) => [
                 c.id,
-                t('vendors.routes.candidateOption', { model: c.name, vendor: c.vendorName }),
+                t('vendors.routes.candidateOption', { model: c.id, vendor: c.vendorName }),
               ])}
               on={setCandidateModel}
               w="flex-1"
@@ -212,7 +230,7 @@ function RouteEditor({
           </div>
         ) : (
           <p className="text-[12.5px] text-muted-foreground">
-            {snapshot.choices.length === 0
+            {candidateOptions.length === 0
               ? t('vendors.routes.noChoices')
               : t('vendors.routes.allChoicesAdded')}
           </p>
@@ -231,7 +249,7 @@ function RouteEditor({
                   <BrandLogo
                     hint={candidateVendorHint(cand.model, cand.provider)}
                     w={15}
-                    marks={snapshot.marks}
+                    marks={marks}
                   />
                   <span className="truncate text-foreground">{cand.model}</span>
                 </span>
@@ -296,11 +314,13 @@ function RouteEditor({
 function RoutesPanel({
   snapshot,
   onSaveRouter,
+  onSetDirectModels,
   onInstallRouter,
   onGoVendors,
 }: {
   snapshot: UiSnapshot;
   onSaveRouter: (routes: UiRoute[], defaultRoute: string | null) => void;
+  onSetDirectModels: (models: string[], enabled: boolean) => void;
   onInstallRouter: (pluginId: string) => void;
   onGoVendors: () => void;
 }) {
@@ -308,8 +328,86 @@ function RoutesPanel({
   const [adding, setAdding] = useState(false);
   const [editingRouteName, setEditingRouteName] = useState<string | null>(null);
   const [confirmRemoveName, setConfirmRemoveName] = useState<string | null>(null);
+  const [copiedModelId, setCopiedModelId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const copyModelId = (id: string) => {
+    void navigator.clipboard?.writeText(id);
+    setCopiedModelId(id);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedModelId((curr) => (curr === id ? null : curr));
+      copyTimerRef.current = null;
+    }, 1800);
+  };
 
   const routes = snapshot.router.routes;
+  const directModels = snapshot.router.directModels;
+
+  const candidateOptions = useMemo<CandidateOption[]>(() => {
+    const routeNames = new Set(routes.map((r) => r.name));
+    const seen = new Set<string>();
+    const out: CandidateOption[] = [];
+    for (const dm of directModels) {
+      if (seen.has(dm.id)) continue;
+      seen.add(dm.id);
+      out.push({
+        id: dm.id,
+        vendorId: dm.vendorId,
+        vendorName: dm.vendorName,
+      });
+    }
+    for (const c of snapshot.choices) {
+      if (routeNames.has(c.id) || seen.has(c.id)) continue;
+      seen.add(c.id);
+      out.push({
+        id: c.id,
+        vendorId: c.vendorId,
+        vendorName: c.vendorName,
+      });
+    }
+    return out;
+  }, [directModels, routes, snapshot.choices]);
+
+  const directGroups = useMemo(() => {
+    const groups: {
+      vendorId: string;
+      vendorName: string;
+      vendorIcon?: string | null;
+      isPeer: boolean;
+      models: UiDirectModel[];
+    }[] = [];
+    const byVendor = new Map<string, (typeof groups)[number]>();
+    for (const model of directModels) {
+      let group = byVendor.get(model.vendorId);
+      if (!group) {
+        group = {
+          vendorId: model.vendorId,
+          vendorName: model.vendorName,
+          vendorIcon: model.vendorIcon,
+          isPeer: model.isPeer,
+          models: [],
+        };
+        byVendor.set(model.vendorId, group);
+        groups.push(group);
+      }
+      group.models.push(model);
+    }
+    return groups;
+  }, [directModels]);
+
+  const enabledDirectCount = directModels.filter((m) => m.enabled).length;
 
   const handleCreate = (next: UiRoute) => {
     onSaveRouter([...routes, next], snapshot.router.defaultRoute ?? next.name);
@@ -385,7 +483,7 @@ function RoutesPanel({
           size="sm"
           variant="secondary"
           data-t="route-new"
-          disabled={!snapshot.router.active || snapshot.choices.length === 0}
+          disabled={!snapshot.router.active || candidateOptions.length === 0}
           onClick={() => {
             setEditingRouteName(null);
             setConfirmRemoveName(null);
@@ -402,7 +500,8 @@ function RoutesPanel({
           <RouteEditor
             mode="create"
             existingNames={routes.map((r) => r.name)}
-            snapshot={snapshot}
+            candidateOptions={candidateOptions}
+            marks={snapshot.marks}
             onCancel={() => setAdding(false)}
             onSubmit={handleCreate}
           />
@@ -419,7 +518,8 @@ function RoutesPanel({
                     mode="edit"
                     initialRoute={route}
                     existingNames={routes.filter((r) => r.name !== route.name).map((r) => r.name)}
-                    snapshot={snapshot}
+                    candidateOptions={candidateOptions}
+                    marks={snapshot.marks}
                     onCancel={() => setEditingRouteName(null)}
                     onSubmit={(updated) => handleSaveEdit(route.name, updated)}
                   />
@@ -604,12 +704,12 @@ function RoutesPanel({
         <div className="rounded-xl border border-dashed px-5 py-8 text-center">
           <p className="text-[13.5px] font-medium text-foreground">{t('vendors.routes.emptyTitle')}</p>
           <p className="mt-1 text-[12.5px] text-muted-foreground">
-            {snapshot.choices.length === 0
+            {candidateOptions.length === 0
               ? t('vendors.routes.emptyNoProviders')
               : t('vendors.routes.emptyHint')}
           </p>
           <div className="mt-3 flex justify-center">
-            {snapshot.choices.length === 0 ? (
+            {candidateOptions.length === 0 ? (
               <Button size="sm" variant="secondary" onClick={onGoVendors}>
                 {t('vendors.routes.goProviders')}
               </Button>
@@ -640,6 +740,149 @@ function RoutesPanel({
           </div>
         </div>
       ) : null}
+
+      <section className="space-y-2.5 pt-4" data-t="direct-models-section">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+          <Sub flush>
+            {t('vendors.routes.directTitle')}
+            {directModels.length > 0 ? (
+              <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
+                {enabledDirectCount} / {directModels.length}
+              </span>
+            ) : null}
+          </Sub>
+        </div>
+
+        {directGroups.length > 0 ? (
+          <div className="divide-y overflow-hidden rounded-xl border">
+            {directGroups.map((group) => {
+              const groupEnabled = group.models.filter((m) => m.enabled).length;
+              const allGroupEnabled = groupEnabled === group.models.length;
+              return (
+                <div key={group.vendorId}>
+                  <div className="flex items-center justify-between gap-3 bg-muted/30 px-4 py-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      {group.isPeer ? (
+                        <ServerIcon className="size-4 shrink-0 text-muted-foreground" />
+                      ) : (
+                        <BrandLogo
+                          hint={group.vendorName}
+                          icon={group.vendorIcon}
+                          w={16}
+                          marks={snapshot.marks}
+                        />
+                      )}
+                      <span className="truncate text-[13px] font-medium text-foreground">
+                        {group.vendorName}
+                      </span>
+                      {group.isPeer ? (
+                        <span className="rounded-sm border bg-background px-1.5 py-0.5 text-[12px] text-muted-foreground">
+                          {t('vendors.routes.directPeerBadge')}
+                        </span>
+                      ) : null}
+                      <span className="text-[12px] text-muted-foreground tabular-nums">
+                        {groupEnabled} / {group.models.length}
+                      </span>
+                    </div>
+                    {group.models.length > 1 ? (
+                      <Switch
+                        checked={allGroupEnabled}
+                        data-t={`direct-group-toggle:${group.vendorId}`}
+                        aria-label={t('vendors.routes.directToggleGroupAria', {
+                          vendor: group.vendorName,
+                        })}
+                        onCheckedChange={(on) =>
+                          onSetDirectModels(
+                            group.models.map((m) => m.id),
+                            on,
+                          )
+                        }
+                      />
+                    ) : null}
+                  </div>
+                  <ul className="divide-y border-t">
+                    {group.models.map((model) => {
+                      const hasDistinctName = model.name.trim() !== '' && model.name !== model.id;
+                      return (
+                        <li
+                          key={model.id}
+                          className="flex items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-accent/35"
+                        >
+                          <div
+                            className={`flex min-w-0 items-center gap-2.5 ${model.enabled ? '' : 'opacity-60'}`}
+                          >
+                            <BrandLogo
+                              hint={candidateVendorHint(model.id, model.isPeer ? null : model.vendorId)}
+                              w={15}
+                              marks={snapshot.marks}
+                            />
+                            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                              {hasDistinctName ? (
+                                <span
+                                  className="truncate text-[13.5px] font-medium text-foreground"
+                                  title={model.name}
+                                >
+                                  {model.name}
+                                </span>
+                              ) : null}
+                              <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                                <span
+                                  className={
+                                    hasDistinctName
+                                      ? 'truncate font-mono text-[12px] text-muted-foreground'
+                                      : 'truncate font-mono text-[13px] font-medium text-foreground'
+                                  }
+                                  title={model.id}
+                                >
+                                  {model.id}
+                                </span>
+                                <button
+                                  type="button"
+                                  data-t={`direct-model-copy:${model.id}`}
+                                  aria-label={
+                                    copiedModelId === model.id
+                                      ? t('vendors.routes.directCopiedAria', { model: model.id })
+                                      : t('vendors.routes.directCopyAria', { model: model.id })
+                                  }
+                                  title={
+                                    copiedModelId === model.id
+                                      ? t('vendors.routes.directCopied')
+                                      : t('vendors.routes.directCopy')
+                                  }
+                                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                                  onClick={() => copyModelId(model.id)}
+                                >
+                                  {copiedModelId === model.id ? (
+                                    <CheckIcon className="size-3 text-success" />
+                                  ) : (
+                                    <CopyIcon className="size-3" />
+                                  )}
+                                </button>
+                              </span>
+                            </div>
+                          </div>
+                          <Switch
+                            checked={model.enabled}
+                            data-t={`direct-model-toggle:${model.id}`}
+                            aria-label={t('vendors.routes.directToggleModelAria', {
+                              model: model.id,
+                            })}
+                            onCheckedChange={(on) => onSetDirectModels([model.id], on)}
+                          />
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed px-4 py-5 text-center text-[13px] text-muted-foreground">
+            {t('vendors.routes.directEmpty')}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
@@ -652,6 +895,7 @@ export function VendorsPage({
   onOpenDrawer,
   onOfferModels,
   onSaveRouter,
+  onSetDirectModels,
   onInstallRouter,
 }: {
   snapshot: UiSnapshot;
@@ -661,6 +905,7 @@ export function VendorsPage({
   onOpenDrawer: (next: DrawerState) => void;
   onOfferModels: (plugin: string, id: string, models: string[], on: boolean) => void;
   onSaveRouter: (routes: UiRoute[], defaultRoute: string | null) => void;
+  onSetDirectModels: (models: string[], enabled: boolean) => void;
   onInstallRouter: (pluginId: string) => void;
 }) {
   const { t, plural } = useI18n();
@@ -686,6 +931,7 @@ export function VendorsPage({
         <RoutesPanel
           snapshot={snapshot}
           onSaveRouter={onSaveRouter}
+          onSetDirectModels={onSetDirectModels}
           onInstallRouter={onInstallRouter}
           onGoVendors={() => onView('vendors')}
         />

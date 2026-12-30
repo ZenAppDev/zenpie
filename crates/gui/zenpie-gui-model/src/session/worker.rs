@@ -13,7 +13,10 @@ use zenpie_api::PeerInfo;
 
 use startup::{drain_pending_shutdown_commands, init_gui_autostart_state};
 pub(in crate::session) use switch::BgWorkerMsg;
-use switch::{FullRefreshParams, SwitchJobParams, spawn_full_refresh, spawn_switch_bootstrap};
+use switch::{
+    FullRefreshParams, SwitchJobParams, spawn_full_refresh, spawn_refresh_detailed_models,
+    spawn_switch_bootstrap,
+};
 
 use super::commands::{CommandFlow, dispatch_command};
 use super::plugin_sync::{
@@ -1016,27 +1019,40 @@ pub async fn run(
                         ));
                     }
                     SseAction::Peers => {
+                        let ws_gen = rt.current_gen();
                         if rt.active_workspace.is_local() {
                             rt.refresh_local_peers().await;
                             let _ = tx.send(Update::Peers(rt.local_peers.clone()));
                             rt.emit_workspace_state(tx);
                             if let Some(admin) = rt.active_admin().cloned() {
+                                spawn_refresh_detailed_models(
+                                    admin.clone(),
+                                    tx.clone(),
+                                    Arc::clone(&rt.workspace_gen),
+                                    ws_gen,
+                                );
                                 invalidate_quota_stamp(&rt.last_quota_fetch);
                                 spawn_quota_refresh(
                                     admin,
                                     tx.clone(),
                                     Arc::clone(&rt.quota_in_flight),
                                     Arc::clone(&rt.last_quota_fetch),
-                                    (Arc::clone(&rt.workspace_gen), rt.current_gen()),
+                                    (Arc::clone(&rt.workspace_gen), ws_gen),
                                     false,
                                     false,
                                     true,
                                 );
                             }
-                        } else if let Some(admin) = rt.active_admin().cloned()
-                            && let Ok(peers) = admin.peers().await
-                        {
-                            let _ = tx.send(Update::Peers(peers));
+                        } else if let Some(admin) = rt.active_admin().cloned() {
+                            spawn_refresh_detailed_models(
+                                admin.clone(),
+                                tx.clone(),
+                                Arc::clone(&rt.workspace_gen),
+                                ws_gen,
+                            );
+                            if let Ok(peers) = admin.peers().await {
+                                let _ = tx.send(Update::Peers(peers));
+                            }
                         }
                     }
                     SseAction::Logs => {

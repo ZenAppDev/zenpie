@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use zenpie_abi::json::Value;
 use zenpie_api::{
     BudgetStatusDto, FlowMetricsDto, InFlightRequest, InferenceModelItem, McpServerInfo,
-    ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, PluginUiDescribe, PoolStatus,
+    ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, PeerInfo, PluginUiDescribe, PoolStatus,
     ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaEntry, RemoteQuotaNodeStatus,
     RequestPhase, RouterConfigDto, RouterStatus, SyncStatus, UsageStatusDto, UsageSummaryDto,
 };
@@ -90,6 +90,7 @@ pub struct Live {
     recent_terminal: BTreeMap<String, (RequestPhase, Instant)>,
     descriptors: Vec<ProviderDescriptorInfo>,
     pools: Vec<PoolStatus>,
+    peers: Vec<PeerInfo>,
     quotas: Vec<ProviderQuotaEntry>,
     pub remote_quota_nodes: Vec<RemoteQuotaNodeStatus>,
     pub local_gateway: LocalGatewayAvailability,
@@ -220,6 +221,7 @@ impl Live {
                 self.workspace_local_url = local_inference_url;
                 self.workspace_servers = servers;
                 if changed {
+                    self.peers.clear();
                     self.quotas.clear();
                     self.remote_quota_nodes.clear();
                     self.gateway_ota = None;
@@ -254,6 +256,9 @@ impl Live {
             Update::KeyPools(all) => {
                 self.pools = all;
                 self.settle_vendors();
+            }
+            Update::Peers(peers) => {
+                self.peers = peers;
             }
             Update::ProviderQuotas(all) => {
                 self.quotas = all.entries;
@@ -541,6 +546,10 @@ impl Live {
 
     pub fn choices(&self) -> &[Choice] {
         &self.choices
+    }
+
+    pub fn peers(&self) -> &[PeerInfo] {
+        &self.peers
     }
 
     pub fn choice(&self, id: &str) -> Option<&Choice> {

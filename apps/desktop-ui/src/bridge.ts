@@ -244,6 +244,8 @@ export const bridge = {
   usageLoad: (range: string) => act('usage_load', { range }),
   usageClear: () => act('usage_clear'),
   routerSave: (routes: UiRoute[], defaultRoute: string | null) => act('router_save', { routes, defaultRoute }),
+  routerSetDirectModels: (models: string[], enabled: boolean) =>
+    act('router_set_direct_models', { models, enabled }),
   pluginSetEnabled: (id: string, host: 'local' | 'gateway', enabled: boolean) =>
     act('plugin_set_enabled', { id, host, enabled }),
   pluginRemove: (id: string, host: 'local' | 'gateway') => act('plugin_remove', { id, host }),
