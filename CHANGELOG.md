@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.1-rc.2] - 2026-12-30
+
 ### Changed
 
 - 重新设计「设置 → 本机应用」软件更新区块：拆分为独立的「桌面端」与「本地/远程网关」双行状态列表与进度条，提供一键更新全部、更新通道切换（正式版 / 测试版）以及自动更新、空闲自动安装、插件与技能自动更新开关，并接入桌面端启动后台自动检查与下载。
@@ -715,7 +717,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1-rc.2...HEAD
+[0.4.1-rc.2]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1-rc.1...v0.4.1-rc.2
 [0.4.0]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.4.0
 [0.2.8]: https://github.com/ZenAppDev/zenpie/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/ZenAppDev/zenpie/compare/v0.2.6...v0.2.7
