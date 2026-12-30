@@ -1601,9 +1601,24 @@ fn locally_installed_plugin_icons_flow_through_snapshot_and_beat_catalog_icons()
 
     live.receive(Update::LocalPlugins(LocalPluginsSnapshot {
         installed: vec![
-            mk_installed("provider-tencent", "腾讯云 TokenHub", "provider", PluginHost::Gateway),
-            mk_installed("acme-llm", "阿克梅内网模型", "provider", PluginHost::Gateway),
-            mk_installed("provider-custom", "自定义模型接口", "provider", PluginHost::Gateway),
+            mk_installed(
+                "provider-tencent",
+                "腾讯云 TokenHub",
+                "provider",
+                PluginHost::Gateway,
+            ),
+            mk_installed(
+                "acme-llm",
+                "阿克梅内网模型",
+                "provider",
+                PluginHost::Gateway,
+            ),
+            mk_installed(
+                "provider-custom",
+                "自定义模型接口",
+                "provider",
+                PluginHost::Gateway,
+            ),
             mk_installed("agent-mybot", "MyBot", "agent", PluginHost::Local),
         ],
         update_count: 0,
@@ -1726,14 +1741,32 @@ fn locally_installed_plugin_icons_flow_through_snapshot_and_beat_catalog_icons()
 
     // 1. Local plugin icon wins over remote catalog icon for provider-tencent.
     assert_eq!(live.icon("provider-tencent"), Some(local_tencent_svg));
-    assert_eq!(snap.marks.get("tencent").map(String::as_str), Some(local_tencent_svg));
-    assert_eq!(snap.marks.get("tokenhub").map(String::as_str), Some(local_tencent_svg));
-    assert_eq!(snap.marks.get("腾讯云 tokenhub").map(String::as_str), Some(local_tencent_svg));
+    assert_eq!(
+        snap.marks.get("tencent").map(String::as_str),
+        Some(local_tencent_svg)
+    );
+    assert_eq!(
+        snap.marks.get("tokenhub").map(String::as_str),
+        Some(local_tencent_svg)
+    );
+    assert_eq!(
+        snap.marks.get("腾讯云 tokenhub").map(String::as_str),
+        Some(local_tencent_svg)
+    );
 
     // 2. Non-`provider-` local provider plugin is indexed in marks and addable.
-    assert_eq!(snap.marks.get("acme-llm").map(String::as_str), Some(custom_corp_svg));
-    assert_eq!(snap.marks.get("acme-prod").map(String::as_str), Some(custom_corp_svg));
-    assert_eq!(snap.marks.get("阿克梅内网模型").map(String::as_str), Some(custom_corp_svg));
+    assert_eq!(
+        snap.marks.get("acme-llm").map(String::as_str),
+        Some(custom_corp_svg)
+    );
+    assert_eq!(
+        snap.marks.get("acme-prod").map(String::as_str),
+        Some(custom_corp_svg)
+    );
+    assert_eq!(
+        snap.marks.get("阿克梅内网模型").map(String::as_str),
+        Some(custom_corp_svg)
+    );
 
     // 3. provider-custom does NOT pollute vendor marks, but DOES appear in installed plugins list.
     assert!(!snap.marks.contains_key("provider-custom"));
@@ -1748,7 +1781,10 @@ fn locally_installed_plugin_icons_flow_through_snapshot_and_beat_catalog_icons()
 
     // 4. Direct icon fields on UiVendorRow, UiAddable::Ready, UiVendorRef, UiInstalledPlugin.
     assert_eq!(snap.vendors[0].icon.as_deref(), Some(local_tencent_svg));
-    assert_eq!(snap.choice_vendors[0].icon.as_deref(), Some(local_tencent_svg));
+    assert_eq!(
+        snap.choice_vendors[0].icon.as_deref(),
+        Some(local_tencent_svg)
+    );
     let acme_addable = snap
         .addable
         .iter()
@@ -1761,11 +1797,17 @@ fn locally_installed_plugin_icons_flow_through_snapshot_and_beat_catalog_icons()
 
     // 5. Local agent icon flows to UiAgent, UiInFlight, UiTraceRow, UiUsageBucket, and UiInstalledPlugin.
     assert_eq!(snap.agents[0].icon.as_deref(), Some(local_agent_svg));
-    assert_eq!(snap.inflight[0].agent_icon.as_deref(), Some(local_agent_svg));
+    assert_eq!(
+        snap.inflight[0].agent_icon.as_deref(),
+        Some(local_agent_svg)
+    );
     assert_eq!(snap.traces[0].agent_icon.as_deref(), Some(local_agent_svg));
     let usage = snap.usage_summary.expect("usage summary");
     assert_eq!(usage.by_agent[0].icon.as_deref(), Some(local_agent_svg));
-    assert_eq!(usage.by_provider[0].icon.as_deref(), Some(local_tencent_svg));
+    assert_eq!(
+        usage.by_provider[0].icon.as_deref(),
+        Some(local_tencent_svg)
+    );
     assert_eq!(
         snap.plugins
             .iter()
