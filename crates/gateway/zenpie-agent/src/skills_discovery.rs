@@ -568,6 +568,9 @@ pub(super) async fn review(
         if rel.eq_ignore_ascii_case(crate::sync::SKILL_MANIFEST) {
             return Err(bad("技能文件名与 ZenPie 的受管清单重名"));
         }
+        if zenpie_x::skill_folder::is_ignored_skill_runtime_path(rel) {
+            continue;
+        }
         if !portable_path(rel) || !paths.insert(rel.to_lowercase()) {
             return Err(bad("技能包含越界或在跨平台文件系统中重名的路径"));
         }

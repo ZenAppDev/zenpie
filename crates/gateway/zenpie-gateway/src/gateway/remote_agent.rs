@@ -250,7 +250,12 @@ fn dir_stats_bounded(dir: &Path) -> (usize, usize) {
             }
             visited += 1;
             let name = entry.file_name();
-            if name == ".zenpie-managed.json" || name == ".git" {
+            if name == ".zenpie-managed.json"
+                || name == ".git"
+                || name
+                    .to_str()
+                    .is_some_and(zenpie_x::skill_folder::is_ignored_skill_runtime_entry)
+            {
                 continue;
             }
             let Ok(ft) = entry.file_type() else {

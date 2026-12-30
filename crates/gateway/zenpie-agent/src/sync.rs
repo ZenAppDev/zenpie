@@ -121,10 +121,19 @@ fn is_dir_tree_empty_inner(dir: &Path, remaining_depth: usize) -> bool {
         let Ok(cmeta) = std::fs::symlink_metadata(&path) else {
             return false;
         };
-        if is_symlink_or_junction(&path, &cmeta) || !cmeta.is_dir() {
+        if is_symlink_or_junction(&path, &cmeta) {
             return false;
         }
-        if remaining_depth == 0 || !is_dir_tree_empty_inner(&path, remaining_depth - 1) {
+        if cmeta.is_dir() {
+            if remaining_depth == 0 || !is_dir_tree_empty_inner(&path, remaining_depth - 1) {
+                return false;
+            }
+        } else if !(cmeta.is_file()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(zenpie_x::skill_folder::is_ignored_skill_runtime_entry))
+        {
             return false;
         }
     }
@@ -142,20 +151,50 @@ fn prune_empty_dir_tree_inner(dir: &Path, remaining_depth: usize) {
     if is_symlink_or_junction(dir, &meta) || !meta.is_dir() {
         return;
     }
-    if remaining_depth > 0
-        && let Ok(entries) = std::fs::read_dir(dir)
-    {
-        for entry in entries.flatten() {
+    let mut has_real_entry = false;
+    let mut cache_files: Vec<PathBuf> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                has_real_entry = true;
+                continue;
+            };
             let child = entry.path();
-            if let Ok(cmeta) = std::fs::symlink_metadata(&child)
-                && !is_symlink_or_junction(&child, &cmeta)
-                && cmeta.is_dir()
+            let Ok(cmeta) = std::fs::symlink_metadata(&child) else {
+                has_real_entry = true;
+                continue;
+            };
+            if is_symlink_or_junction(&child, &cmeta) {
+                has_real_entry = true;
+                continue;
+            }
+            if cmeta.is_dir() {
+                if remaining_depth > 0 {
+                    prune_empty_dir_tree_inner(&child, remaining_depth - 1);
+                }
+                if std::fs::symlink_metadata(&child).is_ok() {
+                    has_real_entry = true;
+                }
+            } else if cmeta.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(zenpie_x::skill_folder::is_ignored_skill_runtime_entry)
             {
-                prune_empty_dir_tree_inner(&child, remaining_depth - 1);
+                cache_files.push(child);
+            } else {
+                has_real_entry = true;
             }
         }
+    } else {
+        has_real_entry = true;
     }
-    let _ = std::fs::remove_dir(dir);
+    if !has_real_entry {
+        for cache_file in cache_files {
+            let _ = std::fs::remove_file(cache_file);
+        }
+        let _ = std::fs::remove_dir(dir);
+    }
 }
 
 fn find_managed_skill_root(file_path: &Path) -> Option<PathBuf> {

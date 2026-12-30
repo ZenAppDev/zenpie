@@ -12,6 +12,25 @@ pub const SKILL_MANIFEST_NAME: &str = ".zenpie-skill.json";
 const MAX_INNER_DEPTH: usize = 16;
 const MAX_FRONTMATTER_BYTES: usize = 32 * 1024;
 
+/// Returns `true` for ephemeral runtime/OS cache entries inside a skill folder
+/// (e.g. Python `__pycache__` directories, `.pyc`/`.pyo` bytecode files, macOS `.DS_Store`)
+/// that should never be imported, synced, hashed into managed manifests, or trigger drift blocks.
+pub fn is_ignored_skill_runtime_entry(name: &str) -> bool {
+    if name.eq_ignore_ascii_case("__pycache__") || name == ".DS_Store" {
+        return true;
+    }
+    Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pyc") || ext.eq_ignore_ascii_case("pyo"))
+}
+
+/// Returns `true` if any path segment in a skill-relative POSIX path is an ignored
+/// runtime/OS cache entry (such as `scripts/__pycache__/core.cpython-313.pyc`).
+pub fn is_ignored_skill_runtime_path(rel: &str) -> bool {
+    rel.split('/').any(is_ignored_skill_runtime_entry)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub path: String,
@@ -707,7 +726,10 @@ fn collect_skill_dir(
 
     for entry in entries {
         let raw_name = entry.file_name().to_string_lossy().into_owned();
-        if raw_name == ".git" || raw_name.eq_ignore_ascii_case(SKILL_MANIFEST_NAME) {
+        if raw_name == ".git"
+            || raw_name.eq_ignore_ascii_case(SKILL_MANIFEST_NAME)
+            || is_ignored_skill_runtime_entry(&raw_name)
+        {
             continue;
         }
         let rel = if prefix.is_empty() {
@@ -893,5 +915,41 @@ mod tests {
         std::os::unix::fs::symlink("/etc/hosts", dir.path().join("leak.txt")).expect("symlink");
         let err = look_into_skill_folder(dir.path()).expect_err("symlink must be rejected");
         assert!(err.contains("符号链接"));
+    }
+
+    #[test]
+    fn ignores_python_bytecode_and_os_cache_entries() {
+        assert!(is_ignored_skill_runtime_entry("__pycache__"));
+        assert!(is_ignored_skill_runtime_entry("__PYCACHE__"));
+        assert!(is_ignored_skill_runtime_entry("core.cpython-313.pyc"));
+        assert!(is_ignored_skill_runtime_entry("helper.PYO"));
+        assert!(is_ignored_skill_runtime_entry(".DS_Store"));
+        assert!(!is_ignored_skill_runtime_entry("core.py"));
+        assert!(!is_ignored_skill_runtime_entry("pycache_helper.py"));
+
+        assert!(is_ignored_skill_runtime_path(
+            "scripts/__pycache__/core.cpython-313.pyc"
+        ));
+        assert!(is_ignored_skill_runtime_path("scripts/core.pyc"));
+        assert!(is_ignored_skill_runtime_path("scripts/.DS_Store"));
+        assert!(!is_ignored_skill_runtime_path("scripts/core.py"));
+
+        let dir = crate::tmp::TempDir::create_in(&std::env::temp_dir(), "zenpie-skill-cache-")
+            .expect("temp dir");
+        fs::write(dir.path().join("SKILL.md"), "# Cache Demo\n").expect("write SKILL.md");
+        fs::write(dir.path().join(".DS_Store"), b"finder-meta").expect("write .DS_Store");
+        fs::create_dir_all(dir.path().join("scripts/__pycache__")).expect("mkdir __pycache__");
+        fs::write(dir.path().join("scripts/core.py"), "print('ok')\n").expect("write core.py");
+        fs::write(
+            dir.path().join("scripts/__pycache__/core.cpython-313.pyc"),
+            b"\x00\x01bytecode",
+        )
+        .expect("write pyc");
+        fs::write(dir.path().join("scripts/legacy.pyo"), b"\x00\x02pyo").expect("write pyo");
+
+        let collected = collect_skill_folder_files(dir.path(), "cache-demo").expect("collect");
+        assert_eq!(collected.files.len(), 2);
+        assert!(collected.files.contains_key("SKILL.md"));
+        assert!(collected.files.contains_key("scripts/core.py"));
     }
 }

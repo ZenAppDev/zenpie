@@ -61,7 +61,10 @@ fn collect_dir_files(
     let rd = fs::read_dir(dir).map_err(|e| HostError::Skill(e.to_string()))?;
     for entry in rd.flatten() {
         let raw_name = entry.file_name().to_string_lossy().into_owned();
-        if raw_name == ".git" || raw_name.eq_ignore_ascii_case(SKILL_MANIFEST) {
+        if raw_name == ".git"
+            || raw_name.eq_ignore_ascii_case(SKILL_MANIFEST)
+            || zenpie_x::skill_folder::is_ignored_skill_runtime_entry(&raw_name)
+        {
             continue;
         }
         let rel = if prefix.is_empty() {

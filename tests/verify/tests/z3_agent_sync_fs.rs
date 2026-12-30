@@ -1090,3 +1090,182 @@ agent_paths = ["$HOME/.tool/**"]
     gw.shutdown();
     gw.wait().await;
 }
+
+#[test]
+fn sync_skill_ref_skips_python_pycache_and_heals_legacy_manifest_drift() {
+    use std::collections::BTreeMap;
+
+    let tmp = TempDir::new("skill-pycache");
+    let home = tmp.path().join("home");
+    let snapshots = tmp.path().join("snapshots");
+    let skills_root = tmp.path().join("skills-lib");
+    let src_skill = skills_root.join("local/ui-ux-pro-max");
+
+    fs::create_dir_all(home.join(".pi/agent/skills")).expect("create agent skills dir");
+    fs::create_dir_all(src_skill.join("scripts/__pycache__")).expect("create source __pycache__");
+    fs::write(src_skill.join("SKILL.md"), "# UI UX Pro Max\n").expect("write source SKILL.md");
+    fs::write(src_skill.join("scripts/core.py"), "print('hello')\n").expect("write core.py");
+    fs::write(
+        src_skill.join("scripts/__pycache__/core.cpython-313.pyc"),
+        b"\x00\x01source-bytecode",
+    )
+    .expect("write source pyc");
+    fs::write(src_skill.join("scripts/extra.pyo"), b"\x00\x02pyo").expect("write source pyo");
+    fs::write(src_skill.join(".DS_Store"), b"mac-meta").expect("write .DS_Store");
+
+    let probe = FsLocalProbe::new(&home);
+    let exec = SyncExecutor::new(probe, &snapshots).with_skills_root(&skills_root);
+    let mut caps = Capabilities::default();
+    caps.agent_paths.push("$HOME/.pi/**".to_string());
+
+    let plan = SyncPlan::new("agent-pi").push(SyncOp::SyncSkillRef {
+        name: "ui-ux-pro-max".to_string(),
+        target: "$HOME/.pi/agent/skills".to_string(),
+        source: Some("local/ui-ux-pro-max".to_string()),
+        mounts: BTreeMap::new(),
+        files: BTreeMap::new(),
+    });
+
+    let preview = exec.preview(&plan, &caps).expect("initial skill preview");
+    exec.apply(&preview, &preview.digest)
+        .expect("initial skill apply");
+
+    let target_dir = home.join(".pi/agent/skills/ui-ux-pro-max");
+    assert!(target_dir.join("SKILL.md").is_file());
+    assert!(target_dir.join("scripts/core.py").is_file());
+    assert!(
+        !target_dir.join("scripts/__pycache__").exists(),
+        "__pycache__ must not be synced from skill library"
+    );
+    assert!(!target_dir.join("scripts/extra.pyo").exists());
+    assert!(!target_dir.join(".DS_Store").exists());
+
+    // Simulate a legacy manifest that had recorded a Python bytecode cache file
+    // which was subsequently rewritten on disk by Python at runtime.
+    let manifest_path = target_dir.join(zenpie_agent::SKILL_MANIFEST);
+    let mut manifest_val: zenpie_x::json::Value =
+        zenpie_x::json::from_str(&fs::read_to_string(&manifest_path).expect("read manifest"))
+            .expect("parse manifest");
+    manifest_val["files"]
+        .as_object_mut()
+        .expect("files object")
+        .insert(
+            "scripts/__pycache__/core.cpython-313.pyc".to_string(),
+            json!("0000000000000000000000000000000000000000000000000000000000000000"),
+        );
+    fs::write(
+        &manifest_path,
+        format!(
+            "{}\n",
+            zenpie_x::json::to_string_pretty(&manifest_val).expect("serialize legacy manifest")
+        ),
+    )
+    .expect("write legacy manifest");
+    fs::create_dir_all(target_dir.join("scripts/__pycache__")).expect("mkdir target __pycache__");
+    fs::write(
+        target_dir.join("scripts/__pycache__/core.cpython-313.pyc"),
+        b"\x00\xffregenerated-by-python",
+    )
+    .expect("write mutated runtime pyc");
+
+    let heal_preview = exec
+        .preview(&plan, &caps)
+        .expect("legacy __pycache__ drift must not block preview");
+    exec.apply(&heal_preview, &heal_preview.digest)
+        .expect("apply should heal legacy manifest");
+
+    let healed_manifest = fs::read_to_string(&manifest_path).expect("read healed manifest");
+    assert!(
+        !healed_manifest.contains("__pycache__"),
+        "healed manifest must drop stale __pycache__ entry: {healed_manifest}"
+    );
+
+    // Real drift on a managed source file must still be caught and blocked.
+    fs::write(
+        target_dir.join("scripts/core.py"),
+        "print('manually edited')\n",
+    )
+    .expect("modify managed core.py");
+    assert!(
+        matches!(exec.preview(&plan, &caps), Err(SyncError::Drift(_))),
+        "real manual edits to scripts/core.py must still trigger SyncError::Drift"
+    );
+}
+
+#[test]
+fn uninstalling_skill_with_runtime_pycache_prunes_dir_and_allows_reinstall() {
+    use std::collections::BTreeMap;
+
+    let tmp = TempDir::new("skill-pycache-uninstall");
+    let home = tmp.path().join("home");
+    let snapshots = tmp.path().join("snapshots");
+    fs::create_dir_all(home.join(".pi/agent/skills")).expect("create agent skills dir");
+
+    let probe = FsLocalProbe::new(&home);
+    let exec = SyncExecutor::new(probe, &snapshots);
+    let mut caps = Capabilities::default();
+    caps.agent_paths.push("$HOME/.pi/**".to_string());
+
+    let mut skill_files = BTreeMap::new();
+    skill_files.insert("SKILL.md".to_string(), "# Demo\n".to_string());
+    skill_files.insert("scripts/core.py".to_string(), "print(1)\n".to_string());
+
+    let install_plan = SyncPlan::new("agent-pi").push(SyncOp::SyncSkill {
+        name: "demo-skill".to_string(),
+        target: "$HOME/.pi/agent/skills".to_string(),
+        files: skill_files,
+    });
+    let preview = exec.preview(&install_plan, &caps).expect("preview install");
+    exec.apply(&preview, &preview.digest)
+        .expect("apply install");
+
+    // Simulate Python creating runtime __pycache__ inside the synced skill dir.
+    let target_dir = home.join(".pi/agent/skills/demo-skill");
+    fs::create_dir_all(target_dir.join("scripts/__pycache__")).expect("mkdir __pycache__");
+    fs::write(
+        target_dir.join("scripts/__pycache__/core.cpython-313.pyc"),
+        b"\x00\x01pyc",
+    )
+    .expect("write runtime pyc");
+
+    // Uninstall the skill: empty dir pruning should clean up leftover __pycache__ too.
+    let uninstall_plan = SyncPlan::new("agent-pi").push(SyncOp::SyncSkill {
+        name: "demo-skill".to_string(),
+        target: "$HOME/.pi/agent/skills".to_string(),
+        files: BTreeMap::new(),
+    });
+    let rm_preview = exec
+        .preview(&uninstall_plan, &caps)
+        .expect("preview uninstall");
+    exec.apply(&rm_preview, &rm_preview.digest)
+        .expect("apply uninstall");
+    assert!(
+        !target_dir.exists(),
+        "uninstalling skill with only runtime __pycache__ left must prune the directory"
+    );
+
+    // If an unmanaged directory has only runtime __pycache__/*.pyc, reinstall succeeds;
+    // if it has a real user file inside __pycache__, drift protection still blocks it.
+    fs::create_dir_all(target_dir.join("scripts/__pycache__")).expect("mkdir leftover __pycache__");
+    fs::write(
+        target_dir.join("scripts/__pycache__/core.cpython-313.pyc"),
+        b"\x00\x02pyc",
+    )
+    .expect("write leftover pyc");
+    assert!(zenpie_agent::is_dir_tree_empty(&target_dir));
+    let reinstall_preview = exec
+        .preview(&install_plan, &caps)
+        .expect("reinstall over leftover runtime __pycache__ must succeed");
+    assert!(!reinstall_preview.changes.is_empty());
+
+    fs::write(
+        target_dir.join("scripts/__pycache__/user-notes.txt"),
+        "keep me",
+    )
+    .expect("write real user file");
+    assert!(!zenpie_agent::is_dir_tree_empty(&target_dir));
+    assert!(
+        matches!(exec.preview(&install_plan, &caps), Err(SyncError::Drift(_))),
+        "real user file inside __pycache__ must still trigger SyncError::Drift"
+    );
+}
