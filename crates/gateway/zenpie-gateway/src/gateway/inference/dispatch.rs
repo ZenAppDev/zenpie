@@ -388,6 +388,30 @@ async fn proxy_inner(
     }
 
     if status >= 400 {
+        if status >= 500 {
+            let detail = init_trace
+                .error_summary
+                .as_deref()
+                .map(|m| summarize_error_text(&s, &extra_secrets, m))
+                .unwrap_or_default();
+            tracing::warn!(
+                req_id = %init_trace.request_id,
+                provider = dmeta
+                    .provider_id
+                    .as_deref()
+                    .or(dmeta.target_id.as_deref())
+                    .unwrap_or(""),
+                model = init_trace
+                    .actual_model
+                    .as_deref()
+                    .or(init_trace.model.as_deref())
+                    .unwrap_or(""),
+                status,
+                elapsed_ms = elapsed,
+                error = %detail,
+                "推理请求返回服务端错误"
+            );
+        }
         guard.complete(false, status, elapsed, s.now_ms());
         await_pending_inspection(&mut dmeta).await;
         s.pipeline.emit_event_lazy(

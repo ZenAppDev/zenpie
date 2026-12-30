@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复 Wasm 流式插件后台续传任务的截止时间 `stream_deadline` 被单次调用超时 `deadline` 错误钳制，导致启用 `middleware-redact`（默认 2 秒）或 `protocol-bridge`（默认 15 秒）时流式推理响应中途超时中断并返回 `502` 的问题。
+- 补齐 Wasm 后台流式任务异常终止、流式响应中断及推理 `5xx` 失败时的网关 `tracing::warn!` 运行日志，并将脱敏后的流式中断原因写入请求追踪 `error_summary`。
+
 ## [0.4.0] - 2026-12-30
 
 ### Added

@@ -633,7 +633,7 @@ impl WasmPlugin {
         let deadline = ctx
             .deadline()
             .map_or(timeout_deadline, |d| d.min(timeout_deadline));
-        let stream_deadline = deadline.min(now + self.runtime.config.max_stream_duration);
+        let stream_deadline = now + self.runtime.config.max_stream_duration;
         let permit = tokio::time::timeout_at(deadline, Arc::clone(&self.permits).acquire_owned())
             .await
             .map_err(|_| CallError::Busy)?
@@ -699,6 +699,16 @@ impl WasmPlugin {
                     let res = inst
                         .resume_streaming(*cont, &task_cancel, &plugin_cancel)
                         .await;
+                    if let Err(err) = &res
+                        && !matches!(err, CallError::Cancelled)
+                    {
+                        tracing::warn!(
+                            plugin = %this.id(),
+                            export = %export,
+                            error = %err,
+                            "插件流式响应后台任务异常终止"
+                        );
+                    }
                     finish_call(&this, inst, &task_bodies, permit, res.as_ref().err());
                 });
                 (Some(ReturnPayload::Json(value)), Some(call_cancel))
