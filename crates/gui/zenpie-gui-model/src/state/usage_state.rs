@@ -7,6 +7,7 @@ use zenpie_api::{
 };
 
 use crate::federation::TraceRow;
+use crate::i18n::{HostKey, host_t};
 use crate::session::{Command, SessionClient};
 
 pub const RECENT_TERMINAL_CAP: usize = 64;
@@ -592,11 +593,11 @@ impl LiveUsageState {
             Ok(dto) if dto.available => ContextPreviewState::Loaded(dto.sections),
             Ok(dto) => ContextPreviewState::Unavailable(
                 match dto.reason.as_deref() {
-                    Some("hidden") => "提示词预览已关闭（可在「用量记录」插件设置中开启）",
-                    Some("evicted") => "该请求的易失内存预览已过期淘汰",
-                    Some("usage_plugin_required") => "未启用用量记录插件",
+                    Some("hidden") => host_t(HostKey::StatePromptHidden),
+                    Some("evicted") => host_t(HostKey::StatePromptEvicted),
+                    Some("usage_plugin_required") => host_t(HostKey::StatePromptPluginRequired),
                     Some(other) if !other.is_empty() => other,
-                    _ => "该请求暂无可展示的脱敏提示词预览",
+                    _ => host_t(HostKey::StatePromptUnavailable),
                 }
                 .to_string(),
             ),

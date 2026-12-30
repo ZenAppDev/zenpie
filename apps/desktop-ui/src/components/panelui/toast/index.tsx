@@ -59,8 +59,20 @@
 import { Toast as BaseToast } from '@base-ui/react/toast';
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { tv } from 'tailwind-variants';
+import { useI18n } from '@/i18n';
 import { maskStyle, prefersReducedMotion, SweepCells, useCardSweep, type SweepPhase } from './dither';
 import { DitherText } from './dither-text';
+
+function ToastCloseButton({ className }: { className: string }) {
+  const { t } = useI18n();
+  return (
+    <BaseToast.Close data-slot="toast-close" aria-label={t('common.close')} className={className}>
+      <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" className="size-3.5">
+        <path d="M4.5 4.5l7 7m0-7l-7 7" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" />
+      </svg>
+    </BaseToast.Close>
+  );
+}
 
 export type ToastPosition = 'top-left' | 'top-center' | 'top-right' | 'bottom-left' | 'bottom-center' | 'bottom-right';
 export type ToastType = 'default' | 'success' | 'info' | 'warning' | 'destructive' | 'loading';
@@ -288,11 +300,7 @@ function ToastItem({
         {toast.actionProps ? (
           <BaseToast.Action data-slot="toast-action" className={slots.action()} />
         ) : (
-          <BaseToast.Close data-slot="toast-close" aria-label="关闭" className={slots.close()}>
-            <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" className="size-3.5">
-              <path d="M4.5 4.5l7 7m0-7l-7 7" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" />
-            </svg>
-          </BaseToast.Close>
+          <ToastCloseButton className={slots.close()} />
         )}
       </BaseToast.Content>
       {effect === 'timer' ? (

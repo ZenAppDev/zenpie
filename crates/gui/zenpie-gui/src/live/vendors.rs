@@ -12,6 +12,7 @@ use zenpie_gui_model::hub::{
     CustomProviderPreset, ProviderStdInstance, Request, provider_std_instances,
     upsert_provider_std_instance,
 };
+use zenpie_gui_model::i18n::{HostKey, host_f, host_t};
 use zenpie_gui_model::model_names::agent_title;
 use zenpie_gui_model::plugins::PluginHost;
 use zenpie_gui_model::session::{Command, LiveAgentRow};
@@ -237,7 +238,7 @@ impl Live {
                 Some(e) if e.status != ProviderModelFetchStatus::Unconfigured => Fetch::Ready,
                 // A refused key is set aside, and then the backend says there is none.
                 _ if !keys.is_empty() && keys.iter().all(|k| k.health == "invalid") => {
-                    Fetch::Failed("密钥无效".into())
+                    Fetch::Failed(host_t(HostKey::VendorInvalidKey).into())
                 }
                 _ => Fetch::Waiting,
             },
@@ -467,7 +468,7 @@ impl Live {
 
     /// Adding a vendor by its address alone.
     pub fn any_address(&self) -> Option<Addable> {
-        let label = String::from("自定义地址");
+        let label = String::from(host_t(HostKey::VendorCustomAddress));
         if self.address_plugin.is_some() {
             return Some(Addable::Address(CustomProviderPreset {
                 label,
@@ -516,9 +517,9 @@ impl Live {
         let plugin = self
             .address_plugin
             .clone()
-            .ok_or("没有支持自定义地址的供应商插件")?;
+            .ok_or_else(|| host_t(HostKey::VendorNoCustomAddressPlugin).to_string())?;
         if name.trim().is_empty() {
-            return Err("请填写名称".into());
+            return Err(host_t(HostKey::VendorEnterName).into());
         }
         let taken: BTreeSet<&str> = self
             .descriptors
@@ -683,12 +684,12 @@ impl Live {
 
 fn default_auth_label(id: &str) -> String {
     match id {
-        "api_key" => "API 密钥",
-        "local_import" => "本机客户端导入",
-        "device_code" => "设备码登录",
-        "oauth" => "浏览器账号登录",
-        "team" => "团队版登录",
-        "none" => "免密钥连接",
+        "api_key" => host_t(HostKey::VendorAuthApiKey),
+        "local_import" => host_t(HostKey::VendorAuthLocalImport),
+        "device_code" => host_t(HostKey::VendorAuthDeviceCode),
+        "oauth" => host_t(HostKey::VendorAuthOauth),
+        "team" => host_t(HostKey::VendorAuthTeam),
+        "none" => host_t(HostKey::VendorAuthNone),
         other => other,
     }
     .into()
@@ -733,14 +734,14 @@ fn plan_text(d: &ProviderDescriptorInfo, family: &[&ProviderDescriptorInfo]) -> 
     let plans_differ = family.iter().any(|o| o.plan_label != family[0].plan_label);
     let regions_differ = family.iter().any(|o| o.region != family[0].region);
     let plan = match d.plan_label.as_deref().filter(|_| plans_differ) {
-        Some("Pay As You Go") => Some("按量付费"),
+        Some("Pay As You Go") => Some(host_t(HostKey::VendorPlanPayg)),
         plan => plan,
     };
     let region = match d.region.as_deref().filter(|_| regions_differ) {
-        Some("cn") => Some("国内"),
-        Some("global") => Some("国际"),
-        Some("sgp") => Some("新加坡"),
-        Some("ams") => Some("欧洲"),
+        Some("cn") => Some(host_t(HostKey::VendorRegionCn)),
+        Some("global") => Some(host_t(HostKey::VendorRegionGlobal)),
+        Some("sgp") => Some(host_t(HostKey::VendorRegionSgp)),
+        Some("ams") => Some(host_t(HostKey::VendorRegionAms)),
         region => region,
     };
     let parts: Vec<&str> = plan.into_iter().chain(region).collect();
@@ -783,11 +784,11 @@ fn problem_text(error: &str) -> String {
     let error = error.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| error.contains(w));
     let text = if has(&["401", "403"]) {
-        "密钥无效"
+        host_t(HostKey::VendorInvalidKey)
     } else if has(&["429"]) {
-        "请求过多"
+        host_t(HostKey::VendorRateLimited)
     } else if has(&["404"]) {
-        "地址无效"
+        host_t(HostKey::VendorInvalidAddress)
     } else if has(&[
         "连接",
         "超时",
@@ -797,9 +798,9 @@ fn problem_text(error: &str) -> String {
         "timeout",
         "dns",
     ]) {
-        "无法连接"
+        host_t(HostKey::VendorCannotConnect)
     } else {
-        "无法获取模型"
+        host_t(HostKey::VendorFetchModelsFailed)
     };
     text.into()
 }
@@ -872,9 +873,13 @@ fn project_quota_snapshot(quota: &ProviderQuotaSnapshot) -> Option<Quota> {
 
     if let Some((used, window)) = tightest {
         let remaining = (100. - used).clamp(0., 100.);
+        let pct = format!("{remaining:.0}");
         let text = match window {
-            "" => format!("剩余 {remaining:.0}%"),
-            name => format!("剩余 {remaining:.0}% · {name}"),
+            "" => host_f(HostKey::VendorQuotaRemaining, &[("pct", &pct)]),
+            name => host_f(
+                HostKey::VendorQuotaRemainingWindow,
+                &[("pct", &pct), ("window", name)],
+            ),
         };
         return Some(Quota {
             used: Some(used),

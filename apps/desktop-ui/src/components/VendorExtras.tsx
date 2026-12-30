@@ -14,6 +14,7 @@ import { Button } from '@/components/panelui/button';
 import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { bridge } from '../bridge';
+import { useI18n } from '../i18n';
 import type {
   UiAuthFinishResult,
   UiAuthMethod,
@@ -62,6 +63,7 @@ export function ConfigFieldsList({
   onValueChange: (key: string, value: unknown) => void;
   onHostsChange: (next: string) => void;
 }) {
+  const { t } = useI18n();
   const parsedHosts = useMemo(() => parseHostList(hostsText), [hostsText]);
   const missingHosts = useMemo(
     () => suggestMissingHosts(fields, values, parsedHosts, manifestHosts),
@@ -96,14 +98,14 @@ export function ConfigFieldsList({
                       onClick={() => grantHosts([host])}
                     >
                       <ShieldCheckIcon className="size-3.5" />
-                      放行 {host}
+                      {t('drawer.vendor.allowHost', { host })}
                     </Button>
                   ))}
                 </div>
                 <Input
                   data-t={`field:${field.key}`}
                   aria-label={field.label}
-                  placeholder={field.placeholder ?? '多个主机用逗号分隔'}
+                  placeholder={field.placeholder ?? t('drawer.vendor.hostsPlaceholder')}
                   value={hostsText}
                   onChange={(e) => onHostsChange(e.target.value)}
                 />
@@ -169,7 +171,7 @@ export function ConfigFieldsList({
                 <Input
                   data-t={`field:${field.key}`}
                   aria-label={field.label}
-                  placeholder={field.placeholder ?? '多个值用逗号分隔'}
+                  placeholder={field.placeholder ?? t('drawer.vendor.valuesPlaceholder')}
                   value={stringListValue(values[field.key])}
                   onChange={(e) => onValueChange(field.key, e.target.value)}
                 />
@@ -202,7 +204,7 @@ export function ConfigFieldsList({
                       grantHosts([localPreset.host]);
                     }}
                   >
-                    填入本机 {localPreset.url.replace(/^http:\/\//, '')}
+                    {t('drawer.vendor.fillLocalPreset', { addr: localPreset.url.replace(/^http:\/\//, '') })}
                   </Button>
                 ) : null}
               </div>
@@ -230,7 +232,7 @@ export function DeclarativeSettingsForm({
   plugin,
   provider,
   settings,
-  submitLabel = '保存设置',
+  submitLabel,
   showTitle = true,
   showTestButton = true,
   hideWhenOnlyAdvanced = false,
@@ -245,6 +247,8 @@ export function DeclarativeSettingsForm({
   hideWhenOnlyAdvanced?: boolean;
   onSaved: (snapshot: UiSnapshot) => void;
 }) {
+  const { locale, t } = useI18n();
+  const resolvedSubmitLabel = submitLabel ?? t('drawer.vendor.saveSettings');
   const [values, setValues] = useState<Record<string, unknown>>(() =>
     defaultSettingsValuesOf(settings),
   );
@@ -288,7 +292,7 @@ export function DeclarativeSettingsForm({
   const handleSave = async () => {
     if (saving) return;
     const requiredFields = settings.fields.filter((f) => f.required);
-    const built = buildSettingsPayload(settings.fields, requiredFields, values);
+    const built = buildSettingsPayload(settings.fields, requiredFields, values, locale);
     if (built.ok === false) {
       setProblem(built.error);
       return;
@@ -301,7 +305,7 @@ export function DeclarativeSettingsForm({
       settings.manifestHosts,
     );
     if (allowHostsField && missingHosts.length > 0 && parsedHosts.length === 0) {
-      setProblem(`请先放行主机 ${missingHosts[0]}`);
+      setProblem(t('drawer.vendor.allowHostFirst', { host: missingHosts[0] }));
       return;
     }
     setSaving(true);
@@ -342,8 +346,8 @@ export function DeclarativeSettingsForm({
     <div className="space-y-1">
       {showTitle && !onlyAdvanced ? (
         <div className="flex items-baseline justify-between">
-          <Sub>连接设置</Sub>
-          {savedNotice ? <span className="text-[12px] text-success">已保存</span> : null}
+          <Sub>{t('drawer.vendor.connectionSettings')}</Sub>
+          {savedNotice ? <span className="text-[12px] text-success">{t('common.saved')}</span> : null}
         </div>
       ) : null}
 
@@ -372,10 +376,10 @@ export function DeclarativeSettingsForm({
               ) : (
                 <ChevronRightIcon className="size-3.5" />
               )}
-              高级设置
+              {t('drawer.vendor.advancedSettings')}
             </Button>
             {onlyAdvanced && savedNotice ? (
-              <span className="text-[12px] text-success">已保存</span>
+              <span className="text-[12px] text-success">{t('common.saved')}</span>
             ) : null}
           </div>
           {showAdvanced ? (
@@ -409,7 +413,7 @@ export function DeclarativeSettingsForm({
             loading={saving}
             onClick={() => void handleSave()}
           >
-            {submitLabel}
+            {resolvedSubmitLabel}
           </Button>
           {showTestButton && settings.hasTestAction ? (
             <Button
@@ -421,7 +425,7 @@ export function DeclarativeSettingsForm({
               onClick={() => void handleTest()}
             >
               <PlugZapIcon className="size-3.5" />
-              测试连接
+              {t('drawer.tool.testConnection')}
             </Button>
           ) : null}
         </div>
@@ -451,6 +455,7 @@ export function ProviderLoginPanel({
   onOpenExternalUrl: (url: string) => void;
   onSuccess: (snapshot: UiSnapshot, message: string) => void;
 }) {
+  const { locale, t, plural } = useI18n();
   const availableMethods = useMemo(
     () => loginMethodsOf(methods, isLocalWorkspace),
     [methods, isLocalWorkspace],
@@ -535,40 +540,46 @@ export function ProviderLoginPanel({
       if (res.kind === 'hostGrantRequired') {
         setPolling(false);
         setPendingGrant({ token: res.grantToken, host: res.host });
-        setStatusText(`需要放行 ${res.host} 以刷新登录令牌`);
+        setStatusText(t('drawer.vendor.authGrantNeeded', { host: res.host }));
         return true;
       }
       return false;
     },
-    [onSuccess],
+    [onSuccess, t],
   );
 
-  const applyAuthStart = useCallback((res: UiAuthStart) => {
-    setChallenge(res);
-    activeHandleRef.current = res.loopbackHandleId;
-    setLoopbackActive(Boolean(res.loopbackHandleId));
-    if (res.mode === 'local_import' && res.localImport) {
-      const detected = res.localImport.sources.find((s) => s.detected);
-      setSelectedSourceId(detected?.id ?? res.localImport.sources[0]?.id ?? '');
-      const count = res.localImport.sources.filter((s) => s.detected).length;
-      setStatusText(
-        count > 0
-          ? `发现 ${count} 个本机登录来源，确认后才会读取凭据`
-          : '未在默认路径检测到本机登录，请先在对应客户端登录',
-      );
-    } else if (res.mode === 'loopback') {
-      setStatusText(
-        res.loopbackPort
-          ? `已在本机端口 ${res.loopbackPort} 等待回调，请在浏览器完成登录`
-          : '请在浏览器完成登录，完成后自动回传',
-      );
-    } else if (res.mode === 'callback_manual') {
-      setStatusText(res.loopbackError ?? '请在浏览器完成登录后粘贴回调链接');
-    } else {
-      setStatusText('请在浏览器输入下方设备码，完成后会自动保存');
-      setPolling(true);
-    }
-  }, []);
+  const applyAuthStart = useCallback(
+    (res: UiAuthStart) => {
+      setChallenge(res);
+      activeHandleRef.current = res.loopbackHandleId;
+      setLoopbackActive(Boolean(res.loopbackHandleId));
+      if (res.mode === 'local_import' && res.localImport) {
+        const detected = res.localImport.sources.find((s) => s.detected);
+        setSelectedSourceId(detected?.id ?? res.localImport.sources[0]?.id ?? '');
+        const count = res.localImport.sources.filter((s) => s.detected).length;
+        setStatusText(
+          count > 0
+            ? plural(count, {
+                one: 'drawer.vendor.localImportFoundOne',
+                other: 'drawer.vendor.localImportFoundOther',
+              })
+            : t('drawer.vendor.localImportNone'),
+        );
+      } else if (res.mode === 'loopback') {
+        setStatusText(
+          res.loopbackPort
+            ? t('drawer.vendor.authLoopbackPort', { port: res.loopbackPort })
+            : t('drawer.vendor.authLoopbackNoPort'),
+        );
+      } else if (res.mode === 'callback_manual') {
+        setStatusText(res.loopbackError ?? t('drawer.vendor.authManualCallback'));
+      } else {
+        setStatusText(t('drawer.vendor.authDeviceCodeHint'));
+        setPolling(true);
+      }
+    },
+    [t, plural],
+  );
 
   const startAuth = useCallback(
     async (methodId: string) => {
@@ -580,7 +591,7 @@ export function ProviderLoginPanel({
 
       // Atomically validate and save any inline pre-login settings before initiating authorize.
       if (preLoginSettings && activePreFields.length > 0) {
-        const built = buildSettingsPayload(preLoginSettings.fields, activePreFields, preValues);
+        const built = buildSettingsPayload(preLoginSettings.fields, activePreFields, preValues, locale);
         if (built.ok === false) {
           setProblem(built.error);
           return;
@@ -642,6 +653,7 @@ export function ProviderLoginPanel({
       preHosts,
       onSettingsSaved,
       applyAuthStart,
+      locale,
     ],
   );
 
@@ -690,7 +702,7 @@ export function ProviderLoginPanel({
         if (!mountedRef.current) return;
         const done = handleFinishOutcome(res);
         if (!done) {
-          setStatusText('等待浏览器确认授权，请完成网页授权后重试');
+          setStatusText(t('drawer.vendor.authWaitingBrowserConfirm'));
         }
       } catch (err) {
         if (mountedRef.current) setProblem(String(err));
@@ -699,7 +711,7 @@ export function ProviderLoginPanel({
         if (mountedRef.current) setFinishing(false);
       }
     },
-    [challenge, plugin, provider, manualInput, labelInput, handleFinishOutcome],
+    [challenge, plugin, provider, manualInput, labelInput, handleFinishOutcome, t],
   );
 
   const submitLocalImport = useCallback(async () => {
@@ -753,21 +765,21 @@ export function ProviderLoginPanel({
           activeHandleRef.current = null;
           setLoopbackActive(false);
           setManualInput(ev.target);
-          setStatusText('已收到浏览器回调，正在完成登录');
+          setStatusText(t('drawer.tool.oauthCallbackReceived'));
           void submitFinish(ev.target);
         } else if (ev.status === 'timeout') {
           activeHandleRef.current = null;
           setLoopbackActive(false);
-          setStatusText('本机回调等待已超时，请重新发起授权或粘贴回调链接');
+          setStatusText(t('drawer.vendor.authLoopbackTimeout'));
         } else if (ev.status === 'error') {
           activeHandleRef.current = null;
           setLoopbackActive(false);
-          setStatusText(`自动回调监听中断（${ev.error}），可粘贴回调链接完成登录`);
+          setStatusText(t('drawer.vendor.authLoopbackError', { error: ev.error }));
         }
       });
     }, 600);
     return () => window.clearInterval(timer);
-  }, [challenge, submitFinish]);
+  }, [challenge, submitFinish, t]);
 
   useEffect(() => {
     if (!polling || !challenge || challenge.mode !== 'device_code') return;
@@ -777,7 +789,7 @@ export function ProviderLoginPanel({
       pollCountRef.current += 1;
       if (pollCountRef.current > MAX_DEVICE_POLLS) {
         setPolling(false);
-        setStatusText('自动检测已暂停，完成网页授权后点击「我已完成授权」');
+        setStatusText(t('drawer.vendor.authDevicePollPaused'));
         return;
       }
       void bridge
@@ -801,7 +813,7 @@ export function ProviderLoginPanel({
         });
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [polling, challenge, plugin, provider, labelInput, handleFinishOutcome]);
+  }, [polling, challenge, plugin, provider, labelInput, handleFinishOutcome, t]);
 
   const copyUserCode = (code: string) => {
     void navigator.clipboard?.writeText(code);
@@ -810,25 +822,19 @@ export function ProviderLoginPanel({
   };
 
   if (availableMethods.length === 0) {
-    return (
-      <Notice tone="muted">
-        当前远程工作区不支持本机凭据导入，请切换到本机工作区或改用其他登录方式
-      </Notice>
-    );
+    return <Notice tone="muted">{t('drawer.vendor.remoteNoLocalImport')}</Notice>;
   }
 
   return (
     <div className="space-y-3 py-2">
       {omittedLocalImport ? (
-        <Notice tone="muted">
-          远程工作区已隐藏本机客户端导入，可使用设备码或浏览器登录
-        </Notice>
+        <Notice tone="muted">{t('drawer.vendor.remoteHiddenLocalImport')}</Notice>
       ) : null}
 
       {availableMethods.length > 1 ? (
         <div className="overflow-x-auto pb-0.5">
           <Seg
-            label="登录方式"
+            label={t('drawer.vendor.loginMethod')}
             t="auth-method"
             v={selectedMethod}
             opts={availableMethods.map((m) => [m.id, m.label])}
@@ -861,12 +867,16 @@ export function ProviderLoginPanel({
             data-t="auth-start"
             onClick={() => void startAuth(selectedMethod)}
           >
-            开始{availableMethods.find((m) => m.id === selectedMethod)?.label ?? '登录'}
+            {t('drawer.vendor.startAuth', {
+              method:
+                availableMethods.find((m) => m.id === selectedMethod)?.label ??
+                t('drawer.vendor.signIn'),
+            })}
           </Button>
         </div>
       ) : null}
 
-      {starting ? <Waiting label="正在向服务商申请登录授权" /> : null}
+      {starting ? <Waiting label={t('drawer.vendor.requestingAuth')} /> : null}
 
       {challenge?.mode === 'local_import' && challenge.localImport ? (
         <div className="space-y-2.5">
@@ -891,7 +901,7 @@ export function ProviderLoginPanel({
                     <span
                       className={`text-[12px] ${src.detected ? 'text-success' : 'text-muted-foreground'}`}
                     >
-                      {src.detected ? '已检测到' : '未找到'}
+                      {src.detected ? t('drawer.vendor.detected') : t('drawer.vendor.notFound')}
                     </span>
                   </div>
                   <p className="truncate font-mono text-[12px] text-muted-foreground">
@@ -913,7 +923,7 @@ export function ProviderLoginPanel({
                 loading={finishing}
                 onClick={() => void submitLocalImport()}
               >
-                确认导入
+                {t('drawer.vendor.confirmImport')}
               </Button>
               <Button
                 type="button"
@@ -922,7 +932,7 @@ export function ProviderLoginPanel({
                 onClick={() => void startAuth('local_import')}
               >
                 <RefreshCwIcon className="size-3.5" />
-                重新检测
+                {t('drawer.vendor.rescan')}
               </Button>
             </div>
           ) : (
@@ -933,20 +943,20 @@ export function ProviderLoginPanel({
               onClick={() => void startAuth('local_import')}
             >
               <RefreshCwIcon className="size-3.5" />
-              重新检测本机凭据
+              {t('drawer.vendor.rescanLocal')}
             </Button>
           )}
 
           {challenge.localImport.allowManualPaste ? (
             <div className="space-y-1.5 border-t pt-2.5">
               <label htmlFor="auth-manual-json" className="block text-[12.5px] text-muted-foreground">
-                或粘贴本机凭据 JSON
+                {t('drawer.vendor.pasteJsonLabel')}
               </label>
               <div className="flex items-center gap-2">
                 <Input
                   id="auth-manual-json"
                   data-t="auth-manual-input"
-                  placeholder="粘贴凭据 JSON"
+                  placeholder={t('drawer.vendor.pasteJsonPlaceholder')}
                   value={manualInput}
                   onChange={(e) => setManualInput(e.target.value)}
                 />
@@ -957,7 +967,7 @@ export function ProviderLoginPanel({
                   loading={finishing}
                   onClick={() => void submitFinish()}
                 >
-                  导入
+                  {t('drawer.vendor.import')}
                 </Button>
               </div>
             </div>
@@ -986,7 +996,7 @@ export function ProviderLoginPanel({
                 ) : (
                   <CopyIcon className="size-3.5" />
                 )}
-                {copiedCode ? '已复制' : '复制设备码'}
+                {copiedCode ? t('drawer.vendor.copied') : t('drawer.vendor.copyDeviceCode')}
               </Button>
             </div>
           ) : null}
@@ -1004,7 +1014,7 @@ export function ProviderLoginPanel({
                 data-t="auth-open-browser"
                 onClick={() => onOpenExternalUrl(challenge.verificationUri!)}
               >
-                打开浏览器登录
+                {t('drawer.vendor.openBrowserLogin')}
                 <ExternalLinkIcon className="size-3.5" />
               </Button>
             ) : null}
@@ -1016,7 +1026,7 @@ export function ProviderLoginPanel({
                 loading={finishing}
                 onClick={() => void submitFinish()}
               >
-                我已完成授权
+                {t('drawer.vendor.verifyNow')}
               </Button>
             ) : null}
             <Button
@@ -1025,14 +1035,14 @@ export function ProviderLoginPanel({
               size="sm"
               onClick={() => void startAuth(selectedMethod)}
             >
-              重新发起
+              {t('drawer.vendor.restartAuth')}
             </Button>
           </div>
 
           {challenge.mode === 'loopback' || challenge.mode === 'callback_manual' ? (
             <div className="space-y-1.5 border-t pt-2.5">
               <label htmlFor="auth-callback-url" className="block text-[12px] text-muted-foreground">
-                若浏览器未自动跳回，可复制地址栏回调链接粘贴到此处
+                {t('drawer.vendor.callbackLabel')}
               </label>
               <div className="flex items-center gap-2">
                 <Input
@@ -1049,7 +1059,7 @@ export function ProviderLoginPanel({
                   loading={finishing}
                   onClick={() => void submitFinish()}
                 >
-                  完成
+                  {t('common.done')}
                 </Button>
               </div>
             </div>
@@ -1058,10 +1068,10 @@ export function ProviderLoginPanel({
       ) : null}
 
       {challenge ? (
-        <Line n="账号备注">
+        <Line n={t('drawer.vendor.accountNote')}>
           <Input
             data-t="auth-label"
-            placeholder="可选，例如 工作账号"
+            placeholder={t('drawer.vendor.accountNotePlaceholder')}
             value={labelInput}
             onChange={(e) => setLabelInput(e.target.value)}
           />
@@ -1080,16 +1090,16 @@ export function ProviderLoginPanel({
               loading={finishing}
               onClick={() => void confirmHostGrant()}
             >
-              放行并继续
+              {t('drawer.vendor.grantAndContinue')}
             </Button>
           }
         >
-          允许该插件访问 {pendingGrant.host} 以刷新登录令牌
+          {t('drawer.vendor.authGrantNotice', { host: pendingGrant.host })}
         </Notice>
       ) : null}
 
       {polling || (challenge?.mode === 'loopback' && loopbackActive) ? (
-        <Waiting label={statusText ?? '等待浏览器完成登录'} />
+        <Waiting label={statusText ?? t('drawer.vendor.waitingBrowserLogin')} />
       ) : statusText && !problem ? (
         <Notice tone="muted">{statusText}</Notice>
       ) : null}

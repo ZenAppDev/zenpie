@@ -6,6 +6,7 @@ pub use preview::*;
 use std::collections::BTreeMap;
 
 use crate::client::AdminClient;
+use crate::i18n::{HostKey, Locale, current_locale, host_f, host_t, host_text};
 use zenpie_api::{
     PluginHostKind, PluginState, PluginSyncRequest, PluginUpdateStatus, RegistryEntryInfo,
     SourceInfo, SourceSyncInfo,
@@ -30,11 +31,16 @@ impl PluginHost {
         }
     }
 
+    pub const fn label_for(self, locale: Locale) -> &'static str {
+        let key = match self {
+            Self::Gateway => HostKey::PluginsHostGateway,
+            Self::Local => HostKey::PluginsHostLocal,
+        };
+        host_text(locale, key)
+    }
+
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Gateway => "后台服务",
-            Self::Local => "本机",
-        }
+        self.label_for(current_locale())
     }
 }
 
@@ -51,9 +57,9 @@ pub enum PluginCenterError {
 impl std::fmt::Display for PluginCenterError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Gateway(v0) => write!(f, "后台服务请求失败：{v0}"),
-            Self::ConfirmMismatch => f.write_str("安装包校验摘要已变化，请重新打开确认框核对"),
-            Self::Decode(v0) => write!(f, "数据解析失败：{v0}"),
+            Self::Gateway(v0) => f.write_str(&host_f(HostKey::PluginsErrGateway, &[("detail", v0)])),
+            Self::ConfirmMismatch => f.write_str(host_t(HostKey::PluginsErrConfirmMismatch)),
+            Self::Decode(v0) => f.write_str(&host_f(HostKey::PluginsErrDecode, &[("detail", v0)])),
         }
     }
 }
@@ -330,15 +336,16 @@ impl PluginCenter {
             let slots: Vec<String> = p.slots.iter().map(|s| s.slot.clone()).collect();
             let host = Self::host_from_api(p.host);
             let active = matches!(p.state, PluginState::Active { .. });
-            let state_label = match &p.state {
-                PluginState::Active { .. } => "已激活".into(),
-                PluginState::Inactive => "未启用".into(),
-                PluginState::PendingConfirmation { .. } => "待确认".into(),
-                PluginState::Rejected { .. } => "已拒绝".into(),
-                PluginState::Quarantined => "异常停用".into(),
-                PluginState::Failed { .. } => "加载失败".into(),
-                _ => "未知".into(),
-            };
+            let state_label = host_t(match &p.state {
+                PluginState::Active { .. } => HostKey::PluginsStateActive,
+                PluginState::Inactive => HostKey::PluginsStateInactive,
+                PluginState::PendingConfirmation { .. } => HostKey::PluginsStatePending,
+                PluginState::Rejected { .. } => HostKey::PluginsStateRejected,
+                PluginState::Quarantined => HostKey::PluginsStateQuarantined,
+                PluginState::Failed { .. } => HostKey::PluginsStateFailed,
+                _ => HostKey::PluginsStateUnknown,
+            })
+            .into();
             let pending_reasons = match &p.state {
                 PluginState::PendingConfirmation { reasons } => reasons.clone(),
                 _ => Vec::new(),

@@ -7,6 +7,7 @@ mod gui;
 pub(crate) mod host;
 pub(crate) mod json_bridge;
 pub mod live;
+pub mod locale;
 mod secrets;
 pub mod snapshot;
 pub mod tray;
@@ -22,6 +23,7 @@ pub struct GuiStartOptions {
     pub agent: Option<String>,
     pub trace: Option<String>,
     pub theme: Option<String>,
+    pub lang: Option<String>,
     pub exit_after_ms: Option<u64>,
     pub session: SessionStartOptions,
 }
@@ -38,6 +40,7 @@ pub fn run() {
 
 /// Open the on-demand Tauri 2 main window with explicit CLI/session startup options.
 pub fn run_with_options(options: GuiStartOptions) {
+    locale::set_cli_lang_override(options.lang.as_deref());
     host::allocator::register_memory_hooks();
     gui::run_window(options);
 }

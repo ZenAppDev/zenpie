@@ -8,6 +8,7 @@ use zenpie_api::RefreshProviderModelsRequest;
 use super::Update;
 use super::views::{push_runtime_views, snapshot};
 use crate::client::AdminClient;
+use crate::i18n::{HostKey, host_f, host_t};
 use crate::matrix::Matrix;
 use crate::plugins::{BatchUpdateOutcome, LocalPluginsSnapshot, PluginCenter};
 
@@ -154,7 +155,7 @@ pub fn format_safe_plugin_update_notice(
                 (Some(id), Some(ver)) => format!("{id} v{ver}"),
                 (Some(id), None) => id.clone(),
                 (None, Some(ver)) => format!("v{ver}"),
-                (None, None) => "插件".into(),
+                (None, None) => host_t(HostKey::PsyncPluginFallback).into(),
             };
             succeeded_labels.push(label);
         } else {
@@ -166,30 +167,38 @@ pub fn format_safe_plugin_update_notice(
 
     if !succeeded_labels.is_empty() {
         let verb = if manual {
-            "已更新"
+            host_t(HostKey::PsyncUpdatedVerb)
         } else {
-            "已自动更新"
+            host_t(HostKey::PsyncAutoUpdatedVerb)
         };
+        let sep = host_t(HostKey::AddBundlePlatformSep);
         let preview = if succeeded_labels.len() <= 3 {
-            succeeded_labels.join("、")
+            succeeded_labels.join(sep)
         } else {
-            format!("{} 等", succeeded_labels[..3].join("、"))
+            let items = succeeded_labels[..3].join(sep);
+            host_f(HostKey::PsyncPreviewMore, &[("items", &items)])
         };
-        let mut msg = format!("{verb} {} 个常规插件（{preview}）", succeeded_labels.len());
+        let count_s = succeeded_labels.len().to_string();
+        let mut msg = host_f(
+            HostKey::PsyncUpdatedSummary,
+            &[("verb", verb), ("count", &count_s), ("preview", &preview)],
+        );
         if review_count > 0 {
-            msg.push_str(&format!(
-                "；另有 {review_count} 个插件涉及高风险权限变更需手动确认"
-            ));
+            let r = review_count.to_string();
+            msg.push_str(&host_f(HostKey::PsyncReviewSuffix, &[("count", &r)]));
         }
         if failed_count > 0 {
-            msg.push_str(&format!("；{failed_count} 个更新失败已跳过"));
+            let f = failed_count.to_string();
+            msg.push_str(&host_f(HostKey::PsyncFailedSkippedSuffix, &[("count", &f)]));
         }
         return Some(msg);
     }
     if review_count > 0 {
-        let mut msg = format!("{review_count} 个插件涉及高风险权限变更需手动确认，未自动应用");
+        let r = review_count.to_string();
+        let mut msg = host_f(HostKey::PsyncReviewOnly, &[("count", &r)]);
         if failed_count > 0 {
-            msg.push_str(&format!("；另有 {failed_count} 个检查或更新失败"));
+            let f = failed_count.to_string();
+            msg.push_str(&host_f(HostKey::PsyncFailedSuffix, &[("count", &f)]));
         }
         return Some(msg);
     }
@@ -198,16 +207,18 @@ pub fn format_safe_plugin_update_notice(
             let detail = outcome
                 .failed
                 .first()
-                .map(|(id, err)| format!("{id}：{err}"))
-                .unwrap_or_else(|| "部分插件更新失败，已恢复原版本".into());
-            return Some(format!(
-                "常规插件更新失败（共 {failed_count} 项，例如 {detail}）"
+                .map(|(id, err)| format!("{id}: {err}"))
+                .unwrap_or_else(|| host_t(HostKey::PsyncPartialRollback).into());
+            let f = failed_count.to_string();
+            return Some(host_f(
+                HostKey::PsyncBatchFailed,
+                &[("count", &f), ("detail", &detail)],
             ));
         }
         return None;
     }
     if manual {
-        Some("当前没有可一键更新的常规插件（已锁定或涉及新增权限的插件需手动确认）".into())
+        Some(host_t(HostKey::PsyncNoneAvailable).into())
     } else {
         None
     }
@@ -218,7 +229,7 @@ pub async fn run_safe_plugin_updates(ctx: &PluginSyncContext, manual: bool) {
         if manual {
             let _ = ctx
                 .tx
-                .send(Update::Notice("正在后台更新常规插件，请稍候…".into()));
+                .send(Update::Notice(host_t(HostKey::PsyncUpdatingBg).into()));
         }
         return;
     }
@@ -242,9 +253,11 @@ pub async fn run_safe_plugin_updates(ctx: &PluginSyncContext, manual: bool) {
         }
         Err(e) => {
             if manual {
-                let _ = ctx
-                    .tx
-                    .send(Update::Error(format!("常规插件批量更新失败：{e}")));
+                let detail = e.to_string();
+                let _ = ctx.tx.send(Update::Error(host_f(
+                    HostKey::PsyncBatchError,
+                    &[("detail", &detail)],
+                )));
             } else {
                 tracing::warn!("automatic safe plugin update check failed: {e}");
             }
@@ -269,7 +282,7 @@ pub fn spawn_catalog_sync(ctx: PluginSyncContext, force: bool, mark_seen: bool) 
                     .iter()
                     .filter(|s| s.outcome == "offline" || s.error.is_some())
                     .map(|s| match &s.error {
-                        Some(err) => format!("{}（{}）", s.source, err),
+                        Some(err) => format!("{} ({})", s.source, err),
                         None => s.source.clone(),
                     })
                     .collect();
@@ -278,9 +291,10 @@ pub fn spawn_catalog_sync(ctx: PluginSyncContext, force: bool, mark_seen: bool) 
                     let _ = ctx.tx.send(Update::LocalPlugins(local));
                 }
                 if force && !offline_sources.is_empty() {
-                    let _ = ctx.tx.send(Update::Notice(format!(
-                        "无法连接插件来源（{}），当前展示本地缓存，请检查网络或代理设置",
-                        offline_sources.join("、")
+                    let sources = offline_sources.join(host_t(HostKey::AddBundlePlatformSep));
+                    let _ = ctx.tx.send(Update::Notice(host_f(
+                        HostKey::PsyncOfflineSources,
+                        &[("sources", &sources)],
                     )));
                 }
             }

@@ -14,7 +14,8 @@ import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { BrandLogo } from '../art';
 import { Line, Notice, Seg, Sub } from '../components/shared';
-import type { UiSnapshot } from '../types';
+import { useI18n } from '../i18n';
+import type { LocalePreference, UiSnapshot } from '../types';
 
 export type SettingsSection = 'plugins' | 'network' | 'sync' | 'general';
 
@@ -31,6 +32,7 @@ function PluginsSection({
   onTogglePlugin: (id: string, host: 'local' | 'gateway', enabled: boolean) => void;
   onRemovePlugin: (id: string, host: 'local' | 'gateway') => void;
 }) {
+  const { t, plural } = useI18n();
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const updatable = snapshot.plugins.filter((p) => p.hasUpdate).length;
 
@@ -38,7 +40,7 @@ function PluginsSection({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 pt-3 pb-1">
         <Sub flush>
-          已安装插件
+          {t('settings.plugins.title')}
           {snapshot.plugins.length > 0 ? (
             <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">{snapshot.plugins.length}</span>
           ) : null}
@@ -46,7 +48,10 @@ function PluginsSection({
         <div className="flex items-center gap-2">
           {updatable > 0 ? (
             <Button size="sm" data-t="plugins-update-all" onClick={onApplyUpdates}>
-              升级 {updatable} 个插件
+              {plural(updatable, {
+                one: 'settings.plugins.updateAllOne',
+                other: 'settings.plugins.updateAllOther',
+              })}
             </Button>
           ) : null}
           <Button
@@ -58,7 +63,7 @@ function PluginsSection({
             onClick={onSyncIndex}
           >
             <RefreshCwIcon className="size-3.5" />
-            检查索引
+            {t('settings.plugins.checkIndex')}
           </Button>
         </div>
       </div>
@@ -76,15 +81,19 @@ function PluginsSection({
                     <span className="truncate font-medium">{p.name}</span>
                     <span className="font-mono text-[12px] text-muted-foreground">v{p.version}</span>
                     <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[12px] text-muted-foreground">
-                      {p.host === 'local' ? '本机' : '网关'}
+                      {p.host === 'local' ? t('settings.plugins.hostLocal') : t('settings.plugins.hostGateway')}
                     </span>
                     {p.hasUpdate ? (
-                      <span className="rounded-sm bg-success-soft px-1.5 py-0.5 text-[12px] text-success">可升级</span>
+                      <span className="rounded-sm bg-success-soft px-1.5 py-0.5 text-[12px] text-success">
+                        {t('settings.plugins.updateAvailable')}
+                      </span>
                     ) : null}
                   </div>
                   <div className="mt-0.5 flex items-center gap-2.5 text-[12px] text-muted-foreground">
                     <span className="font-mono">{p.id}</span>
-                    <span>{p.stateLabel || (p.active ? '运行中' : '已停用')}</span>
+                    <span>
+                      {p.stateLabel || (p.active ? t('settings.plugins.running') : t('settings.plugins.disabled'))}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -92,7 +101,7 @@ function PluginsSection({
                 {confirmRemove === `${p.host}:${p.id}` ? (
                   <>
                     <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(null)}>
-                      取消
+                      {t('settings.plugins.cancel')}
                     </Button>
                     <Button
                       size="sm"
@@ -102,7 +111,7 @@ function PluginsSection({
                         setConfirmRemove(null);
                       }}
                     >
-                      确认移除
+                      {t('settings.plugins.confirmRemove')}
                     </Button>
                   </>
                 ) : (
@@ -115,7 +124,7 @@ function PluginsSection({
                     <Button
                       size="icon-sm"
                       variant="ghost"
-                      aria-label={`移除 ${p.name}`}
+                      aria-label={t('settings.plugins.removeAria', { name: p.name })}
                       className="text-muted-foreground hover:text-destructive"
                       onClick={() => setConfirmRemove(`${p.host}:${p.id}`)}
                     >
@@ -129,7 +138,7 @@ function PluginsSection({
         </div>
       ) : (
         <p className="rounded-xl border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground">
-          暂无已安装插件
+          {t('settings.plugins.empty')}
         </p>
       )}
     </div>
@@ -147,6 +156,7 @@ function NetworkSection({
   onSave: (defaultTarget: string, noProxy: string, proxyUrl: string | null) => void;
   onTest: (defaultTarget: string, noProxy: string, proxyUrl: string | null) => void;
 }) {
+  const { t } = useI18n();
   const net = snapshot.network;
   const activeProfileId = net?.defaultTarget.startsWith('profile:')
     ? net.defaultTarget.slice('profile:'.length) || 'custom'
@@ -206,17 +216,17 @@ function NetworkSection({
 
   return (
     <div className="space-y-2">
-      <Sub>网络与代理</Sub>
+      <Sub>{t('settings.network.title')}</Sub>
       <div>
-        <Line n="代理模式">
+        <Line n={t('settings.network.proxyMode')}>
           <Seg
-            label="代理模式"
+            label={t('settings.network.proxyMode')}
             t="net-mode"
             v={isCustomMode ? 'profile:custom' : mode}
             opts={[
-              ['system', '跟随系统'],
-              ['direct', '直连'],
-              ['profile:custom', '自定义代理'],
+              ['system', t('settings.network.mode.system')],
+              ['direct', t('settings.network.mode.direct')],
+              ['profile:custom', t('settings.network.mode.custom')],
             ]}
             on={(v) => {
               setMode(v === 'profile:custom' ? `profile:${activeProfileId}` : v);
@@ -225,10 +235,10 @@ function NetworkSection({
           />
         </Line>
         {isCustomMode ? (
-          <Line n="代理地址">
+          <Line n={t('settings.network.proxyUrl')}>
             <Input
               data-t="net-proxy-url"
-              aria-label="代理地址"
+              aria-label={t('settings.network.proxyUrl')}
               placeholder="http://127.0.0.1:7890"
               value={proxyUrl}
               onChange={(e) => {
@@ -239,10 +249,10 @@ function NetworkSection({
             />
           </Line>
         ) : null}
-        <Line n="直连名单">
+        <Line n={t('settings.network.noProxy')}>
           <Input
             data-t="net-no-proxy"
-            aria-label="直连名单"
+            aria-label={t('settings.network.noProxy')}
             placeholder="127.0.0.1,localhost"
             value={noProxy}
             onChange={(e) => {
@@ -253,16 +263,16 @@ function NetworkSection({
           />
         </Line>
         {net?.effectiveSource ? (
-          <Line n="当前生效">
+          <Line n={t('settings.network.effective')}>
             <span className="text-[13px] text-muted-foreground">
               {net.effectiveSource === 'direct'
-                ? '直连'
+                ? t('settings.network.mode.direct')
                 : net.effectiveSource === 'system'
-                  ? '跟随系统'
+                  ? t('settings.network.mode.system')
                   : net.effectiveSource === 'env'
-                    ? '环境变量'
+                    ? t('settings.network.mode.env')
                     : net.effectiveSource.startsWith('profile') || net.effectiveSource === 'custom'
-                      ? '自定义代理'
+                      ? t('settings.network.mode.custom')
                       : net.effectiveSource}
               {net.effectiveProxy ? ` · ${net.effectiveProxy}` : ''}
             </span>
@@ -272,7 +282,7 @@ function NetworkSection({
 
       <div className="flex flex-wrap items-center gap-2.5 pt-2">
         <Button size="sm" data-t="net-save" onClick={handleSave}>
-          保存网络设置
+          {t('settings.network.save')}
         </Button>
         <Button
           size="sm"
@@ -281,9 +291,9 @@ function NetworkSection({
           loading={Boolean(net?.testing)}
           onClick={() => onTest(resolvedTarget, noProxy, isCustomMode ? proxyUrl : null)}
         >
-          测试连接
+          {t('settings.network.test')}
         </Button>
-        {savedTip ? <span className="text-[12.5px] text-success">已保存</span> : null}
+        {savedTip ? <span className="text-[12.5px] text-success">{t('settings.network.saved')}</span> : null}
       </div>
 
       {net?.testResult ? (
@@ -316,6 +326,7 @@ function SyncSection({
   }) => Promise<void>;
   onSyncAction: (action: 'fetch' | 'pull' | 'push') => void;
 }) {
+  const { t, plural } = useI18n();
   const ws = snapshot.workspace;
   const pairing = ws.pairing;
   const sync = snapshot.sync;
@@ -384,7 +395,7 @@ function SyncSection({
     <div className="space-y-4">
       <section>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Sub>工作区与远程节点</Sub>
+          <Sub>{t('settings.sync.workspacesTitle')}</Sub>
           <Button
             size="sm"
             variant="secondary"
@@ -395,7 +406,7 @@ function SyncSection({
             }}
           >
             <PlusIcon className="size-3.5" />
-            {addingRemote ? '收起表单' : '连接远程节点'}
+            {addingRemote ? t('settings.sync.collapseForm') : t('settings.sync.connectRemote')}
           </Button>
         </div>
 
@@ -403,12 +414,12 @@ function SyncSection({
           <div className="mb-3 space-y-3 rounded-xl border bg-muted/20 p-4">
             <div className="space-y-1.5">
               <label htmlFor="ws-connect-input" className="block text-[13px] font-medium">
-                配对链接或节点地址
+                {t('settings.sync.connectInputLabel')}
               </label>
               <Input
                 id="ws-connect-input"
                 data-t="ws-connect-input"
-                placeholder="粘贴 zenpie://connect?... 或节点地址（如 http://192.168.1.10:3626）"
+                placeholder={t('settings.sync.connectInputPlaceholder')}
                 value={connectInput}
                 onChange={(e) => {
                   setFormError(null);
@@ -416,7 +427,7 @@ function SyncSection({
                 }}
               />
               <p className="text-[12px] text-muted-foreground">
-                在目标机器运行 zenpie pair 可生成配对链接，粘贴后自动识别地址与密钥
+                {t('settings.sync.connectInputHint')}
               </p>
             </div>
 
@@ -434,44 +445,44 @@ function SyncSection({
                 ) : (
                   <ChevronRightIcon className="size-3.5" />
                 )}
-                手动填写详细参数
+                {t('settings.sync.manualToggle')}
               </Button>
               {showManual ? (
                 <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
                   <Input
                     data-t="ws-manual-name"
-                    aria-label="节点名称"
-                    placeholder="节点名称（可选）"
+                    aria-label={t('settings.sync.manualNameLabel')}
+                    placeholder={t('settings.sync.manualNamePlaceholder')}
                     value={remoteName}
                     onChange={(e) => setRemoteName(e.target.value)}
                   />
                   <Input
                     data-t="ws-manual-admin-key"
                     type="password"
-                    aria-label="管理密钥"
-                    placeholder="管理密钥（zpa_...）"
+                    aria-label={t('settings.sync.manualAdminKeyLabel')}
+                    placeholder={t('settings.sync.manualAdminKeyPlaceholder')}
                     value={adminKey}
                     onChange={(e) => setAdminKey(e.target.value)}
                   />
                   <Input
                     data-t="ws-manual-admin-url"
-                    aria-label="管理地址"
-                    placeholder="管理地址（如 http://host:3626）"
+                    aria-label={t('settings.sync.manualAdminUrlLabel')}
+                    placeholder={t('settings.sync.manualAdminUrlPlaceholder')}
                     value={adminUrl}
                     onChange={(e) => setAdminUrl(e.target.value)}
                   />
                   <Input
                     data-t="ws-manual-inference-url"
-                    aria-label="推理地址"
-                    placeholder="推理地址（可选，如 http://host:3625）"
+                    aria-label={t('settings.sync.manualInferenceUrlLabel')}
+                    placeholder={t('settings.sync.manualInferenceUrlPlaceholder')}
                     value={inferenceUrl}
                     onChange={(e) => setInferenceUrl(e.target.value)}
                   />
                   <Input
                     data-t="ws-manual-api-key"
                     type="password"
-                    aria-label="推理密钥"
-                    placeholder="推理密钥（可选，zpk_...）"
+                    aria-label={t('settings.sync.manualApiKeyLabel')}
+                    placeholder={t('settings.sync.manualApiKeyPlaceholder')}
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
                     className="sm:col-span-2"
@@ -485,10 +496,10 @@ function SyncSection({
                 <Switch
                   data-t="ws-switch-now"
                   checked={switchImmediately}
-                  aria-label="连接后立即切换到该节点"
+                  aria-label={t('settings.sync.switchNowAria')}
                   onCheckedChange={setSwitchImmediately}
                 />
-                <span>连接后立即切换</span>
+                <span>{t('settings.sync.switchNow')}</span>
               </div>
               <div className="flex items-center gap-2">
                 <Button
@@ -499,7 +510,7 @@ function SyncSection({
                   disabled={pairing.connecting || (!connectInput.trim() && !adminUrl.trim())}
                   onClick={() => void handleProbe()}
                 >
-                  测试连接
+                  {t('settings.sync.testConnection')}
                 </Button>
                 <Button
                   size="sm"
@@ -508,7 +519,7 @@ function SyncSection({
                   disabled={pairing.probing || (!connectInput.trim() && !adminUrl.trim() && !inferenceUrl.trim())}
                   onClick={() => void handleConnect()}
                 >
-                  连接并保存
+                  {t('settings.sync.connectAndSave')}
                 </Button>
               </div>
             </div>
@@ -517,8 +528,11 @@ function SyncSection({
               <Notice tone="danger">{bannerError}</Notice>
             ) : pairing.probeOk ? (
               <Notice tone="ok">
-                已连通远程节点 · v{pairing.probeOk.version} · {pairing.probeOk.modelCount} 个模型 ·{' '}
-                {pairing.probeOk.latencyMs} ms
+                {plural(
+                  pairing.probeOk.modelCount,
+                  { one: 'settings.sync.probeOkOne', other: 'settings.sync.probeOkOther' },
+                  { version: pairing.probeOk.version, latencyMs: pairing.probeOk.latencyMs },
+                )}
               </Notice>
             ) : null}
           </div>
@@ -528,9 +542,11 @@ function SyncSection({
           <div className="flex min-h-14 items-center justify-between gap-3 py-2">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="font-medium">本机服务</span>
+                <span className="font-medium">{t('settings.sync.localService')}</span>
                 {ws.active === 'local' ? (
-                  <span className="rounded bg-success-soft px-1.5 py-0.5 text-[12px] text-success">当前</span>
+                  <span className="rounded bg-success-soft px-1.5 py-0.5 text-[12px] text-success">
+                    {t('settings.sync.currentBadge')}
+                  </span>
                 ) : null}
               </div>
               <span className="block truncate font-mono text-[12px] text-muted-foreground" title={ws.localUrl || 'http://127.0.0.1:3625'}>
@@ -539,7 +555,7 @@ function SyncSection({
             </div>
             {ws.active !== 'local' ? (
               <Button size="sm" variant="secondary" onClick={() => onSelectWorkspace('local')}>
-                切换
+                {t('settings.sync.switchAction')}
               </Button>
             ) : null}
           </div>
@@ -554,7 +570,9 @@ function SyncSection({
                       {srv.name}
                     </span>
                     {isActiveSrv ? (
-                      <span className="rounded bg-success-soft px-1.5 py-0.5 text-[12px] text-success">当前</span>
+                      <span className="rounded bg-success-soft px-1.5 py-0.5 text-[12px] text-success">
+                        {t('settings.sync.currentBadge')}
+                      </span>
                     ) : null}
                     {srv.latencyMs != null ? (
                       <span className="text-[12px] text-muted-foreground tabular-nums">{srv.latencyMs} ms</span>
@@ -570,7 +588,7 @@ function SyncSection({
                 <div className="flex shrink-0 items-center gap-2">
                   {!isActiveSrv && !confirming ? (
                     <Button size="sm" variant="secondary" onClick={() => onSelectWorkspace(srv.id)}>
-                      切换
+                      {t('settings.sync.switchAction')}
                     </Button>
                   ) : null}
                   {confirming ? (
@@ -584,10 +602,10 @@ function SyncSection({
                           onRemoveWorkspace(srv.id);
                         }}
                       >
-                        确认移除
+                        {t('settings.sync.confirmRemove')}
                       </Button>
                       <Button size="sm" variant="ghost" onClick={() => setConfirmRemoveWsId(null)}>
-                        取消
+                        {t('settings.sync.cancel')}
                       </Button>
                     </>
                   ) : (
@@ -595,8 +613,12 @@ function SyncSection({
                       size="icon-sm"
                       variant="ghost"
                       disabled={isActiveSrv}
-                      title={isActiveSrv ? '请先切回本机再移除当前节点' : `移除远程节点 ${srv.name}`}
-                      aria-label={`移除远程节点 ${srv.name}`}
+                      title={
+                        isActiveSrv
+                          ? t('settings.sync.removeActiveHint')
+                          : t('settings.sync.removeRemoteAria', { name: srv.name })
+                      }
+                      aria-label={t('settings.sync.removeRemoteAria', { name: srv.name })}
                       className="text-muted-foreground hover:text-destructive"
                       onClick={() => setConfirmRemoveWsId(srv.id)}
                     >
@@ -611,45 +633,65 @@ function SyncSection({
       </section>
 
       <section>
-        <Sub>多机加密同步（私有 GitHub 仓库）</Sub>
+        <Sub>{t('settings.sync.gitTitle')}</Sub>
         {sync ? (
           <div className="space-y-2.5">
-            <Line n="同步状态">
+            <Line n={t('settings.sync.statusLabel')}>
               <span className="text-[13px] text-muted-foreground">
                 {sync.enabled
-                  ? `已启用 · ${hideAccounts ? '••••' : sync.remoteUrl || '已配置仓库'}（${sync.branch}）`
-                  : '未启用'}
+                  ? t('settings.sync.statusEnabled', {
+                      repo: hideAccounts ? '••••' : sync.remoteUrl || t('settings.sync.configuredRepo'),
+                      branch: sync.branch,
+                    })
+                  : t('settings.sync.statusDisabled')}
               </span>
             </Line>
             {sync.enabled ? (
               <>
-                <Line n="变更对比">
+                <Line n={t('settings.sync.diffLabel')}>
                   <span className="flex flex-wrap gap-x-3 text-[13px] text-muted-foreground tabular-nums">
-                    <span>本地待推送 {sync.localAhead} 项</span>
-                    <span>远端待拉取 {sync.remoteAhead} 项</span>
-                    {sync.conflicts > 0 ? <span className="text-destructive">冲突 {sync.conflicts} 项</span> : null}
+                    <span>
+                      {plural(sync.localAhead, {
+                        one: 'settings.sync.localAheadOne',
+                        other: 'settings.sync.localAheadOther',
+                      })}
+                    </span>
+                    <span>
+                      {plural(sync.remoteAhead, {
+                        one: 'settings.sync.remoteAheadOne',
+                        other: 'settings.sync.remoteAheadOther',
+                      })}
+                    </span>
+                    {sync.conflicts > 0 ? (
+                      <span className="text-destructive">
+                        {plural(sync.conflicts, {
+                          one: 'settings.sync.conflictsOne',
+                          other: 'settings.sync.conflictsOther',
+                        })}
+                      </span>
+                    ) : null}
                   </span>
                 </Line>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button size="sm" variant="secondary" onClick={() => onSyncAction('fetch')}>
-                    检查远端
+                    {t('settings.sync.fetch')}
                   </Button>
                   <Button size="sm" variant="secondary" onClick={() => onSyncAction('pull')}>
-                    拉取并应用
+                    {t('settings.sync.pull')}
                   </Button>
                   <Button size="sm" onClick={() => onSyncAction('push')}>
-                    推送配置
+                    {t('settings.sync.push')}
                   </Button>
                 </div>
               </>
             ) : null}
             {!sync.gitAvailable ? (
-              <Notice tone="warn">本机未检测到 git，安装 git 后才能启用多机同步</Notice>
+              <Notice tone="warn">{t('settings.sync.gitMissing')}</Notice>
             ) : null}
           </div>
         ) : (
           <p className="rounded-xl border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground">
-            尚未安装同步插件
+            {t('settings.sync.pluginMissing')}
           </p>
         )}
       </section>
@@ -661,6 +703,8 @@ function GeneralSection({
   snapshot,
   themeMode,
   onThemeMode,
+  localeMode,
+  onLocaleMode,
   onSavePrefs,
   onSetAutostart,
   onCliInstall,
@@ -676,6 +720,8 @@ function GeneralSection({
   snapshot: UiSnapshot;
   themeMode: 'system' | 'light' | 'dark';
   onThemeMode: (mode: 'system' | 'light' | 'dark') => void;
+  localeMode: LocalePreference;
+  onLocaleMode: (mode: LocalePreference) => void;
   onSavePrefs: (patch: { closeToTray?: boolean; reduceMotion?: boolean; hideAccounts?: boolean }) => void;
   onSetAutostart: (on: boolean) => void;
   onCliInstall: (install: boolean) => void;
@@ -688,6 +734,7 @@ function GeneralSection({
   onClearCache: () => void;
   onRestartDaemon: () => void;
 }) {
+  const { t } = useI18n();
   const prefs = snapshot.prefs;
   const ota = snapshot.ota;
   const localGw = snapshot.workspace.localGateway;
@@ -736,21 +783,21 @@ function GeneralSection({
     if (isRemote) {
       if (guiReady && gwReady) {
         return {
-          label: '重启更新远程网关',
+          label: t('settings.ota.action.applyRemoteGateway'),
           onClick: () => onOtaApply('gateway'),
           testId: 'ota-action-gateway',
         };
       }
       if (guiReady && gwAvailable) {
         return {
-          label: `下载远程网关 v${gwOta?.availableVersion ?? ''}`,
+          label: t('settings.ota.action.downloadRemoteGateway', { version: gwOta?.availableVersion ?? '' }),
           onClick: () => onOtaDownload('gateway'),
           testId: 'ota-action-gateway',
         };
       }
       if (gwReady && guiAvailable) {
         return {
-          label: `下载桌面端 v${guiOta?.availableVersion ?? ''}`,
+          label: t('settings.ota.action.downloadDesktop', { version: guiOta?.availableVersion ?? '' }),
           onClick: () => onOtaDownload('gui'),
           testId: 'ota-action-gui',
         };
@@ -758,7 +805,7 @@ function GeneralSection({
     }
     if (guiAvailable && gwAvailable) {
       return {
-        label: `下载网关 v${gwOta?.availableVersion ?? ''}`,
+        label: t('settings.ota.action.downloadGateway', { version: gwOta?.availableVersion ?? '' }),
         onClick: () => onOtaDownload('gateway'),
         testId: 'ota-action-gateway',
       };
@@ -776,121 +823,151 @@ function GeneralSection({
     if (!comp) return base;
     switch (comp.state) {
       case 'available':
-        return `${base}（可更新 v${comp.availableVersion ?? ''}）`;
+        return t('settings.ota.comp.available', { base, version: comp.availableVersion ?? '' });
       case 'downloading': {
         const pct =
           comp.totalBytes && comp.totalBytes > 0
             ? Math.min(100, Math.round((comp.downloadedBytes / comp.totalBytes) * 100))
             : null;
         return pct !== null
-          ? `${base}（下载中 ${pct}%）`
-          : `${base}（下载 v${comp.availableVersion ?? ''}…）`;
+          ? t('settings.ota.comp.downloadingPct', { base, pct })
+          : t('settings.ota.comp.downloading', { base, version: comp.availableVersion ?? '' });
       }
       case 'applying':
-        return `${base}（正在重启更新）`;
+        return t('settings.ota.comp.applying', { base });
       case 'ready':
-        return `${base}（v${comp.readyVersion ?? comp.availableVersion ?? ''} 已就绪）`;
+        return t('settings.ota.comp.ready', {
+          base,
+          version: comp.readyVersion ?? comp.availableVersion ?? '',
+        });
       case 'failed':
-        return `${base}（${comp.error || '检查失败'}）`;
+        return t('settings.ota.comp.failed', {
+          base,
+          error: comp.error || t('settings.ota.checkFailedShort'),
+        });
       default:
         return base;
     }
   };
 
   const versionParts = [
-    formatComponentSummary('桌面', guiVer || null, guiOta),
-    formatComponentSummary(isRemote ? '远程网关' : '网关', gwVer || null, gwOta),
+    formatComponentSummary(t('settings.ota.component.desktop'), guiVer || null, guiOta),
+    formatComponentSummary(
+      isRemote ? t('settings.ota.component.remoteGateway') : t('settings.ota.component.gateway'),
+      gwVer || null,
+      gwOta,
+    ),
   ].filter((part): part is string => Boolean(part));
 
   const otaStatusText = (() => {
     switch (ota.state) {
       case 'checking':
-        return '正在检查更新…';
+        return t('settings.ota.status.checking');
       case 'up_to_date':
-        return '已是最新版本';
+        return t('settings.ota.status.upToDate');
       case 'available':
         return guiAvailable && gwAvailable
-          ? '桌面端与网关均有新版本'
-          : `发现新版本 v${ota.availableVersion}`;
+          ? t('settings.ota.status.bothAvailable')
+          : t('settings.ota.status.available', { version: ota.availableVersion ?? '' });
       case 'downloading':
         return downloadPct !== null
-          ? `正在下载 v${ota.availableVersion ?? ''}（${downloadPct}%）`
-          : `正在下载 v${ota.availableVersion ?? ''}…`;
+          ? t('settings.ota.status.downloadingPct', {
+              version: ota.availableVersion ?? '',
+              pct: downloadPct,
+            })
+          : t('settings.ota.status.downloading', { version: ota.availableVersion ?? '' });
       case 'applying':
-        return `正在重启更新 v${ota.readyVersion ?? ota.availableVersion ?? ''}…`;
+        return t('settings.ota.status.applying', {
+          version: ota.readyVersion ?? ota.availableVersion ?? '',
+        });
       case 'ready':
-        if (bothReady && !isRemote) return '桌面端与网关更新已就绪，重启后生效';
-        if (canApplyBoth) return '更新已就绪，重启时将一并更新桌面端与网关';
-        return `v${ota.readyVersion ?? ota.availableVersion ?? ''} 已下载，重启后生效`;
+        if (bothReady && !isRemote) return t('settings.ota.status.bothReady');
+        if (canApplyBoth) return t('settings.ota.status.applyBothReady');
+        return t('settings.ota.status.ready', {
+          version: ota.readyVersion ?? ota.availableVersion ?? '',
+        });
       case 'failed':
-        return ota.error || '检查更新失败';
+        return ota.error || t('settings.ota.status.checkFailed');
       default:
-        return '点击检查新版本';
+        return t('settings.ota.status.idle');
     }
   })();
   return (
     <div className="space-y-2">
       {isRemote ? (
         <Notice tone="muted">
-          当前正在管理远程节点「{activeRemoteName}」，外观、托盘与命令行仅作用于本机应用
+          {t('settings.general.remoteNotice', { name: activeRemoteName })}
         </Notice>
       ) : null}
-      <Sub>{isRemote ? '本机应用 · 外观与交互' : '外观与交互'}</Sub>
+      <Sub>{isRemote ? t('settings.general.appearanceRemote') : t('settings.general.appearance')}</Sub>
       <div>
-        <Line n="外观主题">
+        <Line n={t('settings.general.theme')}>
           <Seg
-            label="外观主题"
+            label={t('settings.general.theme')}
             t="set-theme"
             v={themeMode}
             opts={[
-              ['system', '跟随系统'],
-              ['light', '浅色'],
-              ['dark', '深色'],
+              ['system', t('settings.general.themeSystem')],
+              ['light', t('settings.general.themeLight')],
+              ['dark', t('settings.general.themeDark')],
             ]}
             on={(v) => onThemeMode(v === 'light' || v === 'dark' ? v : 'system')}
           />
         </Line>
-        <Line n="减弱动态">
+        <Line n={t('settings.general.language')}>
+          <Seg
+            label={t('settings.general.language')}
+            t="set-locale"
+            v={localeMode}
+            opts={[
+              ['system', t('settings.general.languageSystem')],
+              ['zh-CN', t('settings.general.languageZhCn')],
+              ['en-US', t('settings.general.languageEnUs')],
+            ]}
+            on={(v) => onLocaleMode(v === 'zh-CN' || v === 'en-US' ? v : 'system')}
+          />
+        </Line>
+        <Line n={t('settings.general.reduceMotion')}>
           <Switch
             data-t="set-reduce-motion"
             checked={prefs.reduceMotion}
-            aria-label="减弱动态"
+            aria-label={t('settings.general.reduceMotion')}
             onCheckedChange={(on) => onSavePrefs({ reduceMotion: on })}
           />
-          <span className="text-[13px] text-muted-foreground">关闭界面动态与过渡效果</span>
+          <span className="text-[13px] text-muted-foreground">{t('settings.general.reduceMotionDesc')}</span>
         </Line>
-        <Line n="隐私保护">
+        <Line n={t('settings.general.privacy')}>
           <Switch
             data-t="set-hide-accounts"
             checked={prefs.hideAccounts}
-            aria-label="隐藏账号信息"
+            aria-label={t('settings.general.hideAccountsAria')}
             onCheckedChange={(on) => onSavePrefs({ hideAccounts: on })}
           />
-          <span className="text-[13px] text-muted-foreground">隐藏敏感渠道账号标识</span>
+          <span className="text-[13px] text-muted-foreground">{t('settings.general.hideAccountsDesc')}</span>
         </Line>
       </div>
 
-      <Sub>{isRemote ? '本机应用 · 后台与系统' : '后台与系统'}</Sub>
+      <Sub>{isRemote ? t('settings.general.systemRemote') : t('settings.general.system')}</Sub>
       <div>
-        <Line n="开机启动">
+        <Line n={t('settings.general.autostart')}>
           <Switch
             data-t="set-autostart"
             checked={prefs.autostart}
-            aria-label="开机启动"
+            aria-label={t('settings.general.autostart')}
             onCheckedChange={onSetAutostart}
           />
-          <span className="text-[13px] text-muted-foreground">登录系统后自动启动后台服务与菜单栏</span>
+          <span className="text-[13px] text-muted-foreground">{t('settings.general.autostartDesc')}</span>
         </Line>
-        <Line n="关闭窗口">
+        <Line n={t('settings.general.closeWindow')}>
           <Switch
             data-t="set-close-tray"
             checked={prefs.closeToTray}
-            aria-label="关闭窗口后保持后台运行"
+            aria-label={t('settings.general.closeToTrayAria')}
             onCheckedChange={(on) => onSavePrefs({ closeToTray: on })}
           />
-          <span className="text-[13px] text-muted-foreground">关窗退出界面释放内存，后台网关与菜单栏继续运行</span>
+          <span className="text-[13px] text-muted-foreground">{t('settings.general.closeToTrayDesc')}</span>
         </Line>
-        <Line n="命令行">
+        <Line n={t('settings.general.cli')}>
           <Button
             size="sm"
             variant="secondary"
@@ -898,12 +975,12 @@ function GeneralSection({
             loading={prefs.cliBusy}
             onClick={() => onCliInstall(!prefs.cliInstalled)}
           >
-            {prefs.cliInstalled ? '卸载 zenpie 命令' : '安装 zenpie 命令'}
+            {prefs.cliInstalled ? t('settings.general.cliUninstall') : t('settings.general.cliInstall')}
           </Button>
           {prefs.cliPath ? <span className="font-mono text-[12px] text-muted-foreground">{prefs.cliPath}</span> : null}
         </Line>
         {localGw && localGw.status !== 'available' ? (
-          <Line n="本地网关">
+          <Line n={t('settings.general.localGateway')}>
             <Button
               size="sm"
               variant="secondary"
@@ -911,28 +988,30 @@ function GeneralSection({
               loading={localGw.status === 'installing'}
               onClick={onInstallLocalGateway}
             >
-              {localGw.status === 'installing' ? '正在安装…' : '安装本地网关'}
+              {localGw.status === 'installing'
+                ? t('settings.general.installing')
+                : t('settings.general.installGateway')}
             </Button>
             {localGw.error ? (
               <span className="text-[12px] text-destructive">{localGw.error}</span>
             ) : (
-              <span className="text-[12px] text-muted-foreground">未检测到本机 zenpie 网关二进制</span>
+              <span className="text-[12px] text-muted-foreground">{t('settings.general.gatewayMissing')}</span>
             )}
           </Line>
         ) : null}
-        <Line n="应用更新">
+        <Line n={t('settings.general.updates')}>
           <div className="flex flex-wrap items-center gap-2">
             {ota.state === 'applying' ? (
               <Button size="sm" loading disabled data-t="ota-action">
-                正在重启更新
+                {t('settings.ota.action.applying')}
               </Button>
             ) : ota.state === 'ready' ? (
               <Button size="sm" data-t="ota-action" onClick={() => onOtaApply(applyTarget)}>
-                立即重启更新
+                {t('settings.ota.action.applyNow')}
               </Button>
             ) : ota.state === 'available' ? (
               <Button size="sm" data-t="ota-action" onClick={() => onOtaDownload(downloadTarget)}>
-                下载 v{ota.availableVersion}
+                {t('settings.ota.action.download', { version: ota.availableVersion ?? '' })}
               </Button>
             ) : (
               <Button
@@ -942,7 +1021,9 @@ function GeneralSection({
                 loading={ota.state === 'checking' || ota.state === 'downloading'}
                 onClick={onOtaCheck}
               >
-                {ota.state === 'downloading' ? '正在下载' : '检查更新'}
+                {ota.state === 'downloading'
+                  ? t('settings.ota.action.downloading')
+                  : t('settings.ota.action.check')}
               </Button>
             )}
             {secondaryOtaAction ? (
@@ -969,26 +1050,26 @@ function GeneralSection({
                 onClick={() => onOpenExternalUrl(ota.notesUrl!)}
               >
                 <ExternalLinkIcon className="size-3.5" />
-                更新说明
+                {t('settings.ota.releaseNotes')}
               </Button>
             ) : null}
           </div>
         </Line>
       </div>
 
-      <Sub>{isRemote ? '当前节点与本机维护' : '维护与诊断'}</Sub>
+      <Sub>{isRemote ? t('settings.general.maintenanceRemote') : t('settings.general.maintenance')}</Sub>
       <div className="flex flex-wrap items-center gap-2 pt-1">
         <Button size="sm" variant="secondary" data-t="set-logs" onClick={onOpenLogsDir}>
           <FolderOpenIcon className="size-3.5" />
-          打开本机日志
+          {t('settings.general.openLogs')}
         </Button>
         <Button size="sm" variant="secondary" data-t="set-cache" onClick={onClearCache}>
-          {isRemote ? '清理节点缓存' : '清理缓存'}
+          {isRemote ? t('settings.general.clearRemoteCache') : t('settings.general.clearCache')}
         </Button>
         {!isRemote ? (
           <Button size="sm" variant="secondary" data-t="set-restart" onClick={onRestartDaemon}>
             <RotateCwIcon className="size-3.5" />
-            重启后台服务
+            {t('settings.general.restartDaemon')}
           </Button>
         ) : null}
       </div>
@@ -1002,6 +1083,8 @@ export function SettingsPage({
   onSection,
   themeMode,
   onThemeMode,
+  localeMode,
+  onLocaleMode,
   onSyncIndex,
   onApplyUpdates,
   onTogglePlugin,
@@ -1031,6 +1114,8 @@ export function SettingsPage({
   onSection: (next: SettingsSection) => void;
   themeMode: 'system' | 'light' | 'dark';
   onThemeMode: (mode: 'system' | 'light' | 'dark') => void;
+  localeMode: LocalePreference;
+  onLocaleMode: (mode: LocalePreference) => void;
   onSyncIndex: () => void;
   onApplyUpdates: () => void;
   onTogglePlugin: (id: string, host: 'local' | 'gateway', enabled: boolean) => void;
@@ -1063,6 +1148,7 @@ export function SettingsPage({
   onClearCache: () => void;
   onRestartDaemon: () => void;
 }) {
+  const { t } = useI18n();
   const isRemote = snapshot.workspace.active !== 'local';
   const activeRemoteName =
     snapshot.workspace.servers.find((s) => s.id === snapshot.workspace.active)?.name ??
@@ -1072,22 +1158,22 @@ export function SettingsPage({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 pt-3 pb-1">
         <Seg
-          label="设置分类"
+          label={t('settings.tabs.label')}
           t="set-sec"
           v={section}
           opts={[
-            ['plugins', '插件'],
-            ['network', '网络'],
-            ['sync', '节点与同步'],
-            ['general', '本机应用'],
+            ['plugins', t('settings.tabs.plugins')],
+            ['network', t('settings.tabs.network')],
+            ['sync', t('settings.tabs.sync')],
+            ['general', t('settings.tabs.general')],
           ]}
           on={(v) => onSection(v as SettingsSection)}
         />
         {isRemote ? (
           <span className="text-[12px] text-muted-foreground">
             {section === 'general' || section === 'sync'
-              ? '作用于：本机应用'
-              : `作用于：远程节点「${activeRemoteName}」`}
+              ? t('settings.scope.local')
+              : t('settings.scope.remote', { name: activeRemoteName })}
           </span>
         ) : null}
       </div>
@@ -1127,6 +1213,8 @@ export function SettingsPage({
           snapshot={snapshot}
           themeMode={themeMode}
           onThemeMode={onThemeMode}
+          localeMode={localeMode}
+          onLocaleMode={onLocaleMode}
           onSavePrefs={onSavePrefs}
           onSetAutostart={onSetAutostart}
           onCliInstall={onCliInstall}

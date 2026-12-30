@@ -11,6 +11,7 @@ use zenpie_api::{
 
 use super::Update;
 use crate::client::AdminClient;
+use crate::i18n::{HostKey, host_f};
 
 pub const QUOTA_CACHE_TTL: Duration = Duration::from_secs(zenpie_api::PROVIDER_QUOTA_TTL_SECS);
 pub type QuotaFetchStamp = Arc<Mutex<Option<Instant>>>;
@@ -283,7 +284,11 @@ pub fn spawn_quota_refresh(
                     && in_flight.load(Ordering::Acquire) == req_seq =>
             {
                 if force {
-                    let _ = tx.send(Update::Error(format!("查询供应商配额失败：{e}")));
+                    let detail = e.to_string();
+                    let _ = tx.send(Update::Error(host_f(
+                        HostKey::QuotaQueryFailed,
+                        &[("detail", &detail)],
+                    )));
                 } else {
                     tracing::debug!(error = %e, "background provider quota refresh failed");
                 }
@@ -368,7 +373,11 @@ pub fn spawn_single_quota_refresh(
                 let _ = tx.send(Update::ProviderQuotaEntryUpdated(entry));
             }
             Err(e) if workspace_gen.load(Ordering::Acquire) == expected_gen => {
-                let _ = tx.send(Update::Error(format!("刷新 {provider_id} 额度失败：{e}")));
+                let detail = e.to_string();
+                let _ = tx.send(Update::Error(host_f(
+                    HostKey::QuotaRefreshFailed,
+                    &[("provider", &provider_id), ("detail", &detail)],
+                )));
             }
             _ => {}
         }

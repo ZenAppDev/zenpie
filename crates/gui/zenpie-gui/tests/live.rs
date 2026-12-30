@@ -1134,6 +1134,7 @@ fn snapshot_serialization_redacts_secrets_and_never_emits_plaintext_keys() {
 #[test]
 fn notice_and_prefs_projection_covers_appearance_favorites_and_hide_accounts() {
     use zenpie_gui::snapshot::UiSnapshot;
+    use zenpie_gui_model::i18n::LocalePreference;
     use zenpie_gui_model::prefs::DesktopPrefs;
     use zenpie_gui_model::tokens::AppearanceMode;
 
@@ -1145,6 +1146,7 @@ fn notice_and_prefs_projection_covers_appearance_favorites_and_hide_accounts() {
 
     let prefs = DesktopPrefs {
         appearance_mode: AppearanceMode::Dark,
+        locale: LocalePreference::EnUs,
         close_to_tray: false,
         reduce_motion: true,
         hide_accounts: true,
@@ -1154,6 +1156,7 @@ fn notice_and_prefs_projection_covers_appearance_favorites_and_hide_accounts() {
     let json = zenpie_x::json::to_string(&prefs).expect("serialize DesktopPrefs");
     let decoded: DesktopPrefs = zenpie_x::json::from_str(&json).expect("deserialize DesktopPrefs");
     assert_eq!(decoded.appearance_mode, AppearanceMode::Dark);
+    assert_eq!(decoded.locale, LocalePreference::EnUs);
     assert_eq!(decoded.favorite_models, vec![OPUS]);
     assert!(!decoded.close_to_tray);
     assert!(decoded.hide_accounts);
@@ -1169,6 +1172,8 @@ fn notice_and_prefs_projection_covers_appearance_favorites_and_hide_accounts() {
     let snap = UiSnapshot::from_live(&live, None, Vec::new());
     assert_eq!(snap.last_notice.as_deref(), Some("已保存回退路由"));
     assert_eq!(snap.prefs.appearance_mode, "dark");
+    assert_eq!(snap.prefs.locale, "en-US");
+    assert_eq!(snap.prefs.resolved_locale, "en-US");
     assert!(!snap.prefs.close_to_tray);
     assert!(snap.prefs.reduce_motion);
     assert!(snap.prefs.hide_accounts);

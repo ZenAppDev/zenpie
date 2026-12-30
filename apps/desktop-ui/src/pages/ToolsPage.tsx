@@ -18,8 +18,9 @@ import { bridge } from '../bridge';
 import { Pick } from '../components/shared';
 import { AgentSwitch, Faces } from '../components/tools';
 import { KINDS, membersOf, type Apply } from '../components/tools-meta';
+import { useI18n } from '../i18n';
 import { Scroll } from '../scroll';
-import type { DrawerState, UiAgent, UiExtension, UiSnapshot } from '../types';
+import type { DrawerState, ExtKind, UiAgent, UiExtension, UiSnapshot } from '../types';
 
 /** The narrowest name and agent columns that can still be read and hit. */
 const NAME_MIN = 176;
@@ -62,8 +63,16 @@ export function ToolsPage({
   onSwitchLocal: () => void;
   apply: Apply;
 }) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [use, setUse] = useState('any');
+
+  const kindLabel = (kind: ExtKind) =>
+    kind === 'rules'
+      ? t('tools.kind.rules')
+      : kind === 'skill'
+        ? t('tools.kind.skill')
+        : t('tools.kind.mcp');
 
   const isRemote = snapshot.workspace.active !== 'local';
   const agents = isRemote ? [] : snapshot.agents.filter((a) => a.on);
@@ -85,8 +94,8 @@ export function ToolsPage({
       `${e.name} ${e.id}`.toLowerCase().includes(q) &&
       (use === 'any' || !agents.some((a) => e.usedBy.includes(a.id))),
   );
-  const sections = KINDS.map(([kind, label]) => [label, shown.filter((e) => e.kind === kind)] as const).filter(
-    ([, list]) => list.length > 0,
+  const sections = KINDS.map(([kind]) => [kind, kindLabel(kind), shown.filter((e) => e.kind === kind)] as const).filter(
+    ([, , list]) => list.length > 0,
   );
 
   const kitSwitch = (agent: UiAgent) => {
@@ -102,7 +111,7 @@ export function ToolsPage({
         w={agents.length > FEW ? 28 : 34}
         on={full}
         quiet
-        label={`为 ${agent.name} 启用整个套件`}
+        label={t('tools.kit.toggleForAgent', { agent: agent.name })}
         t={`kitfor:${agent.id}`}
         onClick={() =>
           apply(
@@ -137,7 +146,7 @@ export function ToolsPage({
             {ext.name}
           </span>
           {ext.problem ? (
-            <CircleAlertIcon aria-label="连接失败" className="size-3.5 shrink-0 text-destructive" />
+            <CircleAlertIcon aria-label={t('tools.connectionFailed')} className="size-3.5 shrink-0 text-destructive" />
           ) : null}
           <ChevronRightIcon className="size-3.5 shrink-0 opacity-30 transition-opacity group-hover/item:opacity-70" />
         </button>
@@ -149,15 +158,15 @@ export function ToolsPage({
                   agent={a}
                   on={ext.usedBy.includes(a.id)}
                   quiet
-                  label={`${ext.name}，${a.name}`}
+                  label={t('tools.cell.toggle', { tool: ext.name, agent: a.name })}
                   t={`c:${a.id}|${ext.key}`}
                   onClick={() => apply(bridge.extGive([ext.key], a.id, !ext.usedBy.includes(a.id)))}
                 />
               ) : (
                 <span
                   key={a.id}
-                  aria-label={`${a.name} 不支持此类工具`}
-                  title={`${a.name} 不支持此类工具`}
+                  aria-label={t('tools.cell.unsupported', { agent: a.name })}
+                  title={t('tools.cell.unsupported', { agent: a.name })}
                   className="grid h-10 place-items-center text-[13px] text-muted-foreground/45 select-none"
                 >
                   —
@@ -165,7 +174,7 @@ export function ToolsPage({
               ),
             )
           : (users.length > 0 ? <Faces agents={users} max={6} w={20} /> : (
-              <span className="text-[13px] text-muted-foreground">未启用</span>
+              <span className="text-[13px] text-muted-foreground">{t('tools.state.disabled')}</span>
             ))}
       </div>
     );
@@ -174,17 +183,17 @@ export function ToolsPage({
   return (
     <div className="grid h-full grid-cols-[184px_minmax(0,1fr)] max-[960px]:grid-cols-1 max-[960px]:grid-rows-[auto_minmax(0,1fr)]">
       <NavRail
-        aria-label="工具分类"
+        aria-label={t('tools.nav.label')}
         collapsible="none"
         expandedWidth={184}
         className="h-full rounded-none border-r bg-transparent bg-none ring-0 dark:ring-0 max-[960px]:h-auto max-[960px]:w-full max-[960px]:border-r-0 max-[960px]:border-b"
       >
         <NavRail.Content className="max-[960px]:flex max-[960px]:flex-row max-[960px]:items-center max-[960px]:gap-2 max-[960px]:overflow-x-auto max-[960px]:px-4 max-[960px]:py-2">
-          <NavRail.Group label="类型">
+          <NavRail.Group label={t('tools.nav.types')}>
             <NavRail.Item icon={<RowsIcon />} active={view === 'all'} data-t="view:all" onClick={() => onView('all')}>
-              全部<NavRail.Badge>{all.length}</NavRail.Badge>
+              {t('tools.nav.all')}<NavRail.Badge>{all.length}</NavRail.Badge>
             </NavRail.Item>
-            {KINDS.map(([kind, label, icon]) => (
+            {KINDS.map(([kind, , icon]) => (
               <NavRail.Item
                 key={kind}
                 icon={icon}
@@ -192,15 +201,15 @@ export function ToolsPage({
                 data-t={`view:${kind}`}
                 onClick={() => onView(kind)}
               >
-                {label}
+                {kindLabel(kind)}
                 <NavRail.Badge>{all.filter((e) => e.kind === kind).length}</NavRail.Badge>
               </NavRail.Item>
             ))}
             <NavRail.Item icon={<PlusIcon />} data-t="addext" onClick={() => onOpenDrawer({ kind: 'new-ext' })}>
-              添加工具
+              {t('tools.nav.addTool')}
             </NavRail.Item>
           </NavRail.Group>
-          <NavRail.Group label="套件">
+          <NavRail.Group label={t('tools.nav.kits')}>
             {snapshot.kits.map((k) => (
               <NavRail.Item
                 key={k.id}
@@ -214,7 +223,7 @@ export function ToolsPage({
               </NavRail.Item>
             ))}
             <NavRail.Item icon={<PlusIcon />} data-t="kit:new" onClick={() => onOpenDrawer({ kind: 'kit' })}>
-              新建套件
+              {t('tools.nav.newKit')}
             </NavRail.Item>
           </NavRail.Group>
         </NavRail.Content>
@@ -230,8 +239,8 @@ export function ToolsPage({
               </Input.Addon>
               <Input
                 data-t="ext-search"
-                placeholder="搜索"
-                aria-label="搜索工具"
+                placeholder={t('tools.search.placeholder')}
+                aria-label={t('tools.search.ariaLabel')}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -239,11 +248,11 @@ export function ToolsPage({
             <Pick
               v={use}
               t="use"
-              label="启用状态"
+              label={t('tools.filter.label')}
               w="w-fit shrink-0"
               opts={[
-                ['any', '全部状态'],
-                ['none', '未启用'],
+                ['any', t('tools.filter.all')],
+                ['none', t('tools.filter.disabled')],
               ]}
               on={setUse}
             />
@@ -268,16 +277,16 @@ export function ToolsPage({
         </div>
 
         {snapshot.loaded && agents.length === 0 ? (
-          <div className="flex min-h-14 items-center gap-3 border-b">
+          <div className="flex min-h-14 flex-wrap items-center gap-3 border-b py-2">
             <CircleDashedIcon className="size-4 text-muted-foreground" />
-            <span>{isRemote ? '远程网关模式仅管理节点工具，本机 Agent 分配需切回本机' : '尚未启用 Agent'}</span>
+            <span>{isRemote ? t('tools.remoteNotice') : t('tools.noActiveAgents')}</span>
             <Button
               size="sm"
               variant="secondary"
               data-t={isRemote ? 'tools-switch-local' : 'go-agents'}
               onClick={isRemote ? onSwitchLocal : onGoAgents}
             >
-              {isRemote ? '切回本机' : '前往启用'}
+              {isRemote ? t('tools.action.switchLocal') : t('tools.action.enableAgents')}
             </Button>
           </div>
         ) : null}
@@ -297,7 +306,7 @@ export function ToolsPage({
                   onClick={() => onOpenDrawer({ kind: 'kit', id: kit.id })}
                 >
                   <SlidersHorizontalIcon className="size-3.5" />
-                  配置
+                  {t('tools.kit.configure')}
                 </Button>
               </div>
               {fits ? agents.map(kitSwitch) : null}
@@ -308,8 +317,8 @@ export function ToolsPage({
           </div>
         ) : null}
 
-        {sections.map(([label, list]) => (
-          <section key={label}>
+        {sections.map(([kind, label, list]) => (
+          <section key={kind}>
             {sections.length > 1 || kit ? (
               <h3 className="pt-6 pb-1 text-[13px] font-semibold text-muted-foreground">{label}</h3>
             ) : (
@@ -320,11 +329,11 @@ export function ToolsPage({
         ))}
         {snapshot.loaded && sections.length === 0 ? (
           <div className="grid place-items-center gap-3 py-14 text-muted-foreground">
-            <span>{q || use !== 'any' || kit ? '无匹配结果' : '暂无工具'}</span>
+            <span>{q || use !== 'any' || kit ? t('tools.empty.filtered') : t('tools.empty.none')}</span>
             {q || use !== 'any' || kit ? null : (
               <Button size="sm" variant="secondary" data-t="addext-empty" onClick={() => onOpenDrawer({ kind: 'new-ext' })}>
                 <PlusIcon />
-                添加
+                {t('tools.empty.add')}
               </Button>
             )}
           </div>

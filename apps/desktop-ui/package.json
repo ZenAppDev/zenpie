@@ -4,9 +4,9 @@
   "version": "0.4.0-rc.1",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "lint": "oxlint --deny-warnings",
+    "dev": "node ../../scripts/gen-i18n-types.mjs && vite",
+    "build": "node ../../scripts/gen-i18n-types.mjs && tsc -b && vite build",
+    "lint": "node ../../scripts/gen-i18n-types.mjs && oxlint --deny-warnings",
     "preview": "vite preview"
   },
   "dependencies": {

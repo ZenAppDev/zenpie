@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/panelui/button';
 import { Sheet } from '@/components/panelui/sheet';
+import { useI18n } from '../i18n';
 import type { UiNeed, UiSnapshot } from '../types';
 import { Cells, Waiting } from './Dither';
 import { Notice, Sub } from './shared';
@@ -94,19 +95,21 @@ export function IndexState({
   what: string;
   onSyncIndex: () => void;
 }) {
+  const { locale, t } = useI18n();
   if (!snapshot.indexMissing) return null;
+  const subject = locale === 'en-US' ? what.trim() : what;
   return (
     <div className="flex min-h-14 items-center gap-2.5 text-[13px] text-muted-foreground">
       {snapshot.indexLoading ? (
         <>
           <Cells />
-          <span>正在加载{what}列表</span>
+          <span>{t('pluginGate.indexLoading', { what: subject })}</span>
         </>
       ) : (
         <>
-          <span>无法加载{what}列表</span>
+          <span>{t('pluginGate.indexFailed', { what: subject })}</span>
           <Button size="sm" variant="secondary" data-t="retry-index" onClick={onSyncIndex}>
-            重试
+            {t('common.retry')}
           </Button>
         </>
       )}
@@ -125,6 +128,7 @@ const NEED_ICONS: Record<UiNeed['kind'], typeof EyeIcon> = {
 
 /** One permission: its name, how far it goes, and one click further every entry it holds. */
 function NeedRow({ need }: { need: UiNeed }) {
+  const { plural } = useI18n();
   const [open, setOpen] = useState(false);
   const Icon = NEED_ICONS[need.kind];
   const can = need.details.length > 0;
@@ -145,7 +149,10 @@ function NeedRow({ need }: { need: UiNeed }) {
         </span>
         {can ? (
           <span className="flex items-center gap-1 text-[12.5px] text-muted-foreground tabular-nums">
-            {need.details.length} 项
+            {plural(need.details.length, {
+              one: 'pluginGate.detailCountOne',
+              other: 'pluginGate.detailCountOther',
+            })}
             <ChevronRightIcon className={`size-3.5 transition-transform duration-150 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`} />
           </span>
         ) : null}
@@ -177,6 +184,7 @@ export function PluginGate({
   onLookInto: (id: string) => void;
   onConfirmInstall: () => void;
 }) {
+  const { t } = useI18n();
   const asked = useRef<string | null>(null);
   useEffect(() => {
     if (asked.current === id) return;
@@ -197,7 +205,7 @@ export function PluginGate({
         <>
           {sending ? (
             <span role="status" className="text-[13px] text-muted-foreground">
-              {paused ? '正在启用…' : '正在安装…'}
+              {paused ? t('pluginGate.enabling') : t('pluginGate.installing')}
             </span>
           ) : (
             <span />
@@ -209,15 +217,15 @@ export function PluginGate({
             loading={sending}
             onClick={() => (unread ? onLookInto(id) : onConfirmInstall())}
           >
-            {unread ? '重试' : paused ? '启用' : '安装'}
+            {unread ? t('common.retry') : paused ? t('common.enable') : t('pluginGate.install')}
           </Button>
         </>
       }
     >
-      {waiting ? <Waiting label="正在读取所需权限" tall /> : null}
+      {waiting ? <Waiting label={t('pluginGate.loadingPermissions')} tall /> : null}
       {needs ? (
         <div className={`async-reveal transition-opacity duration-150 ${sending ? 'pointer-events-none opacity-65' : ''}`}>
-          <Sub>所需权限</Sub>
+          <Sub>{t('pluginGate.permissionsHeading')}</Sub>
           {needs.length > 0 ? (
             <ul data-t="needs">
               {needs.map((need) => (
@@ -226,15 +234,15 @@ export function PluginGate({
             </ul>
           ) : null}
           {needs.some((n) => n.kind === 'run') ? (
-            <Notice tone="warn">管理插件本身受沙箱限制，由该插件启动的本地 MCP 服务器不受 ZenPie 限制</Notice>
+            <Notice tone="warn">{t('pluginGate.mcpRunNotice')}</Notice>
           ) : (
             <Notice tone="ok" icon={<ShieldCheckIcon />}>
-              {needs.length > 0 ? '未列出的操作会被 ZenPie 阻止' : '无需任何权限，不访问文件与网络'}
+              {needs.length > 0 ? t('pluginGate.blockedNotice') : t('pluginGate.noPermissionsNotice')}
             </Notice>
           )}
           {getting?.with ? (
             <>
-              <Sub>同时安装</Sub>
+              <Sub>{t('pluginGate.installsWithHeading')}</Sub>
               <p className="flex min-h-10 items-center gap-3">
                 <PlusIcon className="size-4 shrink-0 text-muted-foreground" />
                 {getting.with}

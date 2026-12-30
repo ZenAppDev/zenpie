@@ -17,6 +17,7 @@ use zenpie_x::ota::{
 };
 
 use crate::daemonctl::stop_local_daemon_blocking;
+use crate::i18n::{HostKey, Locale, current_locale, host_f, host_fmt, host_t, host_text};
 use crate::session::OtaSnapshot;
 
 static OTA_APPLY_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
@@ -177,14 +178,34 @@ fn state_from_driver(driver: &OtaDriver) -> UpdateState {
     }
 }
 
-fn hint_for_state(state: &UpdateState, prefix: &str) -> Option<String> {
+pub fn hint_for_state_for(state: &UpdateState, prefix: &str, locale: Locale) -> Option<String> {
     match state {
-        UpdateState::Ready(p) => Some(format!("{prefix} v{} 已就绪", p.version)),
-        UpdateState::Available(o) => Some(format!("{prefix}可更新 v{}", o.version)),
-        UpdateState::Downloading { version } => Some(format!("正在下载{prefix} v{version}…")),
-        UpdateState::Applying { version } => Some(format!("正在更新{prefix} v{version}…")),
+        UpdateState::Ready(p) => Some(host_fmt(
+            locale,
+            HostKey::UpdaterHintReady,
+            &[("prefix", prefix), ("version", &p.version)],
+        )),
+        UpdateState::Available(o) => Some(host_fmt(
+            locale,
+            HostKey::UpdaterHintAvailable,
+            &[("prefix", prefix), ("version", &o.version)],
+        )),
+        UpdateState::Downloading { version } => Some(host_fmt(
+            locale,
+            HostKey::UpdaterHintDownloading,
+            &[("prefix", prefix), ("version", version)],
+        )),
+        UpdateState::Applying { version } => Some(host_fmt(
+            locale,
+            HostKey::UpdaterHintApplying,
+            &[("prefix", prefix), ("version", version)],
+        )),
         _ => None,
     }
+}
+
+fn hint_for_state(state: &UpdateState, prefix: &str) -> Option<String> {
+    hint_for_state_for(state, prefix, current_locale())
 }
 
 #[derive(Clone)]
@@ -222,7 +243,9 @@ impl GuiOtaManager {
 
     fn snapshot_from(driver: &OtaDriver) -> OtaSnapshot {
         let state = state_from_driver(driver);
-        let topbar_hint = hint_for_state(&state, "客户端");
+        let locale = current_locale();
+        let topbar_hint =
+            hint_for_state_for(&state, host_text(locale, HostKey::OpsOtaClientLabel), locale);
         OtaSnapshot {
             prefs: driver.prefs().clone(),
             state,
@@ -266,7 +289,7 @@ impl GuiOtaManager {
         F: Fn(OtaSnapshot) + Send + Sync + 'static,
     {
         if self.in_flight.swap(true, Ordering::AcqRel) {
-            return Err("客户端更新正在进行中".into());
+            return Err(host_t(HostKey::UpdaterGuiInProgress).into());
         }
         struct FlagGuard(Arc<AtomicBool>);
         impl Drop for FlagGuard {
@@ -354,14 +377,14 @@ impl GuiOtaManager {
         let mut driver = self.lock_driver();
         let prepared = driver
             .verify_staged()
-            .ok_or_else(|| "未找到已就绪的客户端更新包".to_string())?;
+            .ok_or_else(|| host_t(HostKey::UpdaterGuiPackageNotFound).to_string())?;
         driver.begin_applying(&prepared.version);
         Ok((prepared.version, Self::snapshot_from(&driver)))
     }
 
     pub fn apply_ready(&self) -> Result<String, String> {
         if OTA_APPLY_IN_PROGRESS.swap(true, Ordering::AcqRel) {
-            return Err("客户端更新正在重启中".into());
+            return Err(host_t(HostKey::UpdaterGuiRestarting).into());
         }
         struct ApplyResetGuard;
         impl Drop for ApplyResetGuard {
@@ -375,7 +398,7 @@ impl GuiOtaManager {
             let mut driver = self.lock_driver();
             let Some(prepared) = driver.verify_staged() else {
                 let _ = driver.reload_from_disk();
-                return Err("未找到已就绪的客户端更新包".into());
+                return Err(host_t(HostKey::UpdaterGuiPackageNotFound).into());
             };
             driver.begin_applying(&prepared.version);
             prepared
@@ -391,12 +414,20 @@ impl GuiOtaManager {
             Ok(b) => b,
             Err(e) => {
                 revert_driver();
-                return Err(format!("序列化客户端更新清单失败：{e}"));
+                let detail = e.to_string();
+                return Err(host_f(
+                    HostKey::UpdaterManifestSerializeFailed,
+                    &[("detail", &detail)],
+                ));
             }
         };
         if let Err(e) = zenpie_x::atomic_write(&prepared.manifest_path, &manifest_bytes) {
             revert_driver();
-            return Err(format!("写入客户端更新清单失败：{e}"));
+            let detail = e.to_string();
+            return Err(host_f(
+                HostKey::UpdaterManifestWriteFailed,
+                &[("detail", &detail)],
+            ));
         }
 
         let peer_ipc = if self.relaunch_tray {
@@ -510,7 +541,7 @@ pub fn ota_snapshot_from_dto(dto: OtaSnapshotDto) -> OtaSnapshot {
                 .state
                 .get("message")
                 .and_then(zenpie_x::json::Value::as_str)
-                .unwrap_or("更新失败")
+                .unwrap_or_else(|| host_t(HostKey::UpdaterUpdateFailed))
                 .to_string();
             UpdateState::Failed(msg)
         }
@@ -528,7 +559,9 @@ pub fn ota_snapshot_from_dto(dto: OtaSnapshotDto) -> OtaSnapshot {
             total_bytes: total,
         };
     }
-    let topbar_hint = dto.topbar_hint.or_else(|| hint_for_state(&state, "服务"));
+    let topbar_hint = dto
+        .topbar_hint
+        .or_else(|| hint_for_state(&state, host_t(HostKey::OpsOtaGatewayLabel)));
     OtaSnapshot {
         prefs,
         state,

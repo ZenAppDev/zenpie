@@ -12,6 +12,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::Value;
 use zenpie_api::{RepositorySkillsDto, SkillFindingDto, SkillReviewDto};
+use zenpie_gui_model::i18n::{HostKey, host_f, host_plural};
 use zenpie_gui_model::matrix::paste::ParsedMcpServerItem;
 use zenpie_x::skill_folder::{Finding, SkillFolder};
 use zenpie_x::tmp::TempDir;
@@ -107,7 +108,12 @@ pub fn risks_of(name: &str, findings: &[Finding]) -> Vec<UiRisk> {
         .into_iter()
         .map(|(reason, files)| UiRisk {
             name: name.into(),
-            text: format!("{} 个文件包含{reason}", files.len()),
+            text: host_plural(
+                HostKey::AddRiskFilesOne,
+                HostKey::AddRiskFilesOther,
+                files.len() as u64,
+                &[("reason", reason)],
+            ),
             files,
         })
         .collect()
@@ -125,7 +131,12 @@ pub fn risks_of_dto(name: &str, findings: &[SkillFindingDto]) -> Vec<UiRisk> {
         .into_iter()
         .map(|(reason, files)| UiRisk {
             name: name.into(),
-            text: format!("{} 个文件包含{reason}", files.len()),
+            text: host_plural(
+                HostKey::AddRiskFilesOne,
+                HostKey::AddRiskFilesOther,
+                files.len() as u64,
+                &[("reason", reason)],
+            ),
             files,
         })
         .collect()
@@ -250,7 +261,7 @@ pub fn filled(item: &ParsedMcpServerItem, values: &Values) -> Result<ParsedMcpSe
             secret.value = typed.trim().into();
         }
         if is_stand_in(&secret.value) {
-            return Err(format!("请填写 {}", secret.name));
+            return Err(host_f(HostKey::AddFillSecret, &[("name", &secret.name)]));
         }
     }
     Ok(item)

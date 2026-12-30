@@ -90,6 +90,7 @@ import { tv } from 'tailwind-variants';
 import { mergeProps } from '@base-ui/react/merge-props';
 import { useRender } from '@base-ui/react/use-render';
 import type { ElementType as RenderElementType } from 'react';
+import { useI18n } from '@/i18n';
 
 /** Draws a part as another element, or composes it with a component: `render={<a href="/" />}`. */
 type RenderProp<Tag extends RenderElementType> = { render?: useRender.ComponentProps<Tag>['render'] };
@@ -854,9 +855,11 @@ function SheetClose({ render, icon = false, children, ...props }: SheetCloseProp
 SheetClose.displayName = 'Sheet.Close';
 
 /** The round button with a cross in it. */
-function CloseButton({ className, 'aria-label': label = 'Close', ...props }: ComponentProps<'button'>) {
+function CloseButton({ className, 'aria-label': label, ...props }: ComponentProps<'button'>) {
+  const { t } = useI18n();
   const { inline } = useSheet('Sheet.Close');
   const slots = sheetVariants();
+  const resolvedLabel = label ?? t('common.close');
   const glyph = (
     <svg
       viewBox="0 0 24 24"
@@ -870,7 +873,7 @@ function CloseButton({ className, 'aria-label': label = 'Close', ...props }: Com
       <path d="M6 6l12 12M18 6L6 18" />
     </svg>
   );
-  const shared = { 'data-slot': 'sheet-close', 'aria-label': label, className: slots.close({ className }), ...props };
+  const shared = { 'data-slot': 'sheet-close', 'aria-label': resolvedLabel, className: slots.close({ className }), ...props };
   if (inline) {
     return (
       <button type="button" {...shared}>

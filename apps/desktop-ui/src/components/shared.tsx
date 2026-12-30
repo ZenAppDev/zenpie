@@ -13,6 +13,7 @@ import { ModelPicker, type ModelPickerItem, type ModelPickerProvider } from '@/c
 import { Select } from '@/components/panelui/select';
 import { Tabs } from '@/components/panelui/tabs';
 import { BrandLogo } from '../art';
+import { useI18n } from '../i18n';
 import type { UiAgent, UiQuota, UiSnapshot, UiVendorRow } from '../types';
 
 const NOTICE = {
@@ -106,7 +107,7 @@ export function Seg({
 }) {
   return (
     <Tabs variant="segmented" value={v} onValueChange={(x) => on(String(x))}>
-      <Tabs.List aria-label={label}>
+      <Tabs.List aria-label={label} data-t={t}>
         {opts.map(([k, l]) => (
           <Tabs.Trigger key={k} value={k} data-t={t ? `${t}:${k}` : undefined}>
             {l}
@@ -171,7 +172,7 @@ export function Unit({
   quota?: ReactNode;
   extra?: ReactNode;
   conf?: boolean;
-  /** Takes the place of the 配置 button and the switch. */
+  /** Takes the place of the configure button and the switch. */
   action?: ReactNode;
   sw?: ReactNode;
   active?: boolean;
@@ -186,6 +187,7 @@ export function Unit({
   /** True briefly right after a newly installed agent joins the list. */
   arrived?: boolean;
 }) {
+  const { t: tr } = useI18n();
   return (
     <div
       data-booting={booting ? 'true' : undefined}
@@ -199,7 +201,7 @@ export function Unit({
       <button
         type="button"
         disabled={!conf}
-        aria-label={`${name} 配置`}
+        aria-label={tr('comp.unit.configureAria', { name })}
         className="relative z-1 flex h-full min-w-0 flex-col justify-center rounded-lg text-left disabled:cursor-default"
         onClick={onOpen}
       >
@@ -215,8 +217,8 @@ export function Unit({
         <>
           <div className="relative z-1">
             {conf ? (
-              <Button variant="secondary" size="sm" data-t={t} aria-expanded={active} onClick={onOpen}>
-                配置
+              <Button variant="secondary" size="sm" data-t={t} aria-expanded={active} className="gap-1 px-2.5" onClick={onOpen}>
+                {tr('comp.unit.configure')}
                 <ChevronRightIcon className="size-3.5 opacity-60" />
               </Button>
             ) : null}
@@ -302,6 +304,7 @@ export function AgentModelPicker({
   onAddVendor: () => void;
   onManageRoutes?: () => void;
 }) {
+  const { t, plural } = useI18n();
   const { items, providers } = useMemo(() => {
     const enabledRoutes = snapshot.router.routes.filter((r) => r.enabled && r.candidates.length > 0);
     const existingIds = new Set(snapshot.choices.map((c) => c.id));
@@ -312,13 +315,21 @@ export function AgentModelPicker({
         label: r.displayName || r.name,
         provider: '__routes__',
         icon: <GitBranchIcon className="size-4 text-muted-foreground" />,
-        tags: [r.strategy === 'round_robin' ? '轮询' : '主备回退', `${r.candidates.length} 个候选`],
+        tags: [
+          r.strategy === 'round_robin'
+            ? t('comp.modelPicker.strategyRoundRobin')
+            : t('comp.modelPicker.strategyFailover'),
+          plural(r.candidates.length, {
+            one: 'comp.modelPicker.candidateOne',
+            other: 'comp.modelPicker.candidateOther',
+          }),
+        ],
       }));
     const pickerItems: ModelPickerItem[] = [
       ...routeItems,
       ...snapshot.choices.map((c) => {
         const tags: string[] = [];
-        if (c.seesImages) tags.push('图像');
+        if (c.seesImages) tags.push(t('comp.modelPicker.tagVision'));
         return {
           value: c.id,
           label: c.name,
@@ -335,7 +346,7 @@ export function AgentModelPicker({
         ? [
             {
               value: '__routes__',
-              label: '回退路由',
+              label: t('comp.modelPicker.fallbackRoutes'),
               icon: <GitBranchIcon className="size-4" />,
             },
           ]
@@ -347,7 +358,7 @@ export function AgentModelPicker({
       })),
     ];
     return { items: pickerItems, providers: pickerProviders };
-  }, [snapshot.choices, snapshot.choiceVendors, snapshot.marks, snapshot.router.routes]);
+  }, [snapshot.choices, snapshot.choiceVendors, snapshot.marks, snapshot.router.routes, t, plural]);
 
   if (items.length === 0) {
     return (
@@ -357,7 +368,7 @@ export function AgentModelPicker({
         className={outline ? '' : '-ml-2 text-muted-foreground'}
         onClick={onAddVendor}
       >
-        {agent.modelName ?? '添加供应商'}
+        {agent.modelName ?? t('comp.modelPicker.addVendor')}
       </Button>
     );
   }
@@ -365,7 +376,7 @@ export function AgentModelPicker({
   return (
     <ModelPicker
       variant="rail"
-      label="模型"
+      label={t('comp.modelPicker.label')}
       items={items}
       providers={providers}
       value={agent.modelId ?? ''}
@@ -384,11 +395,14 @@ export function AgentModelPicker({
         showEffort={agent.efforts.length > 0}
         className={outline ? 'h-9 w-full text-sm' : '-ml-2 max-w-full'}
       />
-      <ModelPicker.Content placeholder="搜索模型、供应商或回退路由" align="start">
+      <ModelPicker.Content placeholder={t('comp.modelPicker.searchPlaceholder')} align="start">
         {agent.efforts.length > 0 || onManageRoutes ? (
           <ModelPicker.Footer>
             {agent.efforts.length > 0 ? (
-              <ModelPicker.Effort label="思考" unsupportedText="固定" />
+              <ModelPicker.Effort
+                label={t('comp.modelPicker.effortLabel')}
+                unsupportedText={t('comp.modelPicker.effortFixed')}
+              />
             ) : (
               <span />
             )}
@@ -400,7 +414,7 @@ export function AgentModelPicker({
                 onClick={onManageRoutes}
               >
                 <GitBranchIcon className="size-3.5" />
-                管理回退路由
+                {t('comp.modelPicker.manageRoutes')}
               </button>
             ) : null}
           </ModelPicker.Footer>
@@ -421,6 +435,7 @@ export function OfferModelsPicker({
   outline?: boolean;
   onChange: (models: string[], on: boolean) => void;
 }) {
+  const { t, plural } = useI18n();
   const activeIds = useMemo(() => vendor.models.filter((m) => m.on).map((m) => m.id), [vendor.models]);
 
   if (vendor.models.length === 0) return null;
@@ -439,10 +454,19 @@ export function OfferModelsPicker({
       <Select.Trigger
         variant={outline ? 'default' : 'ghost'}
         data-t={`offer:${vendor.id}`}
-        aria-label={`${vendor.title} 开放的模型`}
+        aria-label={t('comp.offerModels.aria', { vendor: vendor.title })}
         className={outline ? '' : '-ml-2 max-w-full'}
       >
-        <Select.Value>{() => <span className="font-medium">{activeIds.length} 个模型</span>}</Select.Value>
+        <Select.Value>
+          {() => (
+            <span className="font-medium">
+              {plural(activeIds.length, {
+                one: 'comp.offerModels.countOne',
+                other: 'comp.offerModels.countOther',
+              })}
+            </span>
+          )}
+        </Select.Value>
       </Select.Trigger>
       <Select.Content align="start" alignItemWithTrigger={false} className="min-w-64 max-h-80">
         {vendor.models.map((m) => (

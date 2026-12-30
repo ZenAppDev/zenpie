@@ -5,6 +5,7 @@ import { AgentPic } from '../art';
 import { IndexState } from '../components/PluginGate';
 import { AddRow, AgentModelPicker, QuotaBar, Unit } from '../components/shared';
 import { useIndexOnce } from '../hooks';
+import { useI18n, type PluralFn, type TranslateFn } from '../i18n';
 import {
   drawRowDitherRipple,
   impulseBootFinish,
@@ -26,17 +27,20 @@ function runRipple(canvas: HTMLCanvasElement | null, canonicalId: string, dir: '
 }
 
 /** Shown only when an operator intentionally narrowed takeover scope below all 4 defaults. */
-function partialSyncHint(agent: UiAgent): string | null {
+function partialSyncHint(agent: UiAgent, t: TranslateFn, plural: PluralFn): string | null {
   const items = [
-    agent.syncModels && '模型',
-    agent.syncMcp && 'MCP',
-    agent.syncSkills && '技能',
-    agent.syncRules && '规则',
+    agent.syncModels && t('agents.sync.models'),
+    agent.syncMcp && t('agents.sync.mcp'),
+    agent.syncSkills && t('agents.sync.skills'),
+    agent.syncRules && t('agents.sync.rules'),
   ].filter(Boolean) as string[];
   if (items.length === 4) return null;
-  if (items.length === 0) return '未接管';
-  if (items.length === 1) return `仅同步${items[0]}`;
-  return `接管 ${items.length} 项`;
+  if (items.length === 0) return t('agents.sync.none');
+  if (items.length === 1) return t('agents.sync.onlyOne', { item: items[0]! });
+  return plural(items.length, {
+    one: 'agents.sync.partialOne',
+    other: 'agents.sync.partialOther',
+  });
 }
 
 function AgentRow({
@@ -76,6 +80,7 @@ function AgentRow({
   onGoRoutes: () => void;
   onGoTools: () => void;
 }) {
+  const { t, plural } = useI18n();
   const picWrapRef = useRef<HTMLSpanElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const prevOnRef = useRef(agent.on);
@@ -102,12 +107,12 @@ function AgentRow({
 
   const rawPhase = agent.on ? agent.phase : 'off';
   const shownPhase = useDwellPhase(rawPhase);
-  const syncHint = partialSyncHint(agent);
+  const syncHint = partialSyncHint(agent, t, plural);
 
   const subText = bootTrans ? (
-    bootTrans.dir === 'boot' ? '正在苏醒…' : '正在休眠…'
+    bootTrans.dir === 'boot' ? t('agents.state.waking') : t('agents.state.sleeping')
   ) : !agent.on && agent.detected ? (
-    '未启用'
+    t('agents.state.disabled')
   ) : agent.statusText ? (
     <span
       className={`tabular-nums ${
@@ -182,11 +187,11 @@ function AgentRow({
             <button
               type="button"
               data-t={`tools:${agent.id}`}
-              title="前往工具页管理"
+              title={t('agents.toolsTitle')}
               className="block max-w-full truncate rounded-md px-1.5 py-0.5 -ml-1.5 text-[12.5px] text-muted-foreground tabular-nums transition-colors hover:bg-accent hover:text-foreground"
               onClick={onGoTools}
             >
-              {toolCount} 个工具
+              {plural(toolCount, { one: 'agents.toolCountOne', other: 'agents.toolCountOther' })}
             </button>
             {syncHint ? (
               <span className="block truncate text-[12px] text-warning tabular-nums">{syncHint}</span>
@@ -243,6 +248,7 @@ export function AgentsPage({
   onSyncIndex: () => void;
 }) {
   useIndexOnce(snapshot, onSyncIndex);
+  const { t } = useI18n();
   const hiddenSet = new Set(hiddenAgents.map((id) => id.toLowerCase()));
   const visibleAgents = snapshot.agents.filter((a) => a.on || !hiddenSet.has(a.id.toLowerCase()));
   const allFound = snapshot.newAgents.filter((a) => a.found);
@@ -322,26 +328,26 @@ export function AgentsPage({
               dense={dense}
               pic={<AgentPic id={a.canonicalId} icon={a.icon} w={size.off} s="off" stage />}
               name={a.name}
-              sub="已安装，待添加"
+              sub={t('agents.detectedSub')}
               action={
                 <div className="flex items-center gap-1.5">
                   <Button
                     variant="ghost"
                     size="sm"
                     data-t={`hide:${a.id}`}
-                    aria-label={`隐藏 ${a.name}`}
+                    aria-label={t('agents.hideAria', { name: a.name })}
                     className="shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground"
                     onClick={() => onHideAgent(a.id)}
                   >
-                    隐藏
+                    {t('common.hide')}
                   </Button>
                   <Button
                     size="sm"
-                    className="w-[42px] px-0"
+                    className="min-w-[42px] px-2.5"
                     data-t={`add:${a.id}`}
                     onClick={() => onOpenDrawer({ kind: 'new-agent', id: a.id })}
                   >
-                    添加
+                    {t('agents.addAction')}
                   </Button>
                 </div>
               }
@@ -353,16 +359,16 @@ export function AgentsPage({
             onClick={() => onOpenDrawer(adding && !adding.id ? null : { kind: 'new-agent' })}
           >
             <span className="flex items-center gap-2">
-              <span>{visibleAgents.length + found.length > 0 ? '添加其他 Agent' : '添加 Agent'}</span>
+              <span>{visibleAgents.length + found.length > 0 ? t('agents.addAnother') : t('agents.add')}</span>
               {hiddenCount > 0 ? (
                 <span className="text-[13px] font-normal text-muted-foreground tabular-nums">
-                  已隐藏 {hiddenCount} 项
+                  {t('agents.hiddenCount', { count: hiddenCount })}
                 </span>
               ) : null}
             </span>
           </AddRow>
           {visibleAgents.length === 0 && hiddenCount === 0 ? (
-            <IndexState snapshot={snapshot} what=" Agent " onSyncIndex={onSyncIndex} />
+            <IndexState snapshot={snapshot} what={t('agents.indexSubject')} onSyncIndex={onSyncIndex} />
           ) : null}
         </>
       ) : null}

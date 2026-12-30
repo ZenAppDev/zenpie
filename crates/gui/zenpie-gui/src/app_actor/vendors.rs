@@ -12,6 +12,7 @@ use zenpie_api::{
     ProviderFinishRequest,
 };
 use zenpie_gui_model::hub::{Request, Response};
+use zenpie_gui_model::i18n::{HostKey, host_f, host_t};
 use zenpie_gui_model::oauth_loopback::{
     OAuthLoopbackEvent, OAuthLoopbackStartRequest, extract_localhost_callback_target,
 };
@@ -401,10 +402,10 @@ impl AppActor {
             })
             .await?;
         let Response::ProviderAuthorized(val) = resp else {
-            return Err("服务商返回了异常的授权响应，请重试".into());
+            return Err(host_t(HostKey::AuthInvalidAuthorizeResponse).into());
         };
         let auth_id = json_str(&val, &["auth_id", "device_code"])
-            .ok_or_else(|| "服务商未返回登录会话标识".to_string())?;
+            .ok_or_else(|| host_t(HostKey::AuthMissingSessionId).to_string())?;
         let verification_uri = json_str(
             &val,
             &["verification_uri_complete", "verification_uri", "url"],
@@ -427,11 +428,12 @@ impl AppActor {
             }]);
             let probed = tauri::async_runtime::spawn_blocking(move || {
                 rx.recv_timeout(Duration::from_secs(10))
-                    .map_err(|_| "检测本机客户端登录凭据超时".to_string())?
+                    .map_err(|_| host_t(HostKey::AuthLocalImportTimeout).to_string())?
             })
             .await
-            .map_err(|_| "检测本机客户端登录凭据失败".to_string())??;
-            let local = probed.ok_or_else(|| "插件未返回本机导入信息".to_string())?;
+            .map_err(|_| host_t(HostKey::AuthLocalImportFailed).to_string())??;
+            let local = probed
+                .ok_or_else(|| host_t(HostKey::AuthMissingLocalImportInfo).to_string())?;
             return Ok(UiAuthStart {
                 auth_id,
                 method,
@@ -467,9 +469,7 @@ impl AppActor {
                     redirect_origin,
                     loopback_handle_id: None,
                     loopback_port: None,
-                    loopback_error: Some(
-                        "远程工作区不支持本机自动回调，请改用设备码登录或手动粘贴回调链接".into(),
-                    ),
+                    loopback_error: Some(host_t(HostKey::AuthRemoteNoLoopback).into()),
                     local_import: None,
                 });
             }
@@ -492,7 +492,7 @@ impl AppActor {
                 (first, rx)
             })
             .await
-            .map_err(|_| "启动本机回调监听失败".to_string())?;
+            .map_err(|_| host_t(HostKey::AuthLoopbackStartFailed).to_string())?;
 
             let handle_id = format!(
                 "lb-{}",
@@ -538,10 +538,13 @@ impl AppActor {
                         redirect_origin,
                         loopback_handle_id: None,
                         loopback_port: None,
-                        loopback_error: Some(format!(
-                            "本机回调端口 {} 启动失败（{err}），完成后请粘贴地址栏回调链接",
-                            target.port
-                        )),
+                        loopback_error: Some({
+                            let port = target.port.to_string();
+                            host_f(
+                                HostKey::AuthLoopbackPortFailed,
+                                &[("port", &port), ("detail", &err)],
+                            )
+                        }),
                         local_import: None,
                     });
                 }
@@ -649,7 +652,7 @@ impl AppActor {
                 let snap = self.snapshot();
                 self.emit_snapshot(&snap);
                 Ok(UiAuthFinishResult::Done {
-                    message: "账号登录已完成".into(),
+                    message: host_t(HostKey::AuthLoginCompleted).into(),
                     snapshot: Box::new(snap),
                 })
             }
@@ -715,7 +718,7 @@ impl AppActor {
             .lock_state()
             .pending_host_grants
             .remove(&grant_token)
-            .ok_or_else(|| "授权请求已过期，请重新登录".to_string())?;
+            .ok_or_else(|| host_t(HostKey::AuthGrantExpired).to_string())?;
         let plugin = grant.plugin.clone();
         let provider = grant.provider.clone();
         let res = self
@@ -742,7 +745,7 @@ impl AppActor {
             .await;
             ui = self.lock_state().live.plugin_ui(&plugin).cloned();
         }
-        let ui = ui.ok_or_else(|| "无法读取该供应商的设置项，请稍后重试".to_string())?;
+        let ui = ui.ok_or_else(|| host_t(HostKey::AuthLoadSettingsFailed).to_string())?;
         let schema = ui.config_schema.clone().unwrap_or_default();
         let module = schema
             .module
@@ -761,13 +764,13 @@ impl AppActor {
         }]);
         let detail = tauri::async_runtime::spawn_blocking(move || {
             rx.recv_timeout(Duration::from_secs(10))
-                .map_err(|_| "读取供应商设置超时".to_string())?
+                .map_err(|_| host_t(HostKey::AuthLoadSettingsTimeout).to_string())?
         })
         .await
-        .map_err(|_| "读取供应商设置失败".to_string())??;
+        .map_err(|_| host_t(HostKey::AuthLoadSettingsError).to_string())??;
 
         let PluginDrawerResponse::Detail(detail) = detail else {
-            return Err("无法解析供应商设置数据".into());
+            return Err(host_t(HostKey::AuthParseSettingsFailed).into());
         };
 
         let fields: Vec<UiConfigField> = schema.fields.iter().filter_map(project_field).collect();
@@ -839,12 +842,12 @@ impl AppActor {
         }]);
         let saved = tauri::async_runtime::spawn_blocking(move || {
             rx.recv_timeout(Duration::from_secs(12))
-                .map_err(|_| "保存供应商设置超时".to_string())?
+                .map_err(|_| host_t(HostKey::AuthSaveSettingsTimeout).to_string())?
         })
         .await
-        .map_err(|_| "保存供应商设置失败".to_string())??;
+        .map_err(|_| host_t(HostKey::AuthSaveSettingsError).to_string())??;
         let PluginDrawerResponse::Detail(_) = saved else {
-            return Err("保存供应商设置返回异常".into());
+            return Err(host_t(HostKey::AuthSaveSettingsUnexpected).into());
         };
 
         let snap = {
@@ -873,7 +876,7 @@ impl AppActor {
             })
             .await?;
         let Response::PluginUiAction(val) = resp else {
-            return Err("测试连接响应异常".into());
+            return Err(host_t(HostKey::AuthTestConnUnexpected).into());
         };
         let ok = val.get("ok").and_then(AbiValue::as_bool).unwrap_or(true);
         let message = val
@@ -884,9 +887,9 @@ impl AppActor {
             .map(str::to_string)
             .unwrap_or_else(|| {
                 if ok {
-                    "连接成功".into()
+                    host_t(HostKey::AuthTestConnOk).into()
                 } else {
-                    "连接失败".into()
+                    host_t(HostKey::AuthTestConnFailed).into()
                 }
             });
         Ok(UiTestConnectionResult { ok, message })
@@ -924,7 +927,7 @@ impl AppActor {
                     (first, rx)
                 })
                 .await
-                .map_err(|_| "启动本机回调监听失败".to_string())?;
+                .map_err(|_| host_t(HostKey::AuthLoopbackStartFailed).to_string())?;
                 let handle_id = format!(
                     "lb-{}",
                     self.next_undo
@@ -953,8 +956,9 @@ impl AppActor {
                         ),
                         None,
                         None,
-                        Some(format!(
-                            "本机回调监听启动失败（{err}），完成后请粘贴回调链接"
+                        Some(host_f(
+                            HostKey::AuthMcpLoopbackFailed,
+                            &[("detail", &err)],
                         )),
                     ),
                     _ => (
@@ -968,7 +972,7 @@ impl AppActor {
                         ),
                         None,
                         None,
-                        Some("本机回调监听启动超时，完成后请粘贴回调链接".into()),
+                        Some(host_t(HostKey::AuthMcpLoopbackTimeout).into()),
                     ),
                 }
             } else {
@@ -983,7 +987,7 @@ impl AppActor {
                     ),
                     None,
                     None,
-                    Some("远程工作区不支持本机自动回调，完成网页登录后请粘贴地址栏回调链接".into()),
+                    Some(host_t(HostKey::AuthMcpRemoteNoLoopback).into()),
                 )
             };
 
@@ -1015,7 +1019,7 @@ impl AppActor {
         };
         let Response::McpOAuthAuthorized(res) = resp else {
             self.vendor_auth_cancel_loopback(loopback_handle_id);
-            return Err("MCP OAuth 授权响应异常".into());
+            return Err(host_t(HostKey::AuthMcpAuthUnexpected).into());
         };
         if !res.hosts.is_empty() && res.verification_uri.is_none() {
             self.vendor_auth_cancel_loopback(loopback_handle_id);
@@ -1029,13 +1033,13 @@ impl AppActor {
             self.vendor_auth_cancel_loopback(loopback_handle_id);
             return Err(res
                 .message
-                .unwrap_or_else(|| "MCP 服务未返回授权会话标识".into()));
+                .unwrap_or_else(|| host_t(HostKey::AuthMcpMissingAuthId).into()));
         };
         let Some(verification_uri) = res.verification_uri.filter(|s| !s.is_empty()) else {
             self.vendor_auth_cancel_loopback(loopback_handle_id);
             return Err(res
                 .message
-                .unwrap_or_else(|| "MCP 服务未返回授权地址".into()));
+                .unwrap_or_else(|| host_t(HostKey::AuthMcpMissingAuthUrl).into()));
         };
         Ok(UiMcpOAuthStart::Ready {
             auth_id,
@@ -1071,7 +1075,7 @@ impl AppActor {
         };
         let resp = self.ask_hub(hub_req).await?;
         let Response::McpOAuthFinished(res) = resp else {
-            return Err("MCP OAuth 完成响应异常".into());
+            return Err(host_t(HostKey::AuthMcpFinishUnexpected).into());
         };
         if !res.hosts.is_empty() && res.server.is_none() {
             return Ok(UiMcpOAuthFinish::HostGrantRequired {
@@ -1084,7 +1088,9 @@ impl AppActor {
         let snap = self.snapshot();
         self.emit_snapshot(&snap);
         Ok(UiMcpOAuthFinish::Done {
-            message: res.message.unwrap_or_else(|| "MCP 账号登录已完成".into()),
+            message: res
+                .message
+                .unwrap_or_else(|| host_t(HostKey::AuthMcpLoginCompleted).into()),
             snapshot: Box::new(snap),
         })
     }

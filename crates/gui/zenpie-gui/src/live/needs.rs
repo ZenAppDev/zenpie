@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use zenpie_api::CapabilityDiff;
+use zenpie_gui_model::i18n::{HostKey, Locale, current_locale, host_fmt, host_text};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Need {
@@ -34,6 +35,10 @@ impl Need {
 
 /// Every permission has a title: a new field does not compile until it is named here.
 pub(super) fn needs_of(plugin: &str, asked: &CapabilityDiff) -> Vec<Need> {
+    needs_of_for(plugin, asked, current_locale())
+}
+
+pub(super) fn needs_of_for(plugin: &str, asked: &CapabilityDiff, locale: Locale) -> Vec<Need> {
     let CapabilityDiff {
         http_allow_hosts,
         allow_private_network,
@@ -47,46 +52,93 @@ pub(super) fn needs_of(plugin: &str, asked: &CapabilityDiff) -> Vec<Need> {
         shell_wrapper,
     } = asked;
 
-    let mut out = needs_for_paths(agent_paths);
+    let mut out = needs_for_paths(agent_paths, locale);
     if *shell_wrapper {
-        let why = "从终端启动 Agent 时同样经过 ZenPie，可随时还原";
-        out.push(need("write", "修改终端启动配置", why));
+        let why = host_text(locale, HostKey::NeedShellWrapperWhy);
+        out.push(need(
+            "write",
+            host_text(locale, HostKey::NeedShellWrapperText),
+            why,
+        ));
     }
     if *mcp_stdio {
-        let why = "仅运行你添加的命令，其行为不受 ZenPie 限制";
-        out.push(need("run", "启动本地 MCP 服务器", why));
+        let why = host_text(locale, HostKey::NeedMcpStdioWhy);
+        out.push(need(
+            "run",
+            host_text(locale, HostKey::NeedMcpStdioText),
+            why,
+        ));
     }
     if !local_import_paths.is_empty() {
-        out.push(need("read", "读取本机登录凭据", "仅在你选择导入时读取").with(local_import_paths));
+        out.push(
+            need(
+                "read",
+                host_text(locale, HostKey::NeedLocalImportText),
+                host_text(locale, HostKey::NeedLocalImportWhy),
+            )
+            .with(local_import_paths),
+        );
     }
     if !http_allow_hosts.is_empty() {
-        out.push(need("net", "访问网络", sites(http_allow_hosts)).with(http_allow_hosts));
+        out.push(
+            need(
+                "net",
+                host_text(locale, HostKey::NeedNetText),
+                sites(http_allow_hosts, locale),
+            )
+            .with(http_allow_hosts),
+        );
     }
     if *allow_private_network {
         out.push(need(
             "net",
-            "访问本机与局域网",
-            "用于连接自行部署的模型服务",
+            host_text(locale, HostKey::NeedPrivateNetText),
+            host_text(locale, HostKey::NeedPrivateNetWhy),
         ));
     }
     if *allow_local_http {
-        out.push(need("net", "使用未加密连接（HTTP）", "仅用于你填写的地址"));
+        out.push(need(
+            "net",
+            host_text(locale, HostKey::NeedLocalHttpText),
+            host_text(locale, HostKey::NeedLocalHttpWhy),
+        ));
     }
     if !probe_binaries.is_empty() {
-        let why = "仅检测是否已安装，不会运行";
-        out.push(need("read", "检测本机程序", why).with(probe_binaries));
+        let why = host_text(locale, HostKey::NeedProbeBinariesWhy);
+        out.push(
+            need(
+                "read",
+                host_text(locale, HostKey::NeedProbeBinariesText),
+                why,
+            )
+            .with(probe_binaries),
+        );
     }
     if *storage {
         let folder = format!("~/.zenpie/data/plugins/{plugin}/data");
-        out.push(need("data", "存储插件数据", "仅限插件自己的目录").with(&[folder]));
+        out.push(
+            need(
+                "data",
+                host_text(locale, HostKey::NeedStorageText),
+                host_text(locale, HostKey::NeedStorageWhy),
+            )
+            .with(&[folder]),
+        );
     }
     if !use_slots.is_empty() {
-        out.push(need("run", "调用其他插件", "仅限声明的插件类型").with(use_slots));
+        out.push(
+            need(
+                "run",
+                host_text(locale, HostKey::NeedUseSlotsText),
+                host_text(locale, HostKey::NeedUseSlotsWhy),
+            )
+            .with(use_slots),
+        );
     }
     out
 }
 
-fn sites(hosts: &[String]) -> String {
+fn sites(hosts: &[String], locale: Locale) -> String {
     let mut sites: BTreeMap<String, usize> = BTreeMap::new();
     for host in hosts {
         let mut end: Vec<&str> = host.rsplit('.').take(2).collect();
@@ -95,14 +147,28 @@ fn sites(hosts: &[String]) -> String {
     }
     let names: Vec<String> = sites.into_keys().collect();
     match names.as_slice() {
-        [a] if hosts.len() == 1 => format!("仅限 {}", hosts.first().unwrap_or(a)),
-        [a] => format!("仅限 {a} 的 {} 个域名", hosts.len()),
-        [a, b] => format!("仅限 {a} 与 {b}"),
-        _ => format!("仅限 {} 个网站的域名", names.len()),
+        [a] if hosts.len() == 1 => host_fmt(
+            locale,
+            HostKey::NeedNetOnlySingle,
+            &[("host", hosts.first().unwrap_or(a))],
+        ),
+        [a] => {
+            let count = hosts.len().to_string();
+            host_fmt(
+                locale,
+                HostKey::NeedNetOnlySiteCount,
+                &[("site", a), ("count", &count)],
+            )
+        }
+        [a, b] => host_fmt(locale, HostKey::NeedNetOnlyTwo, &[("a", a), ("b", b)]),
+        _ => {
+            let count = names.len().to_string();
+            host_fmt(locale, HostKey::NeedNetOnlyMulti, &[("count", &count)])
+        }
     }
 }
 
-fn needs_for_paths(paths: &[String]) -> Vec<Need> {
+fn needs_for_paths(paths: &[String], locale: Locale) -> Vec<Need> {
     let (mut library, mut skills, mut rules, mut settings, mut project) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for raw in paths {
@@ -116,9 +182,13 @@ fn needs_for_paths(paths: &[String]) -> Vec<Need> {
             .unwrap_or(&path)
             .to_ascii_lowercase();
         if path.starts_with("$ZENPIE_SKILLS") {
-            library.push("ZenPie 技能库".into());
+            library.push(host_text(locale, HostKey::NeedPathSkillsLibrary).into());
         } else if let Some(rest) = path.strip_prefix("$WORKSPACE/") {
-            project.push(format!("项目目录/{rest}"));
+            project.push(host_fmt(
+                locale,
+                HostKey::NeedPathProjectDir,
+                &[("rest", rest)],
+            ));
         } else if name == "skills" {
             skills.push(path);
         } else if [".md", ".mdc", ".rules"]
@@ -134,27 +204,32 @@ fn needs_for_paths(paths: &[String]) -> Vec<Need> {
         (
             settings,
             "write",
-            "修改配置文件",
-            "写入模型、MCP 等设置，停用后自动还原",
+            host_text(locale, HostKey::NeedPathSettingsText),
+            host_text(locale, HostKey::NeedPathSettingsWhy),
         ),
         (
             rules,
             "write",
-            "写入全局规则",
-            "仅维护带标记的段落，不影响你编写的内容",
+            host_text(locale, HostKey::NeedPathRulesText),
+            host_text(locale, HostKey::NeedPathRulesWhy),
         ),
         (
             skills,
             "copy",
-            "同步技能",
-            "将所选技能复制到该目录，不影响已有技能",
+            host_text(locale, HostKey::NeedPathSkillsText),
+            host_text(locale, HostKey::NeedPathSkillsWhy),
         ),
-        (library, "read", "读取技能库", "只读，不会修改"),
+        (
+            library,
+            "read",
+            host_text(locale, HostKey::NeedPathLibraryText),
+            host_text(locale, HostKey::NeedPathLibraryWhy),
+        ),
         (
             project,
             "read",
-            "访问项目内的配置",
-            "当前版本不会使用此权限",
+            host_text(locale, HostKey::NeedPathProjectText),
+            host_text(locale, HostKey::NeedPathProjectWhy),
         ),
     ];
     kinds
@@ -220,7 +295,7 @@ mod tests {
 
     #[test]
     fn the_line_under_the_network_says_how_far_it_goes() {
-        let line = |hosts: &[&str]| sites(&all_of(hosts));
+        let line = |hosts: &[&str]| sites(&all_of(hosts), Locale::ZhCn);
         assert_eq!(line(&["api.a.example"]), "仅限 api.a.example");
         assert_eq!(
             line(&["api.a.example", "auth.a.example"]),
@@ -231,27 +306,47 @@ mod tests {
             "仅限 a.example 与 b.example"
         );
         assert_eq!(line(&["a.x", "b.x", "a.y", "a.z"]), "仅限 4 个网站的域名");
+
+        let en = |hosts: &[&str]| sites(&all_of(hosts), Locale::EnUs);
+        assert_eq!(en(&["api.a.example"]), "Restricted to api.a.example");
+        assert_eq!(
+            en(&["api.a.example", "auth.a.example"]),
+            "Restricted to 2 domains under a.example"
+        );
+        assert_eq!(
+            en(&["api.a.example", "b.example"]),
+            "Restricted to a.example and b.example"
+        );
+        assert_eq!(
+            en(&["a.x", "b.x", "a.y", "a.z"]),
+            "Restricted to domains across 4 sites"
+        );
     }
 
     #[test]
     fn every_permission_has_a_title_and_no_declared_entry_is_left_out() {
         let asked = everything();
-        let needs = needs_of("x", &asked);
-        assert_eq!(needs.len(), 10);
-        assert!(needs.iter().all(|n| !n.why.is_empty()));
-        let listed: Vec<&String> = needs.iter().flat_map(|n| &n.details).collect();
-        for entry in [
-            &asked.http_allow_hosts,
-            &asked.use_slots,
-            &asked.agent_paths,
-            &asked.local_import_paths,
-            &asked.probe_binaries,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            assert!(listed.contains(&entry), "{entry}");
+        for locale in [Locale::ZhCn, Locale::EnUs] {
+            let needs = needs_of_for("x", &asked, locale);
+            assert_eq!(needs.len(), 10);
+            assert!(needs.iter().all(|n| !n.why.is_empty()));
+            let listed: Vec<&String> = needs.iter().flat_map(|n| &n.details).collect();
+            for entry in [
+                &asked.http_allow_hosts,
+                &asked.use_slots,
+                &asked.agent_paths,
+                &asked.local_import_paths,
+                &asked.probe_binaries,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert!(listed.contains(&entry), "{entry}");
+            }
+            assert!(needs_of_for("x", &CapabilityDiff::default(), locale).is_empty());
         }
-        assert!(needs_of("x", &CapabilityDiff::default()).is_empty());
+        let en_needs = needs_of_for("x", &asked, Locale::EnUs);
+        assert!(en_needs.iter().any(|n| n.text == "Network access"));
+        assert!(en_needs.iter().any(|n| n.text == "Modify config files"));
     }
 }

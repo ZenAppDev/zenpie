@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use crate::i18n::{HostKey, host_f, host_t};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShortcutSpec {
     pub link_path: PathBuf,
@@ -70,12 +72,15 @@ pub fn inspect() -> WindowsShortcutsInfo {
 pub fn recreate_shortcuts() -> Result<WindowsShortcutsInfo, String> {
     let backends = BACKENDS
         .get()
-        .ok_or_else(|| "Windows 快捷方式后端未初始化".to_string())?;
-    let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径：{e}"))?;
+        .ok_or_else(|| host_t(HostKey::WinShortcutsUninitialized).to_string())?;
+    let exe = std::env::current_exe().map_err(|e| {
+        let detail = e.to_string();
+        host_f(HostKey::SessionCurrentExeFailed, &[("detail", &detail)])
+    })?;
     let working_dir = exe
         .parent()
         .map(PathBuf::from)
-        .ok_or_else(|| "无法确定当前程序所在目录".to_string())?;
+        .ok_or_else(|| host_t(HostKey::WinExeDirUnknown).to_string())?;
     let make_spec = |link_path: PathBuf| ShortcutSpec {
         link_path,
         target_path: exe.clone(),
@@ -96,7 +101,7 @@ pub fn recreate_shortcuts() -> Result<WindowsShortcutsInfo, String> {
         created += 1;
     }
     if created == 0 {
-        return Err("未找到桌面或开始菜单目录".into());
+        return Err(host_t(HostKey::WinShortcutsDirNotFound).into());
     }
     Ok(inspect())
 }

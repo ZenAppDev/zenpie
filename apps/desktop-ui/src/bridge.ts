@@ -1,9 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
+import { translate } from './i18n';
 import { CHANGES, FOUND_IN, SAMPLE, WORST } from './sample';
 import type {
   AddAddressResult,
+  Locale,
   UiAdded,
   UiAuthFinishResult,
   UiAuthStart,
@@ -22,6 +24,13 @@ import type {
 
 const inApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 const sample = !inApp && new URLSearchParams(location.search).get('data') === 'worst' ? WORST : SAMPLE;
+
+function sampleLocale(): Locale {
+  if (typeof document !== 'undefined' && document.documentElement.lang === 'en-US') {
+    return 'en-US';
+  }
+  return sample.prefs.resolvedLocale;
+}
 
 /** Asks the app, or answers with the sample where there is no app. */
 async function ask<T>(command: string, args: Record<string, unknown>, otherwise: T): Promise<T> {
@@ -123,7 +132,7 @@ export const bridge = {
   }) =>
     ask<UiAuthFinishResult>('vendor_auth_finish', args, {
       kind: 'done',
-      message: '账号登录已完成',
+      message: translate(sampleLocale(), 'app.sample.authDone'),
       snapshot: sample,
     }),
   vendorAuthFinishLocalImport: (args: {
@@ -136,13 +145,13 @@ export const bridge = {
   }) =>
     ask<UiAuthFinishResult>('vendor_auth_finish_local_import', args, {
       kind: 'done',
-      message: '已导入本机凭据',
+      message: translate(sampleLocale(), 'app.sample.localImported'),
       snapshot: sample,
     }),
   vendorAuthGrantAndFinish: (grantToken: string) =>
     ask<UiAuthFinishResult>('vendor_auth_grant_and_finish', { grantToken }, {
       kind: 'done',
-      message: '已授权并完成登录',
+      message: translate(sampleLocale(), 'app.sample.grantedAndDone'),
       snapshot: sample,
     }),
   vendorLoadSettings: (plugin: string) =>
@@ -171,7 +180,10 @@ export const bridge = {
     grantedHosts: string[] | null;
   }) => act('vendor_save_settings', args),
   vendorTestConnection: (plugin: string) =>
-    ask<UiTestConnectionResult>('vendor_test_connection', { plugin }, { ok: true, message: '连接成功' }),
+    ask<UiTestConnectionResult>('vendor_test_connection', { plugin }, {
+      ok: true,
+      message: translate(sampleLocale(), 'app.sample.connectionOk'),
+    }),
   vendorRefreshModels: (plugin: string, id: string) => act('vendor_refresh_models', { plugin, id }),
   undoRemove: (token: string) => act('undo_remove', { token }),
 
@@ -212,7 +224,7 @@ export const bridge = {
   }) =>
     ask<UiMcpOAuthFinish>('mcp_oauth_finish', args, {
       kind: 'done',
-      message: 'MCP 账号登录已完成',
+      message: translate(sampleLocale(), 'app.sample.mcpAuthDone'),
       snapshot: sample,
     }),
   mcpOAuthLogout: (serverId: string) => act('mcp_oauth_logout', { serverId }),
@@ -243,6 +255,7 @@ export const bridge = {
     act('network_test', { defaultTarget, noProxy, proxyUrl }),
   prefsSave: (patch: {
     appearanceMode?: 'system' | 'light' | 'dark';
+    locale?: 'system' | 'zh-CN' | 'en-US';
     closeToTray?: boolean;
     reduceMotion?: boolean;
     hideAccounts?: boolean;

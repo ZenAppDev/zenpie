@@ -13,12 +13,14 @@ use super::snapshot::{
 };
 use super::{
     QuitScope, TrayStore, TrayUpdatePhase, format_tray_context_cap,
-    format_tray_plugin_update_notice, should_refresh_tray_quotas, strip_leading_v,
+    format_tray_plugin_update_notice_for, should_refresh_tray_quotas, strip_leading_v,
 };
 use crate::client::AdminClient;
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::compact_host_port;
+use crate::i18n::{Locale, LocalePreference, TrayKey, tray_fmt, tray_text};
 use crate::plugins::PluginCenter;
+use crate::prefs::DesktopPrefs;
 use crate::tray_memory::{
     TrayRefreshThrottle, TraySyncMode, collect_allocator_memory, should_process_tray_event,
 };
@@ -146,9 +148,27 @@ pub fn spawn_tray_sync_worker_with_callbacks(
     TraySyncHandle { tx, idle_flag }
 }
 
+fn resolve_worker_locale(config_dir: &std::path::Path) -> Locale {
+    let pref = std::env::var("ZENPIE_LANG")
+        .ok()
+        .and_then(|raw| LocalePreference::parse(&raw))
+        .unwrap_or_else(|| DesktopPrefs::load(config_dir).0.locale);
+    let sys = std::env::var("LC_ALL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            std::env::var("LC_MESSAGES")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
+        .or_else(|| std::env::var("LANG").ok().filter(|v| !v.trim().is_empty()));
+    pref.resolve(sys.as_deref())
+}
+
 pub(super) struct SyncWorker {
     store: TrayStore,
     dirs: Dirs,
+    locale: Locale,
     gui_ota: GuiOtaManager,
     on_changed: Arc<dyn Fn() + Send + Sync>,
     on_quit_for_update: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -175,10 +195,12 @@ impl SyncWorker {
         } else {
             TraySyncMode::Active
         };
+        let locale = resolve_worker_locale(&dirs.config);
         let gui_ota = GuiOtaManager::new(dirs.clone(), true);
         Self {
             store,
             dirs,
+            locale,
             gui_ota,
             on_changed,
             on_quit_for_update,
@@ -215,6 +237,7 @@ impl SyncWorker {
             &self.store,
             self.on_changed.as_ref(),
             lightweight,
+            self.locale,
         )
         .await;
         self.throttle.mark_pulled(Instant::now());
@@ -278,6 +301,7 @@ impl SyncWorker {
                         &self.store,
                         self.on_changed.as_ref(),
                         lightweight,
+                        self.locale,
                     )
                     .await
                 {
@@ -335,12 +359,13 @@ impl SyncWorker {
                                 .and_then(zenpie_x::json::Value::as_str)
                                 .unwrap_or_default()
                                 .to_string();
+                            let locale = self.locale;
                             self.store.update(|s| {
                                 s.checking_updates = false;
                                 s.summary.update_version = Some(version.clone());
                                 s.update_phase = TrayUpdatePhase::Applying { version };
                                 s.status_notice =
-                                    Some("本地服务正在更新重启，连接将自动恢复…".into());
+                                    Some(tray_text(locale, TrayKey::WorkerGatewayUpdating).into());
                             });
                             (self.on_changed)();
                             continue;
@@ -357,7 +382,7 @@ impl SyncWorker {
                                 event.data,
                             ) {
                                 let terminal = req.phase.is_terminal();
-                                if apply_inflight_phase_event(&self.store, req) {
+                                if apply_inflight_phase_event(&self.store, req, self.locale) {
                                     (self.on_changed)();
                                 }
                                 if !terminal {
@@ -412,7 +437,8 @@ impl SyncWorker {
 
     fn handle_ota_event(&self, data: zenpie_x::json::Value) {
         if let Ok(dto) = zenpie_x::json::from_value::<OtaSnapshotDto>(data) {
-            self.store.update(|s| apply_ota_dto(s, &dto));
+            let locale = self.locale;
+            self.store.update(|s| apply_ota_dto(s, &dto, locale));
             (self.on_changed)();
         }
     }
@@ -484,23 +510,30 @@ impl SyncWorker {
             self.admin = probe_local_admin(&self.dirs).await;
         }
         let Some((client, _)) = self.admin.clone() else {
+            let locale = self.locale;
             self.store.update(|s| {
-                s.status_notice = Some("本地服务未运行，无法保存上下文上限".into());
+                s.status_notice =
+                    Some(tray_text(locale, TrayKey::WorkerGatewayOfflineContextCap).into());
             });
             (self.on_changed)();
             return;
         };
+        let locale = self.locale;
         match client.set_agent_context_cap(&agent_id, cap).await {
             Ok(resp) => {
                 let cap_label = cap
                     .map(format_tray_context_cap)
-                    .unwrap_or_else(|| "跟随全局".to_string());
+                    .unwrap_or_else(|| tray_text(locale, TrayKey::WorkerFollowGlobal).to_string());
                 let notice = resp
                     .get("notice")
                     .and_then(zenpie_x::json::Value::as_str)
                     .map(str::to_string)
                     .unwrap_or_else(|| {
-                        format!("已切换上下文上限为 {cap_label}（已打开会话需重载/重启生效）")
+                        tray_fmt(
+                            locale,
+                            TrayKey::WorkerContextCapUpdated,
+                            &[("cap", &cap_label)],
+                        )
                     });
                 self.store.update(|s| {
                     s.status_notice = Some(notice);
@@ -508,8 +541,13 @@ impl SyncWorker {
                 let _ = self.pull_current(false).await;
             }
             Err(err) => {
+                let err_s = err.to_string();
                 self.store.update(|s| {
-                    s.status_notice = Some(format!("切换上下文上限失败：{err}"));
+                    s.status_notice = Some(tray_fmt(
+                        locale,
+                        TrayKey::WorkerContextCapFailed,
+                        &[("error", &err_s)],
+                    ));
                 });
                 (self.on_changed)();
             }
@@ -532,12 +570,13 @@ impl SyncWorker {
         };
         self.store.update(|s| s.quotas_loading = true);
         (self.on_changed)();
+        let locale = self.locale;
         match client
             .provider_quotas_configured_with_options(force, true)
             .await
         {
             Ok(resp) => {
-                let items = build_quota_items(&resp);
+                let items = build_quota_items(&resp, locale);
                 self.quotas_fetched_at = Some(Instant::now());
                 self.store.update(|s| {
                     s.quotas = items;
@@ -546,9 +585,14 @@ impl SyncWorker {
                 });
             }
             Err(e) => {
+                let err_s = e.to_string();
                 self.store.update(|s| {
                     s.quotas_loading = false;
-                    s.status_notice = Some(format!("额度刷新失败：{e}"));
+                    s.status_notice = Some(tray_fmt(
+                        locale,
+                        TrayKey::WorkerQuotaRefreshFailed,
+                        &[("error", &err_s)],
+                    ));
                 });
             }
         }
@@ -564,11 +608,12 @@ impl SyncWorker {
         }
         let client_opt = self.admin.as_ref().map(|(c, _)| c.clone());
         let gui_ota = self.gui_ota.clone();
+        let locale = self.locale;
 
         self.store.update(|s| {
             s.checking_updates = true;
             s.update_phase = TrayUpdatePhase::Checking;
-            s.status_notice = Some("正在检查更新…".into());
+            s.status_notice = Some(tray_text(locale, TrayKey::UpdateChecking).into());
         });
         (self.on_changed)();
 
@@ -602,16 +647,16 @@ impl SyncWorker {
                 let notice = if let Some(client) = client_opt.as_ref() {
                     let center = PluginCenter::new(client.clone());
                     match center.batch_update_unchanged_local().await {
-                        Ok(outcome) => format_tray_plugin_update_notice(&outcome),
+                        Ok(outcome) => format_tray_plugin_update_notice_for(&outcome, locale),
                         Err(err) => {
                             tracing::warn!("tray safe plugin update failed: {err}");
-                            "客户端与服务均已是最新".into()
+                            tray_text(locale, TrayKey::WorkerAllUpToDate).into()
                         }
                     }
                 } else if let Err(err) = gui_check {
-                    format!("检查客户端更新失败：{err}")
+                    tray_fmt(locale, TrayKey::WorkerGuiCheckFailed, &[("error", &err)])
                 } else {
-                    "客户端已是最新版本".into()
+                    tray_text(locale, TrayKey::WorkerGuiUpToDate).into()
                 };
                 store.update(|s| {
                     s.checking_updates = false;
@@ -633,7 +678,11 @@ impl SyncWorker {
                         version: ver.clone(),
                         percent: None,
                     };
-                    s.status_notice = Some(format!("正在下载客户端 v{}…", strip_leading_v(&ver)));
+                    s.status_notice = Some(tray_fmt(
+                        locale,
+                        TrayKey::WorkerDownloadingGui,
+                        &[("version", strip_leading_v(&ver))],
+                    ));
                 });
                 (on_changed)();
                 let store_p = store.clone();
@@ -667,7 +716,11 @@ impl SyncWorker {
                         store.update(|s| {
                             s.checking_updates = false;
                             s.update_phase = TrayUpdatePhase::Failed(err.clone());
-                            s.status_notice = Some(format!("下载客户端更新失败：{err}"));
+                            s.status_notice = Some(tray_fmt(
+                                locale,
+                                TrayKey::WorkerDownloadGuiFailed,
+                                &[("error", &err)],
+                            ));
                         });
                         (on_changed)();
                         return;
@@ -697,7 +750,11 @@ impl SyncWorker {
                         version: ver.clone(),
                         percent: None,
                     };
-                    s.status_notice = Some(format!("正在下载服务 v{}…", strip_leading_v(&ver)));
+                    s.status_notice = Some(tray_fmt(
+                        locale,
+                        TrayKey::WorkerDownloadingGateway,
+                        &[("version", strip_leading_v(&ver))],
+                    ));
                 });
                 (on_changed)();
                 match client.ota_download(&OtaDownloadRequest { offer }).await {
@@ -707,14 +764,19 @@ impl SyncWorker {
                             .get("kind")
                             .and_then(zenpie_x::json::Value::as_str)
                             == Some("ready");
-                        store.update(|s| apply_ota_dto(s, &next));
+                        store.update(|s| apply_ota_dto(s, &next, locale));
                         gw_dto = Some(next);
                     }
                     Err(err) => {
+                        let err_s = err.to_string();
                         store.update(|s| {
                             s.checking_updates = false;
-                            s.update_phase = TrayUpdatePhase::Failed(err.to_string());
-                            s.status_notice = Some(format!("下载服务更新失败：{err}"));
+                            s.update_phase = TrayUpdatePhase::Failed(err_s.clone());
+                            s.status_notice = Some(tray_fmt(
+                                locale,
+                                TrayKey::WorkerDownloadGatewayFailed,
+                                &[("error", &err_s)],
+                            ));
                         });
                         (on_changed)();
                         return;
@@ -724,10 +786,15 @@ impl SyncWorker {
 
             if gw_ready && let Some(client) = client_opt.as_ref() {
                 if let Err(err) = client.ota_apply(&OtaApplyRequest {}).await {
+                    let err_s = err.to_string();
                     store.update(|s| {
                         s.checking_updates = false;
-                        s.update_phase = TrayUpdatePhase::Failed(err.to_string());
-                        s.status_notice = Some(format!("触发服务更新重启失败：{err}"));
+                        s.update_phase = TrayUpdatePhase::Failed(err_s.clone());
+                        s.status_notice = Some(tray_fmt(
+                            locale,
+                            TrayKey::WorkerApplyGatewayFailed,
+                            &[("error", &err_s)],
+                        ));
                     });
                     (on_changed)();
                     return;
@@ -745,7 +812,8 @@ impl SyncWorker {
                     store.update(|s| {
                         s.checking_updates = false;
                         s.update_phase = TrayUpdatePhase::Applying { version: ver };
-                        s.status_notice = Some("本地服务正在更新重启，连接将自动恢复…".into());
+                        s.status_notice =
+                            Some(tray_text(locale, TrayKey::WorkerGatewayUpdating).into());
                     });
                     (on_changed)();
                     return;
@@ -760,8 +828,11 @@ impl SyncWorker {
                             s.update_phase = TrayUpdatePhase::Applying {
                                 version: ver.clone(),
                             };
-                            s.status_notice =
-                                Some(format!("正在重启以应用 v{}…", strip_leading_v(&ver)));
+                            s.status_notice = Some(tray_fmt(
+                                locale,
+                                TrayKey::WorkerRestartingApply,
+                                &[("version", strip_leading_v(&ver))],
+                            ));
                         });
                         (on_changed)();
                         if let Some(cb) = on_quit_for_update.as_deref() {
@@ -772,7 +843,11 @@ impl SyncWorker {
                         store.update(|s| {
                             s.checking_updates = false;
                             s.update_phase = TrayUpdatePhase::Failed(err.clone());
-                            s.status_notice = Some(format!("重启更新客户端失败：{err}"));
+                            s.status_notice = Some(tray_fmt(
+                                locale,
+                                TrayKey::WorkerRestartGuiFailed,
+                                &[("error", &err)],
+                            ));
                         });
                         (on_changed)();
                     }
@@ -784,6 +859,7 @@ impl SyncWorker {
     #[cfg(windows)]
     async fn handle_toggle_gateway(&mut self) {
         let running = self.store.read(|s| s.summary.gateway_running);
+        let locale = self.locale;
         self.store.update(|s| {
             s.gateway_busy = true;
             s.status_notice = None;
@@ -795,13 +871,14 @@ impl SyncWorker {
             self.stream = None;
             self.admin = None;
             self.quotas_fetched_at = None;
-            match stop_local_daemon_ipc(&self.dirs).await {
+            match stop_local_daemon_ipc(&self.dirs, locale).await {
                 Ok(()) => {
                     self.store.update(|s| {
                         s.summary.gateway_running = false;
                         s.uptime_secs = 0;
                         s.gateway_busy = false;
-                        s.status_notice = Some("本地服务已暂停".into());
+                        s.status_notice =
+                            Some(tray_text(locale, TrayKey::WorkerGatewayStopped).into());
                     });
                 }
                 Err(err) => {
@@ -826,26 +903,34 @@ impl SyncWorker {
                             &self.store,
                             self.on_changed.as_ref(),
                             lightweight,
+                            locale,
                         )
                         .await;
                         self.throttle.mark_pulled(Instant::now());
                         self.admin = Some((client, addr));
                         self.store.update(|s| {
                             s.gateway_busy = false;
-                            s.status_notice = Some("本地服务已启动".into());
+                            s.status_notice =
+                                Some(tray_text(locale, TrayKey::WorkerGatewayStarted).into());
                         });
                     }
                     Err(err) => {
+                        let err_s = err.to_string();
                         self.store.update(|s| {
                             s.gateway_busy = false;
-                            s.status_notice = Some(format!("启动本地服务失败：{err}"));
+                            s.status_notice = Some(tray_fmt(
+                                locale,
+                                TrayKey::WorkerStartGatewayFailed,
+                                &[("error", &err_s)],
+                            ));
                         });
                     }
                 }
             } else {
                 self.store.update(|s| {
                     s.gateway_busy = false;
-                    s.status_notice = Some("未找到本地服务程序（zenpie）".into());
+                    s.status_notice =
+                        Some(tray_text(locale, TrayKey::WorkerGatewayBinaryMissing).into());
                 });
             }
         }
@@ -861,7 +946,9 @@ impl SyncWorker {
         let active_admin = self.admin.take();
         if scope.should_stop_daemon(self.owned_daemon)
             && (active_admin.is_some() || find_daemon_binary(&self.dirs).is_some())
-            && stop_local_daemon_ipc(&self.dirs).await.is_err()
+            && stop_local_daemon_ipc(&self.dirs, self.locale)
+                .await
+                .is_err()
             && let Some((client, _)) = active_admin
         {
             let _ = client.shutdown().await;

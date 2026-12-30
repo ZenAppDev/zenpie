@@ -20,6 +20,7 @@ use crate::client::AdminClient;
 use crate::federation::{
     DesktopNodeRecord, DesktopNodeStore, derive_endpoints, infer_network_zone, sanitize_server_id,
 };
+use crate::i18n::{HostKey, host_f, host_t};
 
 #[derive(Debug, Clone, Default)]
 pub struct RemoteHealthEntry {
@@ -86,17 +87,20 @@ async fn probe_status(
     admin_url: &str,
     admin_key: &str,
 ) -> Result<(String, AdminClient, Status, u64), String> {
-    let (normalized_admin, _) = derive_endpoints(admin_url, None, None)
-        .map_err(|e| format!("服务器地址格式不正确：{e}"))?;
+    let (normalized_admin, _) = derive_endpoints(admin_url, None, None).map_err(|e| {
+        let detail = e.to_string();
+        host_f(HostKey::SessionInvalidServerUrl, &[("detail", &detail)])
+    })?;
     let client = AdminClient::for_remote(&normalized_admin, admin_key);
     let started = Instant::now();
     let status = match tokio::time::timeout(Duration::from_secs(6), client.status()).await {
         Ok(Ok(s)) => s,
-        Ok(Err(e)) => return Err(format!("连接远程服务器失败：{e}")),
+        Ok(Err(e)) => {
+            let detail = e.to_string();
+            return Err(host_f(HostKey::RemoteConnectFailed, &[("detail", &detail)]));
+        }
         Err(_) => {
-            return Err(
-                "连接远程服务器超时（6 秒），请检查 IP、管理端口（默认 3626）与防火墙设置".into(),
-            );
+            return Err(host_t(HostKey::RemoteTimeout6s).into());
         }
     };
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -170,7 +174,7 @@ fn default_server_name_from_url(url: &str) -> String {
 pub async fn probe_remote_health(admin_url: &str, admin_key: &str) -> RemoteHealthEntry {
     let (clean_url, clean_key) = (admin_url.trim().trim_end_matches('/'), admin_key.trim());
     if clean_url.is_empty() || clean_key.is_empty() {
-        return RemoteHealthEntry::offline("未配置远程服务器管理接口地址或管理密钥");
+        return RemoteHealthEntry::offline(host_t(HostKey::RemoteMissingAdminConfig));
     }
     match probe_status(clean_url, clean_key).await {
         Ok((_, _, status, latency_ms)) => RemoteHealthEntry {
@@ -189,10 +193,10 @@ pub async fn probe_remote_server(
 ) -> Result<RemoteProbeReport, String> {
     let (clean_url, clean_key) = (admin_url.trim().trim_end_matches('/'), admin_key.trim());
     if clean_url.is_empty() {
-        return Err("请填写远程服务器地址（或直接粘贴 zenpie://connect 配对串）".into());
+        return Err(host_t(HostKey::RemoteEnterAddress).into());
     }
     if clean_key.is_empty() {
-        return Err("请填写管理密钥（zpa_...），或粘贴完整 zenpie://connect 配对串".into());
+        return Err(host_t(HostKey::RemoteEnterAdminKey).into());
     }
     let (normalized_admin, client, status, latency_ms) = probe_status(clean_url, clean_key).await?;
     let inference_url = resolve_reachable_inference_url(&normalized_admin, &status.inference_addr);
@@ -330,7 +334,7 @@ pub async fn connect_remote_server(
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         } else {
-            Err("未能自动获取远程服务器的 AI 调用密钥，可在服务器详情中手动创建".into())
+            Err(host_t(HostKey::RemoteAutoApiKeyFailed).into())
         };
         forwarding_warning = peer_res.err();
     }
@@ -417,7 +421,7 @@ pub async fn update_remote_server(
 ) -> Result<UpdatedRemoteOutcome, String> {
     let inference_url = req.inference_url.trim().trim_end_matches('/').to_string();
     if inference_url.is_empty() {
-        return Err("请填写远程服务器的 AI 接口地址".into());
+        return Err(host_t(HostKey::RemoteEnterInferenceUrl).into());
     }
     let store_dir = data_dir.to_path_buf();
     let req_for_store = req.clone();
@@ -512,16 +516,15 @@ pub async fn update_remote_server(
                 }
             } else if req.enabled {
                 warn_or_err(
-                    "未能自动获取远程服务器的 AI 调用密钥，请填写 AI 调用密钥后再开启本机调用"
-                        .into(),
+                    host_t(HostKey::RemoteAutoApiKeyRequired).into(),
                     &mut forwarding_warning,
                 )?;
             }
         } else if !touched_desktop {
-            return Err(format!("未找到远程服务器 {}", req.id));
+            return Err(host_f(HostKey::FedUnknownNode, &[("id", &req.id)]));
         }
     } else if !touched_desktop {
-        return Err(format!("未找到远程服务器 {}", req.id));
+        return Err(host_f(HostKey::FedUnknownNode, &[("id", &req.id)]));
     }
 
     let health = match saved_record.as_ref().and_then(record_admin_creds) {
@@ -664,27 +667,31 @@ pub async fn handle_probe_managed_server(
                 rt.remote_health.insert(id.clone(), entry);
                 rt.emit_workspace_state(tx);
                 if let Some(rep) = rep {
-                    let _ = tx.send(Update::Notice(format!(
-                        "远程服务器「{}」连接正常（v{} · {} ms）",
-                        rec.name, rep.version, rep.latency_ms
+                    let ms = rep.latency_ms.to_string();
+                    let _ = tx.send(Update::Notice(host_f(
+                        HostKey::RemoteTestOk,
+                        &[("name", &rec.name), ("version", &rep.version), ("ms", &ms)],
                     )));
                 } else {
-                    let _ = tx.send(Update::Error(format!(
-                        "远程服务器「{}」连接失败：{}",
-                        rec.name,
-                        err_msg.unwrap_or_default()
+                    let detail = err_msg.unwrap_or_default();
+                    let _ = tx.send(Update::Error(host_f(
+                        HostKey::RemoteTestFailed,
+                        &[("name", &rec.name), ("detail", &detail)],
                     )));
                 }
             }
             None => {
-                let _ = tx.send(Update::Error(format!(
-                    "远程服务器「{}」未配置管理接口地址或管理密钥",
-                    rec.name
+                let _ = tx.send(Update::Error(host_f(
+                    HostKey::RemoteTestUnconfigured,
+                    &[("name", &rec.name)],
                 )));
             }
         },
         None => {
-            let _ = tx.send(Update::Error(format!("未找到远程服务器 {id}")));
+            let _ = tx.send(Update::Error(host_f(
+                HostKey::FedUnknownNode,
+                &[("id", &id)],
+            )));
         }
     }
     let _ = tx.send(Update::RemoteServerProbing { id, testing: false });
@@ -721,11 +728,11 @@ pub async fn handle_update_remote_server(
                 );
             }
             let msg = match outcome.forwarding_warning {
-                Some(warn) => format!(
-                    "已更新远程服务器「{}」（本机转发同步提示：{warn}）",
-                    outcome.name
+                Some(warn) => host_f(
+                    HostKey::RemoteUpdatedWarn,
+                    &[("name", &outcome.name), ("warn", &warn)],
                 ),
-                None => format!("已更新远程服务器「{}」", outcome.name),
+                None => host_f(HostKey::RemoteUpdated, &[("name", &outcome.name)]),
             };
             let _ = tx.send(Update::Notice(msg));
         }
@@ -757,9 +764,10 @@ pub async fn handle_probe_peer(
                 let (entry, _) = RemoteHealthEntry::from_probe(probe_remote_server(url, key).await);
                 rt.remote_health.insert(id.clone(), entry);
             }
-            let _ = tx.send(Update::Notice(format!(
-                "远程服务器 {} 连接测试完成（{:?}）",
-                info.name, info.health
+            let status = format!("{:?}", info.health);
+            let _ = tx.send(Update::Notice(host_f(
+                HostKey::RemoteTestCompleted,
+                &[("name", &info.name), ("status", &status)],
             )));
             if rt.active_workspace.is_local() {
                 rt.refresh_local_peers().await;

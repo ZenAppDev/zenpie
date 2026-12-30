@@ -16,6 +16,7 @@ import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { bridge } from '../bridge';
 import { useIndexOnce } from '../hooks';
+import { useI18n, type PluralFn, type TranslateFn } from '../i18n';
 import type { DrawerState, ExtKind, UiField, UiFound, UiRisk, UiSnapshot } from '../types';
 import { Waiting } from './Dither';
 import { Frame, IndexState, PluginGate } from './PluginGate';
@@ -43,20 +44,27 @@ function isEmpty(value: Value) {
 }
 
 function PathInput({ label, folders, value, on }: { label: string; folders: boolean; value: string; on: (v: string) => void }) {
+  const { t } = useI18n();
   return (
     <div className="flex gap-2">
-      <Input aria-label={label} placeholder={folders ? '文件夹' : '文件'} value={value} onChange={(e) => on(e.target.value)} />
+      <Input
+        aria-label={label}
+        placeholder={folders ? t('drawer.addTool.folderPlaceholder') : t('drawer.addTool.filePlaceholder')}
+        value={value}
+        onChange={(e) => on(e.target.value)}
+      />
       <Button
         variant="secondary"
         onClick={() => void bridge.pick(folders).then((paths) => paths[0] && on(paths[0]))}
       >
-        选择
+        {t('drawer.addTool.choose')}
       </Button>
     </div>
   );
 }
 
 function FieldRow({ field, value, on }: { field: UiField; value: Value; on: (v: Value) => void }) {
+  const { t } = useI18n();
   const isPath = field.kind === 'folder' || field.kind === 'file';
   const list = Array.isArray(value) ? value : [];
   return (
@@ -67,7 +75,11 @@ function FieldRow({ field, value, on }: { field: UiField; value: Value; on: (v: 
           <Switch checked={value === true} aria-label={field.label} onCheckedChange={on} />
         ) : (
           <span className="shrink-0 text-muted-foreground">
-            {field.filled ? '已预填' : field.required ? '必填' : '选填'}
+            {field.filled
+              ? t('drawer.addTool.prefilled')
+              : field.required
+                ? t('drawer.addTool.required')
+                : t('drawer.addTool.optional')}
           </span>
         )}
       </div>
@@ -94,7 +106,7 @@ function FieldRow({ field, value, on }: { field: UiField; value: Value; on: (v: 
           type={field.secret ? 'password' : 'text'}
           inputMode={field.kind === 'number' ? 'decimal' : undefined}
           autoComplete="off"
-          placeholder={field.filled ? '留空则使用预填值' : undefined}
+          placeholder={field.filled ? t('drawer.addTool.leaveBlankPrefilled') : undefined}
           value={String(value)}
           onChange={(e) => on(e.target.value)}
         />
@@ -125,7 +137,8 @@ function FoundRow({
   onToggle: () => void;
   onValue: (name: string, value: Value) => void;
 }) {
-  const { label } = kindOf(item.kind);
+  const { locale, t } = useI18n();
+  const { label } = kindOf(item.kind, locale);
   const where = item.runs ?? item.connects;
   const off = item.there || item.blocked !== null;
   return (
@@ -139,7 +152,7 @@ function FoundRow({
             {warned ? (
               <span className="ml-auto flex shrink-0 items-center gap-1 self-center text-[12px] text-warning">
                 <ShieldAlertIcon className="size-3.5 shrink-0" />
-                {warned.join('、')} 提示高风险
+                {t('drawer.addTool.highRiskWarn', { sources: warned.join(t('common.listSep')) })}
               </span>
             ) : null}
           </span>
@@ -157,7 +170,7 @@ function FoundRow({
             <span className="mt-0.5 line-clamp-2 font-mono text-[12px] leading-[1.5] break-all text-muted-foreground">{where}</span>
           ) : null}
         </span>
-        {item.there ? <span className="shrink-0 pt-1.5 text-[13px] text-muted-foreground">已添加</span> : null}
+        {item.there ? <span className="shrink-0 pt-1.5 text-[13px] text-muted-foreground">{t('drawer.addTool.added')}</span> : null}
       </label>
       {item.blocked ? <Notice tone="danger">{item.blocked}</Notice> : null}
       {on && item.warning ? <Notice tone="warn">{item.warning}</Notice> : null}
@@ -172,15 +185,33 @@ function FoundRow({
   );
 }
 
-function addButtonText(hasRisks: boolean, chosenCount: number, agentCount: number): string {
-  if (hasRisks) return '仍要添加';
+function addButtonText(
+  hasRisks: boolean,
+  chosenCount: number,
+  agentCount: number,
+  t: TranslateFn,
+  plural: PluralFn,
+): string {
+  if (hasRisks) return t('drawer.addTool.addAnyway');
   if (chosenCount > 1) {
-    return agentCount > 0 ? `添加 ${chosenCount} 项（${agentCount} 个 Agent）` : `添加 ${chosenCount} 项到工具库`;
+    return agentCount > 0
+      ? plural(
+          agentCount,
+          { one: 'drawer.addTool.addManyForAgentsOne', other: 'drawer.addTool.addManyForAgentsOther' },
+          { items: chosenCount },
+        )
+      : t('drawer.addTool.addManyToLibrary', { items: chosenCount });
   }
-  return agentCount > 0 ? `添加并为 ${agentCount} 个 Agent 启用` : '添加到工具库';
+  return agentCount > 0
+    ? plural(agentCount, {
+        one: 'drawer.addTool.addOneForAgentsOne',
+        other: 'drawer.addTool.addOneForAgentsOther',
+      })
+    : t('drawer.addTool.addToLibrary');
 }
 
 function RiskNotice({ risk }: { risk: UiRisk }) {
+  const { t, plural } = useI18n();
   const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const shown = showAll ? risk.files : risk.files.slice(0, 4);
@@ -188,7 +219,9 @@ function RiskNotice({ risk }: { risk: UiRisk }) {
     <Notice tone="warn">
       <div className="flex items-start justify-between gap-2">
         <span>
-          {risk.name}：{risk.text}
+          {risk.name}
+          {t('common.colon')}
+          {risk.text}
         </span>
         {risk.files.length > 0 ? (
           <button
@@ -198,7 +231,10 @@ function RiskNotice({ risk }: { risk: UiRisk }) {
             className="inline-flex shrink-0 items-center gap-0.5 text-[12px] font-medium text-warning hover:underline"
             onClick={() => setOpen(!open)}
           >
-            查看 {risk.files.length} 个文件
+            {plural(risk.files.length, {
+              one: 'drawer.addTool.viewFilesOne',
+              other: 'drawer.addTool.viewFilesOther',
+            })}
             <ChevronRightIcon className={`size-3.5 transition-transform duration-150 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`} />
           </button>
         ) : null}
@@ -216,7 +252,10 @@ function RiskNotice({ risk }: { risk: UiRisk }) {
               className="mt-1 text-[12px] font-medium text-warning hover:underline"
               onClick={() => setShowAll(true)}
             >
-              展开其余 {risk.files.length - 4} 个文件
+              {plural(risk.files.length - 4, {
+                one: 'drawer.addTool.expandFilesOne',
+                other: 'drawer.addTool.expandFilesOther',
+              })}
             </button>
           ) : null}
         </div>
@@ -247,6 +286,7 @@ export function AddToolDrawer({
   onOpenDrawer: (next: DrawerState) => void;
   onClose: () => void;
 }) {
+  const { locale, t, plural } = useI18n();
   const [text, setText] = useState('');
   const [paths, setPaths] = useState<string[]>(start ?? []);
   const [prevStart, setPrevStart] = useState<string[] | undefined>(start);
@@ -362,7 +402,7 @@ export function AddToolDrawer({
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="返回"
+              aria-label={t('common.back')}
               className="-ml-2"
               onClick={() => {
                 setGate(null);
@@ -371,7 +411,11 @@ export function AddToolDrawer({
             >
               <ChevronLeftIcon />
             </Button>
-            <span className="truncate">{gate.slot === 'mcp' ? '需先安装 MCP 管理插件' : `需先安装${kindOf(gate.slot).label}管理插件`}</span>
+            <span className="truncate">
+              {gate.slot === 'mcp'
+                ? t('drawer.addTool.needMcpPlugin')
+                : t('drawer.addTool.needKindPlugin', { kind: kindOf(gate.slot, locale).label })}
+            </span>
           </span>
         }
       />
@@ -429,9 +473,11 @@ export function AddToolDrawer({
 
   const isRemote = snapshot.workspace.active !== 'local';
 
+  const listSep = t('common.listSep');
+
   return (
     <Frame
-      title="添加工具"
+      title={t('drawer.addTool.title')}
       foot={
         usable.length > 0 ? (
           <div className="min-w-0 flex-1">
@@ -439,8 +485,8 @@ export function AddToolDrawer({
               {problem ? <Notice tone="danger">{problem}</Notice> : null}
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="min-w-0 truncate text-[13px] text-muted-foreground" title={missing.join('、')}>
-                {missing.length > 0 ? `待填写：${missing.join('、')}` : ''}
+              <span className="min-w-0 truncate text-[13px] text-muted-foreground" title={missing.join(listSep)}>
+                {missing.length > 0 ? t('drawer.addTool.missingFields', { fields: missing.join(listSep) }) : ''}
               </span>
               <Button
                 data-t="ext-add"
@@ -448,7 +494,7 @@ export function AddToolDrawer({
                 disabled={chosen.length === 0 || missing.length > 0}
                 onClick={() => void add()}
               >
-                {addButtonText(risks.length > 0, chosen.length, given.length)}
+                {addButtonText(risks.length > 0, chosen.length, given.length, t, plural)}
               </Button>
             </div>
           </div>
@@ -459,12 +505,12 @@ export function AddToolDrawer({
         <div className="mt-1 mb-3 flex min-h-9 items-center gap-2.5 rounded-lg bg-muted/70 py-0.5 pr-1 pl-3">
           <FileIcon className="size-4 shrink-0 text-muted-foreground" />
           <span data-t="ext-path" className="min-w-0 flex-1 truncate" title={paths.join('\n')}>
-            {paths.map((p) => p.split(/[/\\]/).filter(Boolean).pop()).join('、')}
+            {paths.map((p) => p.split(/[/\\]/).filter(Boolean).pop()).join(listSep)}
           </span>
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label="重新选择"
+            aria-label={t('drawer.addTool.reselect')}
             onClick={() => {
               forget();
               setPaths([]);
@@ -484,8 +530,8 @@ export function AddToolDrawer({
           <Input
             autoFocus
             data-t="ext-text"
-            aria-label="链接、命令或配置"
-            placeholder="粘贴 GitHub 链接、命令或配置"
+            aria-label={t('drawer.addTool.inputAria')}
+            placeholder={t('drawer.addTool.inputPlaceholder')}
             value={text}
             onChange={(e) => {
               setText(e.target.value);
@@ -499,47 +545,47 @@ export function AddToolDrawer({
             }}
           />
           <Button type="submit" data-t="ext-find" variant={found ? 'secondary' : undefined} disabled={!text.trim() || busy !== null}>
-            识别
+            {t('drawer.addTool.detect')}
           </Button>
         </form>
       )}
 
       {problem && usable.length === 0 ? <Notice tone="danger">{problem}</Notice> : null}
 
-      {snapshot.extReady.length < 2 ? <IndexState snapshot={snapshot} what="插件" onSyncIndex={onSyncIndex} /> : null}
+      {snapshot.extReady.length < 2 ? <IndexState snapshot={snapshot} what={t('pluginGate.subject.plugin')} onSyncIndex={onSyncIndex} /> : null}
 
       {!found && busy !== 'look' && paths.length === 0 ? (
         isRemote ? (
           <div className="rounded-xl border border-dashed border-input px-6 py-7 text-center text-[13px] text-muted-foreground">
-            远程网关模式仅支持粘贴 GitHub 链接或 JSON 配置识别工具
+            {t('drawer.addTool.remoteHint')}
           </div>
         ) : (
           <div className="grid place-items-center gap-3 rounded-xl border border-dashed border-input px-6 py-8 text-center">
-            <span className="font-medium">或拖放文件、文件夹、压缩包到此处</span>
+            <span className="font-medium">{t('drawer.addTool.dropHeading')}</span>
             <div className="flex gap-2">
               <Button size="sm" variant="secondary" data-t="pick-file" onClick={() => void bridge.pick(false).then((p) => p.length > 0 && look('', p))}>
                 <FileIcon />
-                选择文件
+                {t('drawer.addTool.pickFile')}
               </Button>
               <Button size="sm" variant="secondary" data-t="pick-folder" onClick={() => void bridge.pick(true).then((p) => p.length > 0 && look('', p))}>
                 <FolderIcon />
-                选择文件夹
+                {t('drawer.addTool.pickFolder')}
               </Button>
             </div>
             <span className="text-[12.5px] leading-5 text-muted-foreground">
-              技能：文件夹、.zip、.skill
+              {t('drawer.addTool.dropSkillsHint')}
               <br />
-              MCP：.mcpb、.json 配置、.py 和 .js 脚本
+              {t('drawer.addTool.dropMcpHint')}
             </span>
           </div>
         )
       ) : null}
 
-      {busy === 'look' ? <Waiting label="正在识别" tall /> : null}
+      {busy === 'look' ? <Waiting label={t('drawer.addTool.detecting')} tall /> : null}
 
       {found && usable.length > 0 ? (
         <section>
-          <Sub>启用范围</Sub>
+          <Sub>{t('drawer.tool.scope')}</Sub>
           {!isRemote && agents.length > 0 ? (
             <AgentGrid
               agents={agents}
@@ -549,7 +595,7 @@ export function AddToolDrawer({
             />
           ) : (
             <p className="py-2 text-[13px] text-muted-foreground">
-              {isRemote ? '远程网关模式仅入库工具，切回本机后再分配给 Agent' : '尚未启用 Agent，可先添加，稍后再分配'}
+              {isRemote ? t('drawer.addTool.remoteScopeHint') : t('drawer.addTool.noActiveAgents')}
             </p>
           )}
         </section>
@@ -561,9 +607,7 @@ export function AddToolDrawer({
             <RiskNotice key={r.name + r.text} risk={r} />
           ))}
           {runsHere ? (
-            <Notice tone="warn">
-              本地 MCP 服务器可以运行命令并访问文件，不受 ZenPie 限制，请仅添加来源可信的服务器
-            </Notice>
+            <Notice tone="warn">{t('drawer.addTool.localMcpWarning')}</Notice>
           ) : null}
         </div>
       ) : null}
@@ -571,7 +615,7 @@ export function AddToolDrawer({
       {found ? (
         <section>
           <div className="flex items-end justify-between">
-            <Sub>{items.length > 1 ? `识别到 ${items.length} 项` : '识别结果'}</Sub>
+            <Sub>{items.length > 1 ? t('drawer.addTool.foundCount', { count: items.length }) : t('drawer.addTool.foundSingle')}</Sub>
             {visibleUsable.length > 1 ? (
               <Button
                 variant="ghost"
@@ -588,19 +632,35 @@ export function AddToolDrawer({
                   })
                 }
               >
-                {q ? (allVisibleChosen ? '取消搜索结果' : '全选搜索结果') : allVisibleChosen ? '全不选' : '全选'}
+                {q
+                  ? allVisibleChosen
+                    ? t('drawer.addTool.deselectFiltered')
+                    : t('drawer.addTool.selectFiltered')
+                  : allVisibleChosen
+                    ? t('drawer.addTool.deselectAll')
+                    : t('drawer.addTool.selectAll')}
               </Button>
             ) : null}
           </div>
           {hiddenChosenCount > 0 ? (
-            <p className="pb-1 text-[12px] text-muted-foreground">另有 {hiddenChosenCount} 项已选但被筛选隐藏</p>
+            <p className="pb-1 text-[12px] text-muted-foreground">
+              {plural(hiddenChosenCount, {
+                one: 'drawer.addTool.hiddenSelectedOne',
+                other: 'drawer.addTool.hiddenSelectedOther',
+              })}
+            </p>
           ) : null}
           {items.length > MANY ? (
             <Input.Group size="sm" className="mb-1">
               <Input.Addon>
                 <SearchIcon className="size-4" />
               </Input.Addon>
-              <Input placeholder="搜索" aria-label="搜索找到的工具" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <Input
+                placeholder={t('common.search')}
+                aria-label={t('drawer.addTool.searchFoundAria')}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
             </Input.Group>
           ) : null}
           {items.map((item, i) =>
@@ -629,7 +689,7 @@ export function AddToolDrawer({
           {found.repository ? (
             <p className="flex items-start gap-1.5 pt-3 text-[12.5px] leading-5 text-muted-foreground">
               <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-              风险提示来自 skills.sh 的公开检查，仅供参考，查询时会向其发送仓库名 {found.repository} 与技能名称
+              {t('drawer.addTool.skillsShDisclaimer', { repo: found.repository })}
             </p>
           ) : null}
         </section>

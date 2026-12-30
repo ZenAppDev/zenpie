@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use deser::{Deserialize, Serialize};
 
+use crate::i18n::{HostKey, LocalePreference, host_f};
 use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::Palette;
 use crate::tokens::{
@@ -61,6 +62,9 @@ pub struct DesktopPrefs {
 
     #[deser(default)]
     pub appearance_mode: AppearanceMode,
+
+    #[deser(default)]
+    pub locale: LocalePreference,
 
     #[deser(default = default_text_scale())]
     pub text_scale: f32,
@@ -146,6 +150,7 @@ impl Default for DesktopPrefs {
             schema_version: CURRENT_PREFS_SCHEMA,
             theme_preset: ThemePreset::GoogleBlue,
             appearance_mode: AppearanceMode::Light,
+            locale: LocalePreference::System,
             text_scale: DEFAULT_TEXT_SCALE,
             close_to_tray: true,
             reduce_motion: false,
@@ -317,8 +322,10 @@ impl DesktopPrefs {
         let mut copy = self.clone();
         copy.schema_version = CURRENT_PREFS_SCHEMA;
         copy.text_scale = clamp_text_scale(copy.text_scale);
-        let bytes = zenpie_x::json::to_vec_pretty(&copy)
-            .map_err(|e| std::io::Error::other(format!("序列化 desktop.json 失败：{e}")))?;
+        let bytes = zenpie_x::json::to_vec_pretty(&copy).map_err(|e| {
+            let detail = e.to_string();
+            std::io::Error::other(host_f(HostKey::PrefsSerializeFailed, &[("detail", &detail)]))
+        })?;
         zenpie_x::atomic_write(&config_dir.join(DESKTOP_PREFS_FILE), &bytes)
     }
 

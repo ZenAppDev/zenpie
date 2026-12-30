@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::Value;
+use zenpie_gui_model::i18n::{HostKey, host_f, host_t};
 use zenpie_gui_model::matrix::paste::{ParsedMcpSecret, ParsedMcpServerItem};
 use zenpie_x::tmp::TempDir;
 
@@ -173,7 +174,10 @@ pub fn keep(bundle: &Bundle, dir: &Path) -> Result<(), String> {
     if bundle.dir == dir {
         return Ok(());
     }
-    let failed = |e: std::io::Error| format!("无法保存此 MCP：{e}");
+    let failed = |e: std::io::Error| {
+        let detail = e.to_string();
+        host_f(HostKey::AddBundleSaveFailed, &[("detail", &detail)])
+    };
     std::fs::create_dir_all(dir.parent().unwrap_or(dir)).map_err(failed)?;
     std::fs::rename(&bundle.dir, dir).map_err(failed)?;
     make_runnable(dir, bundle.program_in(dir));
@@ -209,7 +213,7 @@ fn validate_uv_entry_point(entry_point: &str) -> Result<&str, String> {
             )
         })
     {
-        return Err("MCP 扩展包的 uv entry_point 不合法".into());
+        return Err(host_t(HostKey::AddBundleInvalidUvEntry).into());
     }
     Ok(trimmed)
 }
@@ -250,8 +254,10 @@ impl Bundle {
         if !is_bundle {
             return Ok(None);
         }
-        let manifest: Manifest = serde_json::from_str(&text)
-            .map_err(|e| format!("MCP 扩展包的 manifest.json 有误：{e}"))?;
+        let manifest: Manifest = serde_json::from_str(&text).map_err(|e| {
+            let detail = e.to_string();
+            host_f(HostKey::AddBundleInvalidManifest, &[("detail", &detail)])
+        })?;
         Self::from_manifest(manifest, dir, unpacked).map(Some)
     }
 
@@ -279,7 +285,7 @@ impl Bundle {
                     platform_overrides: BTreeMap::new(),
                 }
             }
-            None => return Err("MCP 扩展包未声明启动命令".into()),
+            None => return Err(host_t(HostKey::AddBundleMissingCommand).into()),
         };
         let (mut command, mut args, mut env) = (start.command, start.args, start.env);
         let mut overrides = start.platform_overrides;
@@ -309,7 +315,13 @@ impl Bundle {
                     note: t.description,
                 })
                 .collect(),
-            blocked: (!fits).then(|| format!("仅支持 {}", named.join("、"))),
+            blocked: (!fits).then(|| {
+                let platforms = named.join(host_t(HostKey::AddBundlePlatformSep));
+                host_f(
+                    HostKey::AddBundlePlatformsOnly,
+                    &[("platforms", &platforms)],
+                )
+            }),
         })
     }
 
@@ -346,7 +358,7 @@ impl Bundle {
         let mut env = Vec::new();
         for (name, value) in &self.env {
             if zenpie_x::process::is_dangerous_child_env_var(name) {
-                return Err(format!("禁止配置不安全的环境变量 `{name}`"));
+                return Err(host_f(HostKey::AddBundleDangerousEnv, &[("name", name)]));
             }
             if let Some(expanded) = expand(value).filter(|v| !v.is_empty()) {
                 env.push(ParsedMcpSecret {
@@ -362,7 +374,8 @@ impl Bundle {
             label: self.name.clone(),
             transport: "stdio".into(),
             url: String::new(),
-            command: expand(&self.command).ok_or("启动命令中有未填写的内容")?,
+            command: expand(&self.command)
+                .ok_or_else(|| host_t(HostKey::AddBundleIncompleteCommand).to_string())?,
             args,
             secrets: env,
         })
@@ -378,10 +391,16 @@ impl Bundle {
                 one => word_of(one).into_iter().collect(),
             };
             if words.is_empty() && field.required {
-                return Err(format!("请填写“{}”", field.label));
+                return Err(host_f(
+                    HostKey::AddBundleRequiredField,
+                    &[("label", &field.label)],
+                ));
             }
             if field.kind == "number" && words.iter().any(|w| w.parse::<f64>().is_err()) {
-                return Err(format!("“{}”须为数字", field.label));
+                return Err(host_f(
+                    HostKey::AddBundleNumberField,
+                    &[("label", &field.label)],
+                ));
             }
             if !words.is_empty() {
                 out.insert(field.name.clone(), words);

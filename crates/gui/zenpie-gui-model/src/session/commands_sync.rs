@@ -18,6 +18,7 @@ use super::views::{
 use super::worker::{ActiveGateway, WorkspaceRuntime};
 use super::{Command, LogSource, Update};
 use crate::client::AdminClient;
+use crate::i18n::{HostKey, Locale, current_locale, host_f, host_t};
 use crate::local_gateway::{inspect_gateway_cli, install_gateway_cli, uninstall_gateway_cli};
 
 async fn refresh_after_remote_sync(
@@ -46,10 +47,16 @@ fn format_pending_sync_plugins_notice(pending: &[String]) -> Option<String> {
     if ids.is_empty() {
         return None;
     }
-    Some(format!(
-        "同步发现 {} 个待手动预览确认的插件（不会自动安装或授权）：{}",
-        ids.len(),
-        ids.join("、")
+    let count = ids.len().to_string();
+    let sep = if current_locale() == Locale::ZhCn {
+        "、"
+    } else {
+        ", "
+    };
+    let names = ids.join(sep);
+    Some(host_f(
+        HostKey::SyncPendingPlugins,
+        &[("count", &count), ("names", &names)],
     ))
 }
 
@@ -80,7 +87,14 @@ async fn run_external_cleanup(
             spawn_external_skills_scan(admin, tx);
             send_notice(tx, on_ok(val, label));
         }
-        Err(e) => send_err(tx, format!("{err_prefix}：{e}")),
+        Err(e) => {
+            let colon = if current_locale() == Locale::ZhCn {
+                "："
+            } else {
+                ": "
+            };
+            send_err(tx, format!("{err_prefix}{colon}{e}"));
+        }
     }
 }
 
@@ -119,13 +133,16 @@ pub async fn dispatch_sync_and_io_command(
             let dir = rt.dirs.logs.clone();
             let res = tokio::task::spawn_blocking(move || open_directory_in_explorer(&dir))
                 .await
-                .map_err(|e| format!("打开日志目录任务异常：{e}"))
+                .map_err(|e| {
+                    let detail = e.to_string();
+                    host_f(HostKey::SyncOpenLogsTaskError, &[("detail", &detail)])
+                })
                 .and_then(|r| r);
             match res {
-                Ok(()) => send_notice(
-                    tx,
-                    format!("已打开本机日志目录：{}", rt.dirs.logs.display()),
-                ),
+                Ok(()) => {
+                    let dir = rt.dirs.logs.display().to_string();
+                    send_notice(tx, host_f(HostKey::SyncOpenedLogsDir, &[("dir", &dir)]));
+                }
                 Err(e) => send_err(tx, e),
             }
         }
@@ -149,7 +166,10 @@ pub async fn dispatch_sync_and_io_command(
                 install_gateway_cli(&dirs, explicit.as_deref())
             })
             .await
-            .map_err(|e| format!("安装命令行工具任务异常：{e}"))
+            .map_err(|e| {
+                let detail = e.to_string();
+                host_f(HostKey::SyncCliInstallTaskError, &[("detail", &detail)])
+            })
             .and_then(|r| r);
             match res {
                 Ok(info) => {
@@ -159,16 +179,19 @@ pub async fn dispatch_sync_and_io_command(
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| "PATH".to_string());
                     let _ = tx.send(Update::CliInstallInfo(info));
-                    let msg = if cfg!(target_os = "windows") {
-                        format!("已将 {target} 添加到用户 PATH，重新打开终端即可运行 zenpie")
-                    } else {
-                        format!("已安装命令行工具：{target}")
-                    };
+                    let msg = host_f(
+                        if cfg!(target_os = "windows") {
+                            HostKey::SyncCliInstalledPath
+                        } else {
+                            HostKey::SyncCliInstalled
+                        },
+                        &[("target", &target)],
+                    );
                     send_notice(tx, msg);
                 }
                 Err(e) => {
                     refresh_cli_info(rt, tx).await;
-                    send_err(tx, format!("安装命令行工具失败：{e}"));
+                    send_err(tx, host_f(HostKey::SyncCliInstallFailed, &[("detail", &e)]));
                 }
             }
             let _ = tx.send(Update::CliInstallBusy(false));
@@ -181,23 +204,29 @@ pub async fn dispatch_sync_and_io_command(
                 uninstall_gateway_cli(&dirs, explicit.as_deref())
             })
             .await
-            .map_err(|e| format!("卸载命令行工具任务异常：{e}"))
+            .map_err(|e| {
+                let detail = e.to_string();
+                host_f(HostKey::SyncCliUninstallTaskError, &[("detail", &detail)])
+            })
             .and_then(|r| r);
             match res {
                 Ok(info) => {
                     let _ = tx.send(Update::CliInstallInfo(info));
                     send_notice(
                         tx,
-                        if cfg!(target_os = "windows") {
-                            "已从用户 PATH 移除 ZenPie 命令行目录"
+                        host_t(if cfg!(target_os = "windows") {
+                            HostKey::SyncCliUninstalledPath
                         } else {
-                            "已卸载 zenpie 命令行软链"
-                        },
+                            HostKey::SyncCliUninstalledLink
+                        }),
                     );
                 }
                 Err(e) => {
                     refresh_cli_info(rt, tx).await;
-                    send_err(tx, format!("卸载命令行工具失败：{e}"));
+                    send_err(
+                        tx,
+                        host_f(HostKey::SyncCliUninstallFailed, &[("detail", &e)]),
+                    );
                 }
             }
             let _ = tx.send(Update::CliInstallBusy(false));
@@ -215,18 +244,15 @@ pub async fn dispatch_sync_and_io_command(
             };
             match admin.sync_fetch().await {
                 Ok(st) => {
+                    let pull = st.remote_ahead.len().to_string();
+                    let push = st.local_ahead.len().to_string();
                     let msg = if st.conflicts.is_empty() {
-                        format!(
-                            "检查完成：待拉取 {} 项，待推送 {} 项",
-                            st.remote_ahead.len(),
-                            st.local_ahead.len()
-                        )
+                        host_f(HostKey::SyncFetchDone, &[("pull", &pull), ("push", &push)])
                     } else {
-                        format!(
-                            "检查完成：待拉取 {} 项，待推送 {} 项，冲突 {} 项",
-                            st.remote_ahead.len(),
-                            st.local_ahead.len(),
-                            st.conflicts.len()
+                        let conflicts = st.conflicts.len().to_string();
+                        host_f(
+                            HostKey::SyncFetchDoneConflicts,
+                            &[("pull", &pull), ("push", &push), ("conflicts", &conflicts)],
                         )
                     };
                     let _ = tx.send(Update::Sync(st));
@@ -242,11 +268,14 @@ pub async fn dispatch_sync_and_io_command(
             match gw.admin.sync_pull(apply).await {
                 Ok(res) => {
                     let msg = if !res.conflicts.is_empty() {
-                        format!("拉取已暂停：发现 {} 项配置冲突", res.conflicts.len())
+                        let count = res.conflicts.len().to_string();
+                        host_f(HostKey::SyncPullPausedConflicts, &[("count", &count)])
                     } else if res.applied {
-                        format!("已应用 {} 项远程配置变更", res.applied_files.len())
+                        let count = res.applied_files.len().to_string();
+                        host_f(HostKey::SyncPullApplied, &[("count", &count)])
                     } else {
-                        format!("预览：有 {} 项待拉取变更", res.remote_ahead.len())
+                        let count = res.remote_ahead.len().to_string();
+                        host_f(HostKey::SyncPullPreview, &[("count", &count)])
                     };
                     send_notice(tx, msg);
                     if res.applied {
@@ -268,13 +297,21 @@ pub async fn dispatch_sync_and_io_command(
                     let pulled = res.auto_merged_remote_files.len();
                     let pushed = res.pushed_files.len();
                     let msg = if !res.conflicts.is_empty() {
-                        format!("同步已暂停：发现 {} 项配置冲突", res.conflicts.len())
+                        let count = res.conflicts.len().to_string();
+                        host_f(HostKey::SyncPushPausedConflicts, &[("count", &count)])
                     } else {
+                        let pushed_s = pushed.to_string();
+                        let pulled_s = pulled.to_string();
                         match (res.pushed, pulled) {
-                            (true, 0) => format!("已推送 {pushed} 项配置变更"),
-                            (true, y) => format!("已完成同步：推送 {pushed} 项，拉取 {y} 项"),
-                            (false, y) if y > 0 => format!("已自动拉取 {y} 项远程配置变更"),
-                            _ => "当前与远程仓库已同步".into(),
+                            (true, 0) => host_f(HostKey::SyncPushOnly, &[("pushed", &pushed_s)]),
+                            (true, _) => host_f(
+                                HostKey::SyncPushAndPull,
+                                &[("pushed", &pushed_s), ("pulled", &pulled_s)],
+                            ),
+                            (false, y) if y > 0 => {
+                                host_f(HostKey::SyncPulledAuto, &[("pulled", &pulled_s)])
+                            }
+                            _ => host_t(HostKey::SyncUpToDate).into(),
                         }
                     };
                     send_notice(tx, msg);
@@ -300,7 +337,7 @@ pub async fn dispatch_sync_and_io_command(
             match admin.sync_resolve(&path, choice).await {
                 Ok(st) => {
                     let _ = tx.send(Update::Sync(st));
-                    send_notice(tx, format!("已解决冲突：{path}"));
+                    send_notice(tx, host_f(HostKey::SyncConflictResolved, &[("path", &path)]));
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -314,7 +351,7 @@ pub async fn dispatch_sync_and_io_command(
                     if let Some(phrase) = resp.generated_sync_key {
                         let _ = tx.send(Update::GeneratedSyncKey(phrase));
                     }
-                    send_notice(tx, "备份与同步配置已保存");
+                    send_notice(tx, host_t(HostKey::SyncConfigSaved));
                     if let Ok(st) = admin.sync_status().await {
                         let _ = tx.send(Update::Sync(st));
                     }
@@ -324,7 +361,7 @@ pub async fn dispatch_sync_and_io_command(
         }
         Command::SyncTestConnection { request, reply } => {
             let Some(admin) = rt.active_admin().cloned() else {
-                let _ = reply.send(Err("尚未连接到任何 ZenPie 服务".into()));
+                let _ = reply.send(Err(host_t(HostKey::SessionNoServiceConnected).into()));
                 rt.wake_ui();
                 return CommandFlow::Continue;
             };
@@ -346,26 +383,29 @@ pub async fn dispatch_sync_and_io_command(
                     .and_then(|snap| {
                         zenpie_x::json::to_string_pretty(&snap).map_err(|e| e.to_string())
                     }),
-                None => Err("尚未连接到任何 ZenPie 服务".into()),
+                None => Err(host_t(HostKey::SessionNoServiceConnected).into()),
             };
             let _ = reply.send(out);
             rt.wake_ui();
         }
         Command::SyncImportSnapshot { json, reply } => {
             let Some(gw) = rt.active_gateway().cloned() else {
-                let _ = reply.send(Err("尚未连接到任何 ZenPie 服务".into()));
+                let _ = reply.send(Err(host_t(HostKey::SessionNoServiceConnected).into()));
                 rt.wake_ui();
                 return CommandFlow::Continue;
             };
-            let parsed = zenpie_x::json::from_str::<SyncGatewaySnapshot>(&json)
-                .map_err(|e| format!("配置快照 JSON 格式无效：{e}"));
+            let parsed = zenpie_x::json::from_str::<SyncGatewaySnapshot>(&json).map_err(|e| {
+                let detail = e.to_string();
+                host_f(HostKey::SyncSnapshotInvalidJson, &[("detail", &detail)])
+            });
             let out = match parsed {
                 Ok(snap) => match gw.admin.sync_import(&snap).await {
                     Ok(res) => {
-                        let msg = format!(
-                            "已导入 {} 个配置项（同步加密密钥 {} 条）",
-                            res.applied_files.len(),
-                            res.imported_secrets
+                        let items = res.applied_files.len().to_string();
+                        let secrets = res.imported_secrets.to_string();
+                        let msg = host_f(
+                            HostKey::SyncSnapshotImported,
+                            &[("items", &items), ("secrets", &secrets)],
                         );
                         install_and_notify_pending(&gw.admin, tx, &res.pending_install_plugins)
                             .await;
@@ -388,9 +428,15 @@ pub async fn dispatch_sync_and_io_command(
             match admin.put_router_config(&cfg).await {
                 Ok(_) => {
                     push_runtime_views(&admin, tx).await;
-                    send_notice(tx, "模型路线与默认模型已保存");
+                    send_notice(tx, host_t(HostKey::SyncRoutesSaved));
                 }
-                Err(e) => send_err(tx, format!("保存模型路线配置失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::SyncRoutesSaveFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         Command::UpdateProviderModelsSelection(req) => {
@@ -401,9 +447,15 @@ pub async fn dispatch_sync_and_io_command(
                 Ok(resp) => {
                     let _ = tx.send(Update::ProviderModels(resp));
                     push_runtime_views(&admin, tx).await;
-                    send_notice(tx, "已更新模型开关");
+                    send_notice(tx, host_t(HostKey::SyncModelTogglesUpdated));
                 }
-                Err(e) => send_err(tx, format!("更新模型开关失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::SyncModelTogglesFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         Command::UpdateProviderCustomModels(req) => {
@@ -414,9 +466,15 @@ pub async fn dispatch_sync_and_io_command(
                 Ok(resp) => {
                     let _ = tx.send(Update::ProviderModels(resp));
                     push_runtime_views(&admin, tx).await;
-                    send_notice(tx, "已更新自定义模型列表");
+                    send_notice(tx, host_t(HostKey::SyncCustomModelsUpdated));
                 }
-                Err(e) => send_err(tx, format!("更新自定义模型列表失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::SyncCustomModelsFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         Command::SaveModelPolicy(policy) => {
@@ -432,24 +490,37 @@ pub async fn dispatch_sync_and_io_command(
             let mut policy = match admin.web_search_policy().await {
                 Ok(p) => p,
                 Err(e) => {
-                    send_err(tx, format!("读取联网搜索策略失败：{e}"));
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::SyncWebSearchLoadFailed, &[("detail", &detail)]),
+                    );
                     return CommandFlow::Continue;
                 }
             };
             policy.mode = mode;
             match admin.put_web_search_policy(&policy).await {
                 Ok(saved) => {
-                    let label = match saved.mode {
-                        WebSearchMode::NativeOnly => "仅使用模型自带搜索",
-                        WebSearchMode::Emulate => "使用搜索工具",
-                        WebSearchMode::Off => "关闭",
-                        _ => "自动",
-                    };
+                    let label = host_t(match saved.mode {
+                        WebSearchMode::NativeOnly => HostKey::SyncWebSearchNativeOnly,
+                        WebSearchMode::Emulate => HostKey::SyncWebSearchEmulate,
+                        WebSearchMode::Off => HostKey::SyncWebSearchOff,
+                        _ => HostKey::SyncWebSearchAuto,
+                    });
                     let _ = tx.send(Update::WebSearchPolicy(saved));
                     push_runtime_views(&admin, tx).await;
-                    send_notice(tx, format!("已将联网搜索模式设为「{label}」"));
+                    send_notice(
+                        tx,
+                        host_f(HostKey::SyncWebSearchSaved, &[("label", label)]),
+                    );
                 }
-                Err(e) => send_err(tx, format!("更新联网搜索模式失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::SyncWebSearchSaveFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         Command::LoadNetworkConfig => {
@@ -460,7 +531,13 @@ pub async fn dispatch_sync_and_io_command(
                 Ok(cfg) => {
                     let _ = tx.send(Update::NetworkConfig(cfg));
                 }
-                Err(e) => send_err(tx, format!("读取网络与代理配置失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::SyncNetworkLoadFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         Command::SaveNetworkConfig(cfg) => {
@@ -470,9 +547,15 @@ pub async fn dispatch_sync_and_io_command(
             match admin.put_network_config(&cfg).await {
                 Ok(saved) => {
                     let _ = tx.send(Update::NetworkConfig(saved));
-                    send_notice(tx, "已保存网络与代理配置并立即生效");
+                    send_notice(tx, host_t(HostKey::SyncNetworkSaved));
                 }
-                Err(e) => send_err(tx, format!("保存网络与代理配置失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::SyncNetworkSaveFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         Command::SetProviderProtocol(req) => {
@@ -485,11 +568,17 @@ pub async fn dispatch_sync_and_io_command(
                         .protocol
                         .as_deref()
                         .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("auto"))
-                        .unwrap_or("自动匹配");
-                    send_notice(tx, format!("已更新上游协议：{label}"));
+                        .unwrap_or_else(|| host_t(HostKey::SyncUpstreamAuto));
+                    send_notice(tx, host_f(HostKey::SyncUpstreamSaved, &[("label", label)]));
                     push_runtime_views(&admin, tx).await;
                 }
-                Err(e) => send_err(tx, format!("更新上游协议失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::SyncUpstreamSaveFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         Command::TestNetworkProxy {
@@ -512,11 +601,13 @@ pub async fn dispatch_sync_and_io_command(
                 };
                 match t_admin.test_network_proxy(&req).await {
                     Ok(res) => {
+                        let status = res.status.to_string();
+                        let ms = res.latency_ms.to_string();
                         send_notice(
                             &t_tx,
-                            format!(
-                                "代理连通测试成功：HTTP {}（{}ms · {}）",
-                                res.status, res.latency_ms, res.source
+                            host_f(
+                                HostKey::SyncProxyTestOk,
+                                &[("status", &status), ("ms", &ms), ("mode", &res.source)],
                             ),
                         );
                         let _ = t_tx.send(Update::NetworkTestResult(Ok(res)));
@@ -524,7 +615,10 @@ pub async fn dispatch_sync_and_io_command(
                     Err(e) => {
                         let msg = e.to_string();
                         let _ = t_tx.send(Update::NetworkTestResult(Err(msg.clone())));
-                        send_err(&t_tx, format!("代理连通测试失败：{msg}"));
+                        send_err(
+                            &t_tx,
+                            host_f(HostKey::SyncProxyTestFailed, &[("detail", &msg)]),
+                        );
                     }
                 }
                 let _ = t_tx.send(Update::NetworkTesting(false));
@@ -543,7 +637,7 @@ pub async fn dispatch_sync_and_io_command(
         }
         Command::UpdateSkillsSafe => {
             let Some(admin) = rt.local_admin.clone() else {
-                send_err(tx, "本地服务未连接，无法检查本地技能更新");
+                send_err(tx, host_t(HostKey::SyncSkillsLocalDisconnected));
                 return CommandFlow::Continue;
             };
             let matrix = rt
@@ -554,7 +648,7 @@ pub async fn dispatch_sync_and_io_command(
                 .skills_update_in_flight
                 .swap(true, std::sync::atomic::Ordering::AcqRel)
             {
-                send_notice(tx, "正在检查技能更新，请稍候…");
+                send_notice(tx, host_t(HostKey::SyncSkillsChecking));
             } else {
                 let flag = Arc::clone(&rt.skills_update_in_flight);
                 let is_local = rt.active_workspace.is_local();
@@ -582,27 +676,54 @@ pub async fn dispatch_sync_and_io_command(
                                 spawn_external_skills_scan(&admin, &tx);
                             }
                             let msg = match (bound, updated, review, failed) {
-                                (0, 0, 0, 0) => "所有技能均已是最新版本".into(),
+                                (0, 0, 0, 0) => host_t(HostKey::SyncSkillsAllUpToDate).into(),
                                 _ => {
                                     let mut parts = Vec::new();
                                     if bound > 0 {
-                                        parts.push(format!("已关联 {bound} 个 Git 技能"));
+                                        let count = bound.to_string();
+                                        parts.push(host_f(
+                                            HostKey::SyncSkillsBound,
+                                            &[("count", &count)],
+                                        ));
                                     }
                                     if updated > 0 {
-                                        parts.push(format!("已更新 {updated} 个技能"));
+                                        let count = updated.to_string();
+                                        parts.push(host_f(
+                                            HostKey::SyncSkillsUpdated,
+                                            &[("count", &count)],
+                                        ));
                                     }
                                     if review > 0 {
-                                        parts.push(format!("{review} 个更新需手动审阅"));
+                                        let count = review.to_string();
+                                        parts.push(host_f(
+                                            HostKey::SyncSkillsNeedReview,
+                                            &[("count", &count)],
+                                        ));
                                     }
                                     if failed > 0 {
-                                        parts.push(format!("{failed} 个检查失败"));
+                                        let count = failed.to_string();
+                                        parts.push(host_f(
+                                            HostKey::SyncSkillsCheckFailedCount,
+                                            &[("count", &count)],
+                                        ));
                                     }
-                                    parts.join("，")
+                                    let sep = if current_locale() == Locale::ZhCn {
+                                        "，"
+                                    } else {
+                                        ", "
+                                    };
+                                    parts.join(sep)
                                 }
                             };
                             send_notice(&tx, msg);
                         }
-                        Err(e) => send_err(&tx, format!("检查技能更新失败：{e}")),
+                        Err(e) => {
+                            let detail = e.to_string();
+                            send_err(
+                                &tx,
+                                host_f(HostKey::SyncSkillsCheckFailed, &[("detail", &detail)]),
+                            );
+                        }
                     }
                 });
             }
@@ -615,7 +736,7 @@ pub async fn dispatch_sync_and_io_command(
         }
         Command::ImportSkillFiles { request, reply } => {
             let Some(gw) = rt.active_gateway().cloned() else {
-                let _ = reply.send(Err("尚未连接到任何 ZenPie 服务".into()));
+                let _ = reply.send(Err(host_t(HostKey::SessionNoServiceConnected).into()));
                 return CommandFlow::Continue;
             };
             let is_local = rt.active_workspace.is_local();
@@ -630,10 +751,10 @@ pub async fn dispatch_sync_and_io_command(
             run_external_cleanup(
                 &admin,
                 tx,
-                "清理失效链接失败",
+                host_t(HostKey::SyncCleanupBrokenLinkFailed),
                 ExternalSkillCleanupRequest::RemoveBrokenLink { path },
                 &display,
-                |_, d| format!("已清理失效技能链接：{d}"),
+                |_, d| host_f(HostKey::SyncCleanedBrokenLink, &[("detail", d)]),
             )
             .await;
         }
@@ -645,10 +766,10 @@ pub async fn dispatch_sync_and_io_command(
             run_external_cleanup(
                 &admin,
                 tx,
-                "删除无效目录失败",
+                host_t(HostKey::SyncDeleteInvalidDirFailed),
                 ExternalSkillCleanupRequest::RemoveInvalidLocal { path },
                 &display,
-                |_, d| format!("已删除无效技能目录：{d}"),
+                |_, d| host_f(HostKey::SyncDeletedInvalidDir, &[("detail", d)]),
             )
             .await;
         }
@@ -657,7 +778,7 @@ pub async fn dispatch_sync_and_io_command(
                 return CommandFlow::Continue;
             };
             let label = name.clone();
-            let err_prefix = format!("删除未纳管技能「{name}」失败");
+            let err_prefix = host_f(HostKey::SyncDeleteUnmanagedFailed, &[("name", &name)]);
             run_external_cleanup(
                 &admin,
                 tx,
@@ -670,9 +791,13 @@ pub async fn dispatch_sync_and_io_command(
                         .and_then(zenpie_x::json::Value::as_u64)
                         .unwrap_or(1);
                     if count > 1 {
-                        format!("已删除未纳管技能「{l}」（清理 {count} 处路径）")
+                        let count_s = count.to_string();
+                        host_f(
+                            HostKey::SyncDeletedUnmanagedCount,
+                            &[("label", l), ("count", &count_s)],
+                        )
                     } else {
-                        format!("已删除未纳管技能「{l}」")
+                        host_f(HostKey::SyncDeletedUnmanaged, &[("label", l)])
                     }
                 },
             )
@@ -686,7 +811,7 @@ pub async fn dispatch_sync_and_io_command(
             reply,
         } => {
             let Some(gw) = rt.active_gateway().cloned() else {
-                let _ = reply.send(Err("尚未连接到任何 ZenPie 服务".into()));
+                let _ = reply.send(Err(host_t(HostKey::SessionNoServiceConnected).into()));
                 rt.wake_ui();
                 return CommandFlow::Continue;
             };
@@ -720,12 +845,12 @@ pub async fn dispatch_sync_and_io_command(
             reply,
         } => {
             if !rt.active_workspace.is_local() {
-                let _ = reply.send(Err("仅支持在本机工作区探测本机客户端凭据".into()));
+                let _ = reply.send(Err(host_t(HostKey::SyncProbeLocalImportLocalOnly).into()));
                 rt.wake_ui();
                 return CommandFlow::Continue;
             }
             let Some(admin) = rt.active_admin().cloned() else {
-                let _ = reply.send(Err("尚未连接到任何 ZenPie 服务".into()));
+                let _ = reply.send(Err(host_t(HostKey::SessionNoServiceConnected).into()));
                 rt.wake_ui();
                 return CommandFlow::Continue;
             };
@@ -788,7 +913,7 @@ fn dispatch_load_log_tail(
         LogSource::Gateway => {
             let Some(admin) = rt.active_admin().cloned() else {
                 let _ = l_tx.send(Update::LogTailLoading(false));
-                send_err(&l_tx, "尚未连接到服务，无法读取服务日志");
+                send_err(&l_tx, host_t(HostKey::SyncGwLogsDisconnected));
                 return;
             };
             tokio::spawn(async move {
@@ -800,7 +925,16 @@ fn dispatch_load_log_tail(
                             content: resp.content,
                         });
                     }
-                    Err(e) => send_err(&l_tx, format!("读取服务日志文件「{file}」失败：{e}")),
+                    Err(e) => {
+                        let detail = e.to_string();
+                        send_err(
+                            &l_tx,
+                            host_f(
+                                HostKey::SyncReadGwLogFailed,
+                                &[("file", &file), ("detail", &detail)],
+                            ),
+                        );
+                    }
                 }
                 let _ = l_tx.send(Update::LogTailLoading(false));
             });
@@ -822,7 +956,13 @@ fn dispatch_load_log_tail(
                             content,
                         });
                     }
-                    Err(e) => send_err(&l_tx, format!("读取客户端日志文件「{file}」失败：{e}")),
+                    Err(e) => send_err(
+                        &l_tx,
+                        host_f(
+                            HostKey::SyncReadGuiLogFailed,
+                            &[("file", &file), ("detail", &e)],
+                        ),
+                    ),
                 }
                 let _ = l_tx.send(Update::LogTailLoading(false));
             });
@@ -863,7 +1003,13 @@ async fn dispatch_clear_logs(
                         ),
                     );
                 }
-                Err(e) => send_err(tx, format!("清理服务日志失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::SyncClearGwLogsFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         LogSource::Gui => {
@@ -893,7 +1039,10 @@ async fn dispatch_clear_logs(
                         ),
                     );
                 }
-                Err(e) => send_err(tx, format!("清理客户端日志失败：{e}")),
+                Err(e) => send_err(
+                    tx,
+                    host_f(HostKey::SyncClearGuiLogsFailed, &[("detail", &e)]),
+                ),
             }
         }
     }
@@ -904,19 +1053,22 @@ pub(crate) async fn run_recreate_windows_shortcuts(tx: &UnboundedSender<Update>)
     let _ = tx.send(Update::WindowsShortcutsBusy(true));
     let res = tokio::task::spawn_blocking(crate::win_shortcuts::recreate_shortcuts)
         .await
-        .map_err(|e| format!("创建快捷方式任务异常：{e}"))
+        .map_err(|e| {
+            let detail = e.to_string();
+            host_f(HostKey::SyncShortcutsTaskError, &[("detail", &detail)])
+        })
         .and_then(|r| r);
     match res {
         Ok(info) => {
             let _ = tx.send(Update::WindowsShortcuts(info));
-            send_notice(tx, "已重新创建桌面与开始菜单快捷方式");
+            send_notice(tx, host_t(HostKey::SyncShortcutsRecreated));
         }
         Err(e) => {
             let info = tokio::task::spawn_blocking(crate::win_shortcuts::inspect)
                 .await
                 .unwrap_or_default();
             let _ = tx.send(Update::WindowsShortcuts(info));
-            send_err(tx, format!("创建快捷方式失败：{e}"));
+            send_err(tx, host_f(HostKey::SyncShortcutsFailed, &[("detail", &e)]));
         }
     }
     let _ = tx.send(Update::WindowsShortcutsBusy(false));
@@ -931,7 +1083,11 @@ async fn dispatch_save_model_policy(
     let saved = match gw.admin.put_model_policy(&policy).await {
         Ok(s) => s,
         Err(e) => {
-            send_err(tx, format!("保存模型与上下文策略失败：{e}"));
+            let detail = e.to_string();
+            send_err(
+                tx,
+                host_f(HostKey::SyncModelPolicyFailed, &[("detail", &detail)]),
+            );
             return;
         }
     };
@@ -954,10 +1110,7 @@ async fn dispatch_save_model_policy(
         let _ = tx.send(s);
     }
     push_runtime_views(&gw.admin, tx).await;
-    send_notice(
-        tx,
-        "已保存模型与上下文策略（已打开的 AI 工具会话请执行 /reload、重选 /model 或重启生效）",
-    );
+    send_notice(tx, host_t(HostKey::SyncModelPolicySaved));
 }
 
 async fn dispatch_adopt_external_skill(
@@ -972,23 +1125,31 @@ async fn dispatch_adopt_external_skill(
                 let _ = tx.send(s);
             }
             spawn_external_skills_scan(&gw.admin, tx);
-            let action_label = match mode {
-                zenpie_api::AdoptMode::MoveIntoManaged => "已挪入 ZenPie 共管",
-                zenpie_api::AdoptMode::CopyOnly => "已复制到 ZenPie 技能库",
-            };
-            let mut parts = vec![format!(
-                "技能「{}」{action_label}（{} 个文件）",
-                res.id, res.files_copied
+            let action = host_t(match mode {
+                zenpie_api::AdoptMode::MoveIntoManaged => HostKey::SyncAdoptMoved,
+                zenpie_api::AdoptMode::CopyOnly => HostKey::SyncAdoptCopied,
+            });
+            let files = res.files_copied.to_string();
+            let mut parts = vec![host_f(
+                HostKey::SyncAdoptDone,
+                &[("name", &res.id), ("action", action), ("files", &files)],
             )];
             if let Some(snap) = &res.snapshot_id {
-                parts.push(format!("原目录已备份快照 {snap}"));
+                parts.push(host_f(HostKey::SyncAdoptSnapshotBackup, &[("snap", snap)]));
             }
             if !res.warnings.is_empty() {
-                parts.push(format!("含 {} 条安全扫描提示", res.warnings.len()));
+                let count = res.warnings.len().to_string();
+                parts.push(host_f(
+                    HostKey::SyncAdoptSecurityWarnings,
+                    &[("count", &count)],
+                ));
             }
             send_notice(tx, parts.join(" · "));
         }
-        Err(e) => send_err(tx, format!("纳管外部技能失败：{e}")),
+        Err(e) => {
+            let detail = e.to_string();
+            send_err(tx, host_f(HostKey::SyncAdoptFailed, &[("detail", &detail)]));
+        }
     }
 }
 
@@ -1006,18 +1167,24 @@ async fn dispatch_import_skill_files(
             if is_local {
                 spawn_external_skills_scan(&gw.admin, tx);
             }
-            let mut parts = vec![format!(
-                "技能「{}」已复制到 ZenPie 技能库（{} 个文件）",
-                res.id, res.files_copied
+            let files = res.files_copied.to_string();
+            let mut parts = vec![host_f(
+                HostKey::SyncImportLocalSkillDone,
+                &[("name", &res.id), ("files", &files)],
             )];
             if !res.warnings.is_empty() {
-                parts.push(format!("含 {} 条安全扫描提示", res.warnings.len()));
+                let count = res.warnings.len().to_string();
+                parts.push(host_f(
+                    HostKey::SyncAdoptSecurityWarnings,
+                    &[("count", &count)],
+                ));
             }
             send_notice(tx, parts.join(" · "));
             Ok(())
         }
         Err(e) => {
-            let msg = format!("导入本地技能失败：{e}");
+            let detail = e.to_string();
+            let msg = host_f(HostKey::SyncImportLocalSkillFailed, &[("detail", &detail)]);
             send_err(tx, &msg);
             Err(msg)
         }
@@ -1080,12 +1247,35 @@ pub fn format_clear_logs_notice(
     truncated_files: usize,
 ) -> String {
     if freed_bytes == 0 && removed_files == 0 && truncated_files == 0 {
-        return "已清空实时日志，当前日志文件已为空".into();
+        return host_t(HostKey::SyncLogsAlreadyEmpty).into();
     }
     let size = crate::format::format_bytes(freed_bytes);
     match (removed_files, truncated_files) {
-        (0, t) => format!("已清理日志，释放 {size}（清空 {t} 个活跃日志文件）"),
-        (r, 0) => format!("已清理日志，释放 {size}（删除 {r} 个日志文件）"),
-        (r, t) => format!("已清理日志，释放 {size}（删除 {r} 个、清空 {t} 个日志文件）"),
+        (0, t) => {
+            let truncated = t.to_string();
+            host_f(
+                HostKey::SyncLogsTruncated,
+                &[("size", &size), ("truncated", &truncated)],
+            )
+        }
+        (r, 0) => {
+            let removed = r.to_string();
+            host_f(
+                HostKey::SyncLogsRemoved,
+                &[("size", &size), ("removed", &removed)],
+            )
+        }
+        (r, t) => {
+            let removed = r.to_string();
+            let truncated = t.to_string();
+            host_f(
+                HostKey::SyncLogsRemovedTruncated,
+                &[
+                    ("size", &size),
+                    ("removed", &removed),
+                    ("truncated", &truncated),
+                ],
+            )
+        }
     }
 }

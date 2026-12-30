@@ -9,6 +9,8 @@
 
 use std::collections::BTreeMap;
 
+use zenpie_gui_model::i18n::{Locale, TrayKey, is_singular, tray_fmt, tray_text};
+
 use crate::live::Live;
 use crate::snapshot::{
     UiInFlight, UiQuota, UiRemoteQuotaRow, UiSnapshot, UiTraceRow, UiVendorRow, now_unix_ms,
@@ -28,11 +30,11 @@ pub enum UsageRange {
 }
 
 impl UsageRange {
-    pub fn label(self) -> &'static str {
+    pub fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Today => "今日",
-            Self::Days7 => "近 7 天",
-            Self::Days30 => "近 30 天",
+            Self::Today => tray_text(locale, TrayKey::RangeToday),
+            Self::Days7 => tray_text(locale, TrayKey::RangeDays7),
+            Self::Days30 => tray_text(locale, TrayKey::RangeDays30),
         }
     }
 
@@ -135,23 +137,48 @@ pub struct TraySummary {
 
 impl TraySummary {
     pub fn from_live(live: &Live) -> Self {
-        Self::from_live_with_range(live, UsageRange::Today)
+        Self::from_live_with_range_locale(live, UsageRange::Today, Locale::ZhCn)
     }
 
     pub fn from_live_with_range(live: &Live, selected_range: UsageRange) -> Self {
-        let snap = UiSnapshot::from_live(live, None, Vec::new());
-        Self::from_snapshot_with_range(&snap, selected_range)
+        Self::from_live_with_range_locale(live, selected_range, Locale::ZhCn)
+    }
+
+    pub fn from_live_with_range_locale(
+        live: &Live,
+        selected_range: UsageRange,
+        locale: Locale,
+    ) -> Self {
+        let snap = UiSnapshot::from_live_with_locale(live, None, Vec::new(), locale);
+        Self::from_snapshot_with_range_locale(&snap, selected_range, locale)
     }
 
     pub fn from_snapshot(snap: &UiSnapshot) -> Self {
-        Self::from_snapshot_with_range(snap, UsageRange::Today)
+        Self::from_snapshot_with_range_locale(snap, UsageRange::Today, Locale::ZhCn)
     }
 
     pub fn from_snapshot_with_range(snap: &UiSnapshot, selected_range: UsageRange) -> Self {
-        Self::from_snapshot_at(snap, now_unix_ms(), selected_range)
+        Self::from_snapshot_with_range_locale(snap, selected_range, Locale::ZhCn)
+    }
+
+    pub fn from_snapshot_with_range_locale(
+        snap: &UiSnapshot,
+        selected_range: UsageRange,
+        locale: Locale,
+    ) -> Self {
+        Self::from_snapshot_at_locale(snap, now_unix_ms(), selected_range, locale)
     }
 
     pub fn from_snapshot_at(snap: &UiSnapshot, now_ms: u64, selected_range: UsageRange) -> Self {
+        Self::from_snapshot_at_locale(snap, now_ms, selected_range, Locale::ZhCn)
+    }
+
+    pub fn from_snapshot_at_locale(
+        snap: &UiSnapshot,
+        now_ms: u64,
+        selected_range: UsageRange,
+        locale: Locale,
+    ) -> Self {
         let service_down = matches!(snap.service, "stopped" | "disconnected");
 
         let (live_count, is_live_mode, requests, more_live) = if !snap.inflight.is_empty() {
@@ -166,7 +193,7 @@ impl TraySummary {
             let rows = sorted
                 .into_iter()
                 .take(MAX_LIVE_ROWS)
-                .map(project_inflight_row)
+                .map(|r| project_inflight_row(r, locale))
                 .collect();
             (total, true, rows, total.saturating_sub(MAX_LIVE_ROWS))
         } else if !snap.traces.is_empty() {
@@ -174,7 +201,7 @@ impl TraySummary {
                 .traces
                 .iter()
                 .take(MAX_RECENT_ROWS)
-                .map(|t| project_trace_row(t, now_ms))
+                .map(|t| project_trace_row(t, now_ms, locale))
                 .collect();
             (0, false, rows, 0)
         } else {
@@ -188,14 +215,14 @@ impl TraySummary {
             .iter()
             .enumerate()
             .map(|(idx, v)| {
-                let (mut entry, key) = adapt_vendor_quota(v);
+                let (mut entry, key) = adapt_vendor_quota_locale(v, locale);
                 entry.icon_svg = v.icon.clone().or_else(|| lookup_vendor_svg(&snap.marks, v));
                 (idx, key, entry)
             })
             .collect();
         let local_len = adapted.len();
         for (offset, rq) in snap.remote_quotas.iter().enumerate() {
-            let (mut entry, key) = adapt_remote_quota(rq);
+            let (mut entry, key) = adapt_remote_quota(rq, locale);
             entry.icon_svg = rq
                 .icon
                 .clone()
@@ -235,7 +262,12 @@ impl TraySummary {
                 if u.billed_cost_usd >= 0.005 {
                     parts.push(format!("${:.2}", u.billed_cost_usd));
                 }
-                parts.push(format!("{} Token", format_tokens(u.total_tokens)));
+                let tok_s = format_tokens(u.total_tokens);
+                parts.push(tray_fmt(
+                    locale,
+                    TrayKey::UsageTokens,
+                    &[("tokens", &tok_s)],
+                ));
                 let cache_hit = u.cache_hit_rate_pct.or_else(|| {
                     let denom = u
                         .input_tokens
@@ -246,9 +278,20 @@ impl TraySummary {
                 if let Some(hit) = cache_hit
                     && hit >= 1.0
                 {
-                    parts.push(format!("缓存 {hit:.0}%"));
+                    let pct_s = format!("{hit:.0}");
+                    parts.push(tray_fmt(
+                        locale,
+                        TrayKey::UsageCacheHit,
+                        &[("pct", &pct_s)],
+                    ));
                 }
-                parts.push(format!("{} 次", u.requests));
+                let req_s = u.requests.to_string();
+                let req_key = if is_singular(locale, u.requests) {
+                    TrayKey::UsageRequestsOne
+                } else {
+                    TrayKey::UsageRequestsOther
+                };
+                parts.push(tray_fmt(locale, req_key, &[("count", &req_s)]));
                 TrayUsageStrip {
                     range,
                     summary_text: parts.join("   "),
@@ -279,13 +322,40 @@ pub struct QuotaSortKey {
 /// Unified presentation Adapter: turns any provider plugin's `UiQuota` schema into one of 3
 /// standardized display primitives (multi-window `Meters`, prepaid `Balance`, or `Fallback`).
 pub fn adapt_vendor_quota(v: &UiVendorRow) -> (TrayQuotaEntry, QuotaSortKey) {
+    adapt_vendor_quota_locale(v, Locale::ZhCn)
+}
+
+pub fn adapt_vendor_quota_locale(
+    v: &UiVendorRow,
+    locale: Locale,
+) -> (TrayQuotaEntry, QuotaSortKey) {
     let Some(q) = &v.quota else {
         let enabled = v.models.iter().filter(|m| m.on).count();
         let text = match v.fetch_state {
-            "failed" => v.fetch_error.clone().unwrap_or_else(|| "异常".into()),
-            "waiting" => "同步中".into(),
-            _ if enabled > 0 => format!("{enabled} 个模型"),
-            _ => format!("{} 个密钥", v.keys.len()),
+            "failed" => v
+                .fetch_error
+                .clone()
+                .unwrap_or_else(|| tray_text(locale, TrayKey::VendorStatusFailed).into()),
+            "waiting" => tray_text(locale, TrayKey::VendorStatusWaiting).into(),
+            _ if enabled > 0 => {
+                let count_s = enabled.to_string();
+                let key = if is_singular(locale, enabled as u64) {
+                    TrayKey::VendorModelsOne
+                } else {
+                    TrayKey::VendorModelsOther
+                };
+                tray_fmt(locale, key, &[("count", &count_s)])
+            }
+            _ => {
+                let count = v.keys.len();
+                let count_s = count.to_string();
+                let key = if is_singular(locale, count as u64) {
+                    TrayKey::VendorKeysOne
+                } else {
+                    TrayKey::VendorKeysOther
+                };
+                tray_fmt(locale, key, &[("count", &count_s)])
+            }
         };
         let warn = v.fetch_state == "failed";
         return (
@@ -303,15 +373,19 @@ pub fn adapt_vendor_quota(v: &UiVendorRow) -> (TrayQuotaEntry, QuotaSortKey) {
         );
     };
 
-    adapt_quota_fields(v.title.clone(), q)
+    adapt_quota_fields(v.title.clone(), q, locale)
 }
 
-fn adapt_remote_quota(rq: &UiRemoteQuotaRow) -> (TrayQuotaEntry, QuotaSortKey) {
+fn adapt_remote_quota(rq: &UiRemoteQuotaRow, locale: Locale) -> (TrayQuotaEntry, QuotaSortKey) {
     let title = format!("{} · {}", rq.name, rq.node_name);
-    adapt_quota_fields(title, &rq.quota)
+    adapt_quota_fields(title, &rq.quota, locale)
 }
 
-fn adapt_quota_fields(title: String, q: &UiQuota) -> (TrayQuotaEntry, QuotaSortKey) {
+fn adapt_quota_fields(
+    title: String,
+    q: &UiQuota,
+    locale: Locale,
+) -> (TrayQuotaEntry, QuotaSortKey) {
     // 1. Multi-window structured quota reported by provider plugin.
     let primary_windows: Vec<_> = {
         let non_aside: Vec<_> = q
@@ -340,11 +414,14 @@ fn adapt_quota_fields(title: String, q: &UiQuota) -> (TrayQuotaEntry, QuotaSortK
                 let warn = rem < 20.0;
                 TrayQuotaMeter {
                     label: if w.name.is_empty() {
-                        "额度".into()
+                        tray_text(locale, TrayKey::QuotaDefaultLabel).into()
                     } else {
                         w.name.clone()
                     },
-                    reset_hint: w.resets_at.as_deref().and_then(compact_reset_label),
+                    reset_hint: w
+                        .resets_at
+                        .as_deref()
+                        .and_then(|raw| compact_reset_label(raw, locale)),
                     ratio: (rem / 100.0).clamp(0.0, 1.0),
                     pct_text: format!("{rem:.0}%"),
                     warn,
@@ -554,19 +631,27 @@ fn cached_rasterize_svg_png(svg: &str, px: u32) -> Option<(Vec<u8>, bool)> {
     Some(rendered)
 }
 
-fn compact_reset_label(raw: &str) -> Option<String> {
+fn compact_reset_label(raw: &str, locale: Locale) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    // Keep short human hints (e.g. "3h后", "2d后", "明日 00:00") verbatim; strip long ISO tails.
+    // Keep short human hints (e.g. "3h后", "2d后", "明日 00:00") verbatim in zh-CN;
+    // translate compact "<ascii>后" plugin hints in en-US and strip long ISO tails.
     if trimmed.len() <= 14 && !trimmed.contains('T') {
+        if locale == Locale::EnUs
+            && let Some(dur) = trimmed.strip_suffix('后')
+            && !dur.is_empty()
+            && dur.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return Some(tray_fmt(locale, TrayKey::QuotaResetIn, &[("duration", dur)]));
+        }
         return Some(trimmed.to_string());
     }
     if let Some((_, time_part)) = trimmed.split_once('T') {
         let hhmm: String = time_part.chars().take(5).collect();
         if hhmm.len() == 5 && hhmm.as_bytes()[2] == b':' {
-            return Some(format!("{hhmm} 重置"));
+            return Some(tray_fmt(locale, TrayKey::QuotaResetsAt, &[("time", &hhmm)]));
         }
     }
     Some(trimmed.chars().take(12).collect())
@@ -620,19 +705,22 @@ fn format_elapsed(secs: u64) -> String {
     }
 }
 
-fn format_relative_age(started_at_ms: u64, now_ms: u64) -> String {
+fn format_relative_age(started_at_ms: u64, now_ms: u64, locale: Locale) -> String {
     if started_at_ms == 0 || now_ms <= started_at_ms {
-        return "刚刚".into();
+        return tray_text(locale, TrayKey::TimeJustNow).into();
     }
     let diff_secs = (now_ms - started_at_ms) / 1000;
     if diff_secs < 45 {
-        "刚刚".into()
+        tray_text(locale, TrayKey::TimeJustNow).into()
     } else if diff_secs < 3600 {
-        format!("{} 分钟前", (diff_secs / 60).max(1))
+        let mins = (diff_secs / 60).max(1).to_string();
+        tray_fmt(locale, TrayKey::TimeMinutesAgo, &[("count", &mins)])
     } else if diff_secs < 86400 {
-        format!("{} 小时前", diff_secs / 3600)
+        let hours = (diff_secs / 3600).to_string();
+        tray_fmt(locale, TrayKey::TimeHoursAgo, &[("count", &hours)])
     } else {
-        format!("{} 天前", diff_secs / 86400)
+        let days = (diff_secs / 86400).to_string();
+        tray_fmt(locale, TrayKey::TimeDaysAgo, &[("count", &days)])
     }
 }
 
@@ -653,13 +741,43 @@ fn cache_pct_of(input: Option<u64>, cache_read: Option<u64>) -> Option<u64> {
     Some(pct.min(100))
 }
 
-fn project_inflight_row(r: &UiInFlight) -> TrayRequestRow {
+fn format_input_cache(locale: Locale, input_tokens: u64, pct: u64) -> String {
+    let inp_s = format_tokens(input_tokens);
+    let pct_s = pct.to_string();
+    tray_fmt(
+        locale,
+        TrayKey::TelemetryInputCache,
+        &[("input", &inp_s), ("pct", &pct_s)],
+    )
+}
+
+fn project_inflight_row(r: &UiInFlight, locale: Locale) -> TrayRequestRow {
     let (status_text, tone, failed) = match r.phase {
-        "answering" => ("回答中".to_string(), StatusTone::Live, false),
-        "tool" => ("调用工具".to_string(), StatusTone::Warn, false),
-        "thinking" => ("思考中".to_string(), StatusTone::Warn, false),
-        "routing" => ("连接中".to_string(), StatusTone::Neutral, false),
-        "failed" => ("请求失败".to_string(), StatusTone::Error, true),
+        "answering" => (
+            tray_text(locale, TrayKey::PhaseAnswering).to_string(),
+            StatusTone::Live,
+            false,
+        ),
+        "tool" => (
+            tray_text(locale, TrayKey::PhaseTool).to_string(),
+            StatusTone::Warn,
+            false,
+        ),
+        "thinking" => (
+            tray_text(locale, TrayKey::PhaseThinking).to_string(),
+            StatusTone::Warn,
+            false,
+        ),
+        "routing" => (
+            tray_text(locale, TrayKey::PhaseRouting).to_string(),
+            StatusTone::Neutral,
+            false,
+        ),
+        "failed" => (
+            tray_text(locale, TrayKey::PhaseFailed).to_string(),
+            StatusTone::Error,
+            true,
+        ),
         _ => (r.phase_text.clone(), StatusTone::Neutral, false),
     };
 
@@ -677,7 +795,7 @@ fn project_inflight_row(r: &UiInFlight) -> TrayRequestRow {
     } else if let Some(tool) = &r.active_tool {
         tool.clone()
     } else {
-        "等待首字".into()
+        tray_text(locale, TrayKey::TelemetryWaitingFirstToken).into()
     };
 
     let mut right_parts = Vec::new();
@@ -685,7 +803,7 @@ fn project_inflight_row(r: &UiInFlight) -> TrayRequestRow {
         && inp > 0
     {
         if let Some(pct) = cache_pct_of(Some(inp), r.cache_read_tokens) {
-            right_parts.push(format!("↑{} 缓存{pct}%", format_tokens(inp)));
+            right_parts.push(format_input_cache(locale, inp, pct));
         } else {
             right_parts.push(format!("↑{}", format_tokens(inp)));
         }
@@ -711,14 +829,14 @@ fn project_inflight_row(r: &UiInFlight) -> TrayRequestRow {
     }
 }
 
-fn project_trace_row(t: &UiTraceRow, now_ms: u64) -> TrayRequestRow {
+fn project_trace_row(t: &UiTraceRow, now_ms: u64, locale: Locale) -> TrayRequestRow {
     let failed = t.status == 0 || t.status >= 400;
     let rerouted = t.hops_count > 1;
     let (status_text, tone) = if failed {
         let code = if t.status > 0 {
             t.status.to_string()
         } else {
-            "失败".into()
+            tray_text(locale, TrayKey::PhaseFailedShort).into()
         };
         (code, StatusTone::Error)
     } else if rerouted {
@@ -760,7 +878,7 @@ fn project_trace_row(t: &UiTraceRow, now_ms: u64) -> TrayRequestRow {
     let total_in = t.input_tokens.unwrap_or(0).max(cache_sum);
     if total_in > 0 {
         if let Some(pct) = cache_pct_of(Some(total_in), t.cache_read_tokens) {
-            right_parts.push(format!("↑{} 缓存{pct}%", format_tokens(total_in)));
+            right_parts.push(format_input_cache(locale, total_in, pct));
         } else {
             right_parts.push(format!("↑{}", format_tokens(total_in)));
         }
@@ -770,7 +888,7 @@ fn project_trace_row(t: &UiTraceRow, now_ms: u64) -> TrayRequestRow {
     {
         right_parts.push(format!("↓{}", format_tokens(out)));
     }
-    right_parts.push(format_relative_age(t.started_at_ms, now_ms));
+    right_parts.push(format_relative_age(t.started_at_ms, now_ms, locale));
 
     TrayRequestRow {
         canonical_id: t.canonical_id.clone(),
@@ -783,6 +901,234 @@ fn project_trace_row(t: &UiTraceRow, now_ms: u64) -> TrayRequestRow {
         active: false,
         failed,
         rerouted,
+    }
+}
+
+pub(crate) fn showcase_summary(kind: &str, locale: Locale) -> Option<TraySummary> {
+    let reset_in = |dur: &str| tray_fmt(locale, TrayKey::QuotaResetIn, &[("duration", dur)]);
+    let usage_line = |cost: &str, tokens: &str, cache_pct: &str, reqs: &str| {
+        [
+            cost.to_string(),
+            tray_fmt(locale, TrayKey::UsageTokens, &[("tokens", tokens)]),
+            tray_fmt(locale, TrayKey::UsageCacheHit, &[("pct", cache_pct)]),
+            tray_fmt(locale, TrayKey::UsageRequestsOther, &[("count", reqs)]),
+        ]
+        .join("   ")
+    };
+    let in_cache = |input: &str, pct: &str| {
+        tray_fmt(
+            locale,
+            TrayKey::TelemetryInputCache,
+            &[("input", input), ("pct", pct)],
+        )
+    };
+
+    match kind {
+        "normal" => Some(TraySummary {
+            live_count: 2,
+            is_live_mode: true,
+            requests: vec![
+                TrayRequestRow {
+                    canonical_id: "claude".into(),
+                    agent_name: "Claude Code".into(),
+                    model: "claude-opus-5-6".into(),
+                    status_text: tray_text(locale, TrayKey::PhaseAnswering).into(),
+                    tone: StatusTone::Live,
+                    telemetry_left: "92.4 tok/s  340ms".into(),
+                    telemetry_right: format!("{}  ↓~620  6s", in_cache("42K", "78")),
+                    active: true,
+                    failed: false,
+                    rerouted: false,
+                },
+                TrayRequestRow {
+                    canonical_id: "codex".into(),
+                    agent_name: "Codex".into(),
+                    model: "gpt-5.3-codex".into(),
+                    status_text: tray_text(locale, TrayKey::PhaseTool).into(),
+                    tone: StatusTone::Warn,
+                    telemetry_left: "78.1 tok/s  410ms".into(),
+                    telemetry_right: "↓~280  11s".into(),
+                    active: true,
+                    failed: false,
+                    rerouted: false,
+                },
+            ],
+            more_live: 0,
+            vendors: vec![
+                TrayQuotaEntry {
+                    name: "Anthropic".into(),
+                    plan: Some("Max".into()),
+                    icon_svg: None,
+                    display: TrayQuotaDisplay::Meters {
+                        items: vec![
+                            TrayQuotaMeter {
+                                label: tray_text(locale, TrayKey::QuotaWindow5h).into(),
+                                reset_hint: Some(reset_in("3h")),
+                                ratio: 0.78,
+                                pct_text: "78%".into(),
+                                warn: false,
+                            },
+                            TrayQuotaMeter {
+                                label: tray_text(locale, TrayKey::QuotaWindowWeekly).into(),
+                                reset_hint: Some(reset_in("2d")),
+                                ratio: 0.62,
+                                pct_text: "62%".into(),
+                                warn: false,
+                            },
+                        ],
+                        more_windows: 1,
+                    },
+                    warn: false,
+                },
+                TrayQuotaEntry {
+                    name: "OpenAI".into(),
+                    plan: Some("Plus".into()),
+                    icon_svg: None,
+                    display: TrayQuotaDisplay::Meters {
+                        items: vec![TrayQuotaMeter {
+                            label: tray_text(locale, TrayKey::QuotaWindow5h).into(),
+                            reset_hint: Some(reset_in("4h")),
+                            ratio: 0.89,
+                            pct_text: "89%".into(),
+                            warn: false,
+                        }],
+                        more_windows: 0,
+                    },
+                    warn: false,
+                },
+                TrayQuotaEntry {
+                    name: "DeepSeek".into(),
+                    plan: None,
+                    icon_svg: None,
+                    display: TrayQuotaDisplay::Balance("¥86.40".into()),
+                    warn: false,
+                },
+            ],
+            more_vendors: 0,
+            has_quota: true,
+            usage: Some(TrayUsageStrip {
+                range: UsageRange::Today,
+                summary_text: usage_line("$3.42", "2.10M", "78", "148"),
+            }),
+            service_down: false,
+        }),
+        "heavy" => Some(TraySummary {
+            live_count: 6,
+            is_live_mode: true,
+            requests: vec![
+                TrayRequestRow {
+                    canonical_id: "claude".into(),
+                    agent_name: "Claude Code".into(),
+                    model: "claude-opus-5-6-20261201-extended".into(),
+                    status_text: tray_text(locale, TrayKey::PhaseAnswering).into(),
+                    tone: StatusTone::Live,
+                    telemetry_left: "92.4 tok/s  340ms".into(),
+                    telemetry_right: format!("{}  ↓~1.4K  18s", in_cache("66K", "81")),
+                    active: true,
+                    failed: false,
+                    rerouted: false,
+                },
+                TrayRequestRow {
+                    canonical_id: "gemini".into(),
+                    agent_name: "Gemini CLI".into(),
+                    model: "gemini-3.1-pro-preview-high".into(),
+                    status_text: tray_text(locale, TrayKey::PhaseAnswering).into(),
+                    tone: StatusTone::Live,
+                    telemetry_left: "88.0 tok/s  390ms".into(),
+                    telemetry_right: format!("{}  ↓~510  9s", in_cache("38K", "64")),
+                    active: true,
+                    failed: false,
+                    rerouted: false,
+                },
+                TrayRequestRow {
+                    canonical_id: "codex".into(),
+                    agent_name: "Codex".into(),
+                    model: "gpt-5.3-codex-enterprise".into(),
+                    status_text: tray_text(locale, TrayKey::PhaseTool).into(),
+                    tone: StatusTone::Warn,
+                    telemetry_left: "78.1 tok/s  410ms".into(),
+                    telemetry_right: "↓~280  11s".into(),
+                    active: true,
+                    failed: false,
+                    rerouted: false,
+                },
+            ],
+            more_live: 3,
+            vendors: vec![
+                TrayQuotaEntry {
+                    name: "Anthropic".into(),
+                    plan: Some("Max".into()),
+                    icon_svg: None,
+                    display: TrayQuotaDisplay::Meters {
+                        items: vec![
+                            TrayQuotaMeter {
+                                label: tray_text(locale, TrayKey::QuotaWindow5h).into(),
+                                reset_hint: Some(reset_in("42m")),
+                                ratio: 0.14,
+                                pct_text: "14%".into(),
+                                warn: true,
+                            },
+                            TrayQuotaMeter {
+                                label: tray_text(locale, TrayKey::QuotaWindowWeekly).into(),
+                                reset_hint: Some(reset_in("2d")),
+                                ratio: 0.41,
+                                pct_text: "41%".into(),
+                                warn: false,
+                            },
+                        ],
+                        more_windows: 1,
+                    },
+                    warn: true,
+                },
+                TrayQuotaEntry {
+                    name: "OpenAI".into(),
+                    plan: Some("Pro".into()),
+                    icon_svg: None,
+                    display: TrayQuotaDisplay::Meters {
+                        items: vec![
+                            TrayQuotaMeter {
+                                label: tray_text(locale, TrayKey::QuotaWindow5h).into(),
+                                reset_hint: Some(reset_in("2h")),
+                                ratio: 0.32,
+                                pct_text: "32%".into(),
+                                warn: false,
+                            },
+                            TrayQuotaMeter {
+                                label: tray_text(locale, TrayKey::QuotaWindowWeekly).into(),
+                                reset_hint: Some(reset_in("5d")),
+                                ratio: 0.74,
+                                pct_text: "74%".into(),
+                                warn: false,
+                            },
+                        ],
+                        more_windows: 0,
+                    },
+                    warn: false,
+                },
+                TrayQuotaEntry {
+                    name: "DeepSeek".into(),
+                    plan: None,
+                    icon_svg: None,
+                    display: TrayQuotaDisplay::Balance("¥86.40".into()),
+                    warn: false,
+                },
+                TrayQuotaEntry {
+                    name: "Enterprise OpenRouter Gateway".into(),
+                    plan: None,
+                    icon_svg: None,
+                    display: TrayQuotaDisplay::Balance("$23.75".into()),
+                    warn: false,
+                },
+            ],
+            more_vendors: 2,
+            has_quota: true,
+            usage: Some(TrayUsageStrip {
+                range: UsageRange::Days7,
+                summary_text: usage_line("$28.40", "19.4M", "79", "1.2K"),
+            }),
+            service_down: false,
+        }),
+        _ => None,
     }
 }
 
@@ -821,12 +1167,13 @@ mod macos {
     use objc2_foundation::{NSArray, NSData, NSDictionary, NSObjectProtocol, NSRectEdge, NSString};
     use tokio::sync::mpsc::UnboundedSender;
     use zenpie_api::{UsageSummaryQuery, UsageTracesQuery};
+    use zenpie_gui_model::i18n::{Locale, TrayKey, tray_fmt, tray_text};
     use zenpie_gui_model::session::{Command, connect_with_waker_and_ui_busy};
     use zenpie_gui_model::tray_memory::{TrayWindowLifecycle, reclaim_tray_idle_memory};
 
     use super::{
         StatusTone, TrayQuotaDisplay, TrayQuotaEntry, TrayQuotaMeter, TrayRequestRow, TraySummary,
-        TrayUsageStrip, UsageRange, cached_rasterize_svg_png,
+        TrayUsageStrip, UsageRange, cached_rasterize_svg_png, showcase_summary,
     };
     use crate::live::Live;
 
@@ -1654,7 +2001,10 @@ mod macos {
     }
 
     enum TrayData {
-        Showcase(TraySummary),
+        Showcase {
+            kind: String,
+            range_override: Option<UsageRange>,
+        },
         Live(Box<Live>),
     }
 
@@ -1665,6 +2015,7 @@ mod macos {
         data: Arc<Mutex<TrayData>>,
         usage_range: Arc<Mutex<UsageRange>>,
         cmd_tx: Arc<Mutex<Option<UnboundedSender<Command>>>>,
+        locale: Arc<Mutex<Locale>>,
     }
 
     define_class!(
@@ -1704,10 +2055,8 @@ mod macos {
                 {
                     let mut data = lock_unpoison(&self.ivars().data);
                     match &mut *data {
-                        TrayData::Showcase(sum) => {
-                            if let Some(u) = sum.usage.as_mut() {
-                                u.range = next_range;
-                            }
+                        TrayData::Showcase { range_override, .. } => {
+                            *range_override = Some(next_range);
                         }
                         TrayData::Live(live) => {
                             if let Some(u) = live.usage_summary.as_mut() {
@@ -1740,6 +2089,7 @@ mod macos {
             data: Arc<Mutex<TrayData>>,
             usage_range: Arc<Mutex<UsageRange>>,
             cmd_tx: Arc<Mutex<Option<UnboundedSender<Command>>>>,
+            locale: Arc<Mutex<Locale>>,
         ) -> Retained<Self> {
             let this = mtm.alloc::<Self>().set_ivars(TrayIvars {
                 status_item: RefCell::new(None),
@@ -1748,8 +2098,22 @@ mod macos {
                 data,
                 usage_range,
                 cmd_tx,
+                locale,
             });
             unsafe { msg_send![super(this), init] }
+        }
+
+        fn current_locale(&self) -> Locale {
+            *lock_unpoison(&self.ivars().locale)
+        }
+
+        fn update_status_tooltip(&self, mtm: MainThreadMarker) {
+            let tip = tray_text(self.current_locale(), TrayKey::TooltipDefault);
+            if let Some(item) = self.ivars().status_item.borrow().as_ref()
+                && let Some(button) = item.button(mtm)
+            {
+                button.setToolTip(Some(&NSString::from_str(tip)));
+            }
         }
 
         fn current_range(&self) -> UsageRange {
@@ -1776,6 +2140,8 @@ mod macos {
                     button.setTarget(Some(self));
                     button.setAction(Some(sel!(togglePopover:)));
                 }
+                let tip = tray_text(self.current_locale(), TrayKey::TooltipDefault);
+                button.setToolTip(Some(&NSString::from_str(tip)));
             }
 
             let popover = NSPopover::new(mtm);
@@ -1839,18 +2205,33 @@ mod macos {
 
         fn rebuild_content(&self, mtm: MainThreadMarker) {
             let range = self.current_range();
+            let locale = self.current_locale();
             let snap = {
                 let data = lock_unpoison(&self.ivars().data);
                 match &*data {
-                    TrayData::Showcase(sum) => sum.clone(),
-                    TrayData::Live(live) => TraySummary::from_live_with_range(live, range),
+                    TrayData::Showcase {
+                        kind,
+                        range_override,
+                    } => {
+                        let mut sum = showcase_summary(kind, locale).unwrap_or_default();
+                        if let Some(ov) = range_override
+                            && let Some(u) = sum.usage.as_mut()
+                        {
+                            u.range = *ov;
+                        }
+                        sum
+                    }
+                    TrayData::Live(live) => {
+                        TraySummary::from_live_with_range_locale(live, range, locale)
+                    }
                 }
             };
             let (dark, forced_dark) = resolve_dark_mode(mtm);
             let pal = Palette::for_mode(dark);
             let screenshot_mode =
                 std::env::var_os("ZENPIE_TRAY_SCREENSHOT").is_some_and(|v| !v.is_empty());
-            let (view, height) = build_popover_view(mtm, &snap, self, pal, !screenshot_mode);
+            let (view, height) =
+                build_popover_view(mtm, &snap, self, pal, locale, !screenshot_mode);
             let vc = NSViewController::new(mtm);
             vc.setView(&view);
             if let Some(popover) = self.ivars().popover.borrow().as_ref() {
@@ -2254,19 +2635,33 @@ mod macos {
         snap: &TraySummary,
         controller: &TrayController,
         pal: Palette,
+        locale: Locale,
     ) -> Retained<NSStackView> {
         let (dot_rgba, state_text, state_rgba) = if snap.service_down {
-            (pal.red, "服务未运行".to_string(), pal.red)
+            (
+                pal.red,
+                tray_text(locale, TrayKey::StatusServiceDown).to_string(),
+                pal.red,
+            )
         } else if snap.live_count > 0 {
+            let count_str = snap.live_count.to_string();
             (
                 pal.green,
-                format!("{} 个进行中", snap.live_count),
+                tray_fmt(locale, TrayKey::StatusActiveCount, &[("count", &count_str)]),
                 pal.muted,
             )
         } else if snap.vendors.iter().any(|v| v.warn) {
-            (pal.amber, "额度预警".to_string(), pal.amber)
+            (
+                pal.amber,
+                tray_text(locale, TrayKey::StatusQuotaWarn).to_string(),
+                pal.amber,
+            )
         } else {
-            (pal.green, "空闲".to_string(), pal.muted)
+            (
+                pal.green,
+                tray_text(locale, TrayKey::StatusIdle).to_string(),
+                pal.muted,
+            )
         };
 
         let left = NSStackView::new(mtm);
@@ -2276,7 +2671,7 @@ mod macos {
         let dot = make_status_dot(mtm, dot_rgba);
         let title = make_label(
             mtm,
-            "ZenPie",
+            tray_text(locale, TrayKey::AppName),
             13.0,
             weight_semibold(),
             pal.ink,
@@ -2305,7 +2700,7 @@ mod macos {
             mtm,
             "arrow.clockwise",
             "↻",
-            "刷新数据",
+            tray_text(locale, TrayKey::MenuRefresh),
             sel!(refreshNow:),
             controller,
             pal,
@@ -2314,7 +2709,7 @@ mod macos {
             mtm,
             "arrow.up.right.square",
             "↗",
-            "打开 ZenPie",
+            tray_text(locale, TrayKey::MenuOpen),
             sel!(openMainWindow:),
             controller,
             pal,
@@ -2323,7 +2718,7 @@ mod macos {
             mtm,
             "power",
             "⏻",
-            "退出 ZenPie",
+            tray_text(locale, TrayKey::MenuQuit),
             sel!(quitTray:),
             controller,
             pal,
@@ -2516,6 +2911,7 @@ mod macos {
         v: &TrayQuotaEntry,
         controller: &TrayController,
         pal: Palette,
+        locale: Locale,
     ) -> Retained<NSView> {
         match &v.display {
             TrayQuotaDisplay::Meters {
@@ -2648,7 +3044,7 @@ mod macos {
                 let left = make_vendor_left(mtm, v, true, pal);
                 let tag = make_label(
                     mtm,
-                    "余额",
+                    tray_text(locale, TrayKey::QuotaBalance),
                     10.5,
                     weight_regular(),
                     pal.subtle,
@@ -2705,11 +3101,12 @@ mod macos {
         usage: &TrayUsageStrip,
         controller: &TrayController,
         pal: Palette,
+        locale: Locale,
     ) -> Retained<NSStackView> {
-        // Left: 1-click range cycler pill ("今日" -> "近 7 天" -> "近 30 天").
+        // Left: 1-click range cycler pill (Today -> 7d -> 30d).
         let cycle_lbl = make_label(
             mtm,
-            usage.range.label(),
+            usage.range.label(locale),
             11.0,
             weight_medium(),
             pal.ink2,
@@ -2722,7 +3119,7 @@ mod macos {
             controller,
             sel!(cycleUsageRange:),
             HoverBox {
-                tooltip: Some("点击切换统计范围：今日 / 近 7 天 / 近 30 天"),
+                tooltip: Some(tray_text(locale, TrayKey::RangeCycleTooltip)),
                 inset_x: 6.0,
                 inset_y: 2.5,
                 base_rgba: pal.pill_neutral_bg,
@@ -2751,7 +3148,7 @@ mod macos {
             controller,
             sel!(openMainWindow:),
             HoverBox {
-                tooltip: Some("打开用量明细"),
+                tooltip: Some(tray_text(locale, TrayKey::UsageOpenTooltip)),
                 inset_x: 4.0,
                 inset_y: 2.0,
                 base_rgba: (0.0, 0.0, 0.0, 0.0),
@@ -2767,6 +3164,7 @@ mod macos {
         snap: &TraySummary,
         controller: &TrayController,
         pal: Palette,
+        locale: Locale,
         use_vibrancy: bool,
     ) -> (Retained<NSView>, CGFloat) {
         let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(POPOVER_W, 240.0));
@@ -2813,7 +3211,7 @@ mod macos {
         NSLayoutConstraint::activateConstraints(&pad);
 
         // 1. Compact Header + single quiet hairline
-        let header = build_header(mtm, snap, controller, pal);
+        let header = build_header(mtm, snap, controller, pal, locale);
         add_full_width(&stack, &header);
         stack.setCustomSpacing_afterView(8.0, &header);
 
@@ -2821,18 +3219,21 @@ mod macos {
         add_full_width(&stack, &top_line);
         stack.setCustomSpacing_afterView(12.0, &top_line);
 
-        // 2. Section 1: 实时路由 / 最近路由
+        // 2. Section 1: Live Traffic / Recent Traffic
         let route_sec = NSStackView::new(mtm);
         route_sec.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         route_sec.setAlignment(NSLayoutAttribute::Leading);
         route_sec.setSpacing(3.0);
 
         let sec_title = if snap.is_live_mode {
-            "实时路由"
+            tray_text(locale, TrayKey::SectionLiveTraffic)
         } else {
-            "最近路由"
+            tray_text(locale, TrayKey::SectionRecentTraffic)
         };
-        let more_link = (snap.more_live > 0).then(|| format!("还有 {} 个 ›", snap.more_live));
+        let more_link = (snap.more_live > 0).then(|| {
+            let count_s = snap.more_live.to_string();
+            tray_fmt(locale, TrayKey::SectionMoreLive, &[("count", &count_s)])
+        });
         let route_hdr = build_section_header(mtm, sec_title, more_link, controller, pal);
         add_full_width(&route_sec, &route_hdr);
         route_sec.setCustomSpacing_afterView(4.0, &route_hdr);
@@ -2840,7 +3241,7 @@ mod macos {
         if snap.service_down {
             let down = make_label(
                 mtm,
-                "本地网关未运行，点击右上角打开主窗口",
+                tray_text(locale, TrayKey::EmptyServiceDown),
                 12.0,
                 weight_regular(),
                 pal.red,
@@ -2851,7 +3252,7 @@ mod macos {
         } else if snap.requests.is_empty() {
             let empty = make_label(
                 mtm,
-                "暂无进行中的请求",
+                tray_text(locale, TrayKey::EmptyNoRequests),
                 12.0,
                 weight_regular(),
                 pal.muted,
@@ -2870,19 +3271,25 @@ mod macos {
         add_full_width(&stack, &route_sec);
         stack.setCustomSpacing_afterView(14.0, &route_sec);
 
-        // 3. Section 2: 额度 / 供应商 (separated purely by whitespace rhythm)
+        // 3. Section 2: Quota / Providers (separated purely by whitespace rhythm)
         let quota_sec = NSStackView::new(mtm);
         quota_sec.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         quota_sec.setAlignment(NSLayoutAttribute::Leading);
         quota_sec.setSpacing(2.0);
 
         let quota_title = if snap.has_quota {
-            "额度"
+            tray_text(locale, TrayKey::SectionQuota)
         } else {
-            "供应商"
+            tray_text(locale, TrayKey::SectionVendors)
         };
-        let quota_link = (snap.more_vendors > 0)
-            .then(|| format!("查看全部 {} 个 ›", snap.vendors.len() + snap.more_vendors));
+        let quota_link = (snap.more_vendors > 0).then(|| {
+            let total_s = (snap.vendors.len() + snap.more_vendors).to_string();
+            tray_fmt(
+                locale,
+                TrayKey::SectionViewAllVendors,
+                &[("count", &total_s)],
+            )
+        });
         let quota_hdr = build_section_header(mtm, quota_title, quota_link, controller, pal);
         add_full_width(&quota_sec, &quota_hdr);
         quota_sec.setCustomSpacing_afterView(4.0, &quota_hdr);
@@ -2890,7 +3297,7 @@ mod macos {
         if snap.vendors.is_empty() {
             let empty = make_label(
                 mtm,
-                "尚未配置供应商",
+                tray_text(locale, TrayKey::EmptyNoVendors),
                 12.0,
                 weight_regular(),
                 pal.muted,
@@ -2900,21 +3307,21 @@ mod macos {
             quota_sec.addArrangedSubview(&empty);
         } else {
             for v in &snap.vendors {
-                let row = build_vendor_entry(mtm, v, controller, pal);
+                let row = build_vendor_entry(mtm, v, controller, pal, locale);
                 add_bleed_row(&quota_sec, &row);
             }
         }
 
         add_full_width(&stack, &quota_sec);
 
-        // 4. Optional Usage whisper footer with 1-click range cycle (今日 / 近 7 天 / 近 30 天)
+        // 4. Optional Usage whisper footer with 1-click range cycle (Today / 7d / 30d)
         if let Some(usage) = &snap.usage {
             stack.setCustomSpacing_afterView(11.0, &quota_sec);
             let bot_line = make_hairline(mtm, pal.line);
             add_full_width(&stack, &bot_line);
             stack.setCustomSpacing_afterView(8.0, &bot_line);
 
-            let strip = build_usage_strip(mtm, usage, controller, pal);
+            let strip = build_usage_strip(mtm, usage, controller, pal, locale);
             add_full_width(&stack, &strip);
         }
 
@@ -2922,216 +3329,6 @@ mod macos {
         let height = root.fittingSize().height.ceil().clamp(140.0, 620.0);
         root.setFrameSize(CGSize::new(POPOVER_W, height));
         (root, height)
-    }
-
-    fn showcase_summary(kind: &str) -> Option<TraySummary> {
-        match kind {
-            "normal" => Some(TraySummary {
-                live_count: 2,
-                is_live_mode: true,
-                requests: vec![
-                    TrayRequestRow {
-                        canonical_id: "claude".into(),
-                        agent_name: "Claude Code".into(),
-                        model: "claude-opus-5-6".into(),
-                        status_text: "回答中".into(),
-                        tone: StatusTone::Live,
-                        telemetry_left: "92.4 tok/s  340ms".into(),
-                        telemetry_right: "↑42K 缓存78%  ↓~620  6s".into(),
-                        active: true,
-                        failed: false,
-                        rerouted: false,
-                    },
-                    TrayRequestRow {
-                        canonical_id: "codex".into(),
-                        agent_name: "Codex".into(),
-                        model: "gpt-5.3-codex".into(),
-                        status_text: "调用工具".into(),
-                        tone: StatusTone::Warn,
-                        telemetry_left: "78.1 tok/s  410ms".into(),
-                        telemetry_right: "↓~280  11s".into(),
-                        active: true,
-                        failed: false,
-                        rerouted: false,
-                    },
-                ],
-                more_live: 0,
-                vendors: vec![
-                    TrayQuotaEntry {
-                        name: "Anthropic".into(),
-                        plan: Some("Max".into()),
-                        icon_svg: None,
-                        display: TrayQuotaDisplay::Meters {
-                            items: vec![
-                                TrayQuotaMeter {
-                                    label: "5小时".into(),
-                                    reset_hint: Some("3h后".into()),
-                                    ratio: 0.78,
-                                    pct_text: "78%".into(),
-                                    warn: false,
-                                },
-                                TrayQuotaMeter {
-                                    label: "本周".into(),
-                                    reset_hint: Some("2d后".into()),
-                                    ratio: 0.62,
-                                    pct_text: "62%".into(),
-                                    warn: false,
-                                },
-                            ],
-                            more_windows: 1,
-                        },
-                        warn: false,
-                    },
-                    TrayQuotaEntry {
-                        name: "OpenAI".into(),
-                        plan: Some("Plus".into()),
-                        icon_svg: None,
-                        display: TrayQuotaDisplay::Meters {
-                            items: vec![TrayQuotaMeter {
-                                label: "5小时".into(),
-                                reset_hint: Some("4h后".into()),
-                                ratio: 0.89,
-                                pct_text: "89%".into(),
-                                warn: false,
-                            }],
-                            more_windows: 0,
-                        },
-                        warn: false,
-                    },
-                    TrayQuotaEntry {
-                        name: "DeepSeek".into(),
-                        plan: None,
-                        icon_svg: None,
-                        display: TrayQuotaDisplay::Balance("¥86.40".into()),
-                        warn: false,
-                    },
-                ],
-                more_vendors: 0,
-                has_quota: true,
-                usage: Some(TrayUsageStrip {
-                    range: UsageRange::Today,
-                    summary_text: "$3.42   2.10M Token   缓存 78%   148 次".into(),
-                }),
-                service_down: false,
-            }),
-            "heavy" => Some(TraySummary {
-                live_count: 6,
-                is_live_mode: true,
-                requests: vec![
-                    TrayRequestRow {
-                        canonical_id: "claude".into(),
-                        agent_name: "Claude Code".into(),
-                        model: "claude-opus-5-6-20261201-extended".into(),
-                        status_text: "回答中".into(),
-                        tone: StatusTone::Live,
-                        telemetry_left: "92.4 tok/s  340ms".into(),
-                        telemetry_right: "↑66K 缓存81%  ↓~1.4K  18s".into(),
-                        active: true,
-                        failed: false,
-                        rerouted: false,
-                    },
-                    TrayRequestRow {
-                        canonical_id: "gemini".into(),
-                        agent_name: "Gemini CLI".into(),
-                        model: "gemini-3.1-pro-preview-high".into(),
-                        status_text: "回答中".into(),
-                        tone: StatusTone::Live,
-                        telemetry_left: "88.0 tok/s  390ms".into(),
-                        telemetry_right: "↑38K 缓存64%  ↓~510  9s".into(),
-                        active: true,
-                        failed: false,
-                        rerouted: false,
-                    },
-                    TrayRequestRow {
-                        canonical_id: "codex".into(),
-                        agent_name: "Codex".into(),
-                        model: "gpt-5.3-codex-enterprise".into(),
-                        status_text: "调用工具".into(),
-                        tone: StatusTone::Warn,
-                        telemetry_left: "78.1 tok/s  410ms".into(),
-                        telemetry_right: "↓~280  11s".into(),
-                        active: true,
-                        failed: false,
-                        rerouted: false,
-                    },
-                ],
-                more_live: 3,
-                vendors: vec![
-                    TrayQuotaEntry {
-                        name: "Anthropic".into(),
-                        plan: Some("Max".into()),
-                        icon_svg: None,
-                        display: TrayQuotaDisplay::Meters {
-                            items: vec![
-                                TrayQuotaMeter {
-                                    label: "5小时".into(),
-                                    reset_hint: Some("42m后".into()),
-                                    ratio: 0.14,
-                                    pct_text: "14%".into(),
-                                    warn: true,
-                                },
-                                TrayQuotaMeter {
-                                    label: "本周".into(),
-                                    reset_hint: Some("2d后".into()),
-                                    ratio: 0.41,
-                                    pct_text: "41%".into(),
-                                    warn: false,
-                                },
-                            ],
-                            more_windows: 1,
-                        },
-                        warn: true,
-                    },
-                    TrayQuotaEntry {
-                        name: "OpenAI".into(),
-                        plan: Some("Pro".into()),
-                        icon_svg: None,
-                        display: TrayQuotaDisplay::Meters {
-                            items: vec![
-                                TrayQuotaMeter {
-                                    label: "5小时".into(),
-                                    reset_hint: Some("2h后".into()),
-                                    ratio: 0.32,
-                                    pct_text: "32%".into(),
-                                    warn: false,
-                                },
-                                TrayQuotaMeter {
-                                    label: "本周".into(),
-                                    reset_hint: Some("5d后".into()),
-                                    ratio: 0.74,
-                                    pct_text: "74%".into(),
-                                    warn: false,
-                                },
-                            ],
-                            more_windows: 0,
-                        },
-                        warn: false,
-                    },
-                    TrayQuotaEntry {
-                        name: "DeepSeek".into(),
-                        plan: None,
-                        icon_svg: None,
-                        display: TrayQuotaDisplay::Balance("¥86.40".into()),
-                        warn: false,
-                    },
-                    TrayQuotaEntry {
-                        name: "Enterprise OpenRouter Gateway".into(),
-                        plan: None,
-                        icon_svg: None,
-                        display: TrayQuotaDisplay::Balance("$23.75".into()),
-                        warn: false,
-                    },
-                ],
-                more_vendors: 2,
-                has_quota: true,
-                usage: Some(TrayUsageStrip {
-                    range: UsageRange::Days7,
-                    summary_text: "$28.40   19.4M Token   缓存 79%   1.2K 次".into(),
-                }),
-                service_down: false,
-            }),
-            _ => None,
-        }
     }
 
     fn launch_gui_process() {
@@ -3148,8 +3345,13 @@ mod macos {
     }
 
     pub fn run_macos_tray(home: Option<std::path::PathBuf>) {
+        zenpie_gui_model::i18n::register_os_locale_detector(crate::locale::detect_os_locale_tag);
         let Some(mtm) = MainThreadMarker::new() else {
-            eprintln!("zenpie-gui: `--tray` 必须在主线程启动");
+            let loc = crate::locale::resolve_active_locale(
+                zenpie_gui_model::i18n::LocalePreference::System,
+            );
+            zenpie_gui_model::i18n::set_current_locale(loc);
+            eprintln!("{}", tray_text(loc, TrayKey::ErrorMainThreadOnly));
             return;
         };
         let app = NSApplication::sharedApplication(mtm);
@@ -3158,12 +3360,6 @@ mod macos {
         let screenshot_path = std::env::var_os("ZENPIE_TRAY_SCREENSHOT")
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from);
-        let showcase_override = screenshot_path
-            .as_ref()
-            .and_then(|_| std::env::var("ZENPIE_TRAY_SHOWCASE").ok())
-            .and_then(|k| showcase_summary(&k));
-
-        let is_showcase = showcase_override.is_some();
         let is_screenshot = screenshot_path.is_some();
 
         let dirs = match home.as_deref() {
@@ -3175,13 +3371,8 @@ mod macos {
 
         let (tray_ipc_tx, mut tray_ipc_rx) = tokio::sync::mpsc::unbounded_channel();
         let _tray_guard = if !is_screenshot {
-            let wake = Arc::new(|| {
-                DispatchQueue::main().exec_async(|| {
-                    if let Some(mtm) = MainThreadMarker::new() {
-                        NSApplication::sharedApplication(mtm).terminate(None);
-                    }
-                });
-            });
+            // Commands are dispatched via `tray_ipc_rx` below so `ReloadPrefs` never terminates the tray.
+            let wake = Arc::new(|| {});
             match crate::host::single_instance::acquire_tray_instance(
                 &dirs.runtime,
                 &tray_ipc_tx,
@@ -3198,31 +3389,24 @@ mod macos {
             None
         };
 
-        if !is_screenshot {
-            let _ = zenpie_x::ota::PendingHealth::confirm_healthy(
-                &dirs.data,
-                zenpie_gui_model::updater::AssetFamily::Gui,
-                env!("CARGO_PKG_VERSION"),
-            );
-            std::thread::spawn(move || {
-                while let Some(cmd) = tray_ipc_rx.blocking_recv() {
-                    if matches!(
-                        cmd,
-                        crate::host::single_instance::TrayCommand::Quit
-                            | crate::host::single_instance::TrayCommand::QuiesceForUpdate
-                    ) {
-                        DispatchQueue::main().exec_async(|| {
-                            if let Some(mtm) = MainThreadMarker::new() {
-                                NSApplication::sharedApplication(mtm).terminate(None);
-                            }
-                        });
-                        break;
-                    }
-                }
-            });
-        }
-        let initial_data = match showcase_override {
-            Some(sum) => TrayData::Showcase(sum),
+        let initial_pref = zenpie_gui_model::prefs::DesktopPrefs::load(&dirs.config)
+            .0
+            .locale;
+        let initial_locale = crate::locale::resolve_active_locale(initial_pref);
+        zenpie_gui_model::i18n::set_current_locale(initial_locale);
+        let locale = Arc::new(Mutex::new(initial_locale));
+
+        let showcase_kind = screenshot_path
+            .as_ref()
+            .and_then(|_| std::env::var("ZENPIE_TRAY_SHOWCASE").ok())
+            .filter(|k| showcase_summary(k, initial_locale).is_some());
+        let is_showcase = showcase_kind.is_some();
+
+        let initial_data = match showcase_kind {
+            Some(kind) => TrayData::Showcase {
+                kind,
+                range_override: None,
+            },
             None => TrayData::Live(Box::default()),
         };
         let data = Arc::new(Mutex::new(initial_data));
@@ -3233,8 +3417,53 @@ mod macos {
             Arc::clone(&data),
             Arc::clone(&usage_range),
             Arc::clone(&cmd_tx),
+            Arc::clone(&locale),
         );
         controller.setup_status_item(mtm);
+
+        if !is_screenshot {
+            let _ = zenpie_x::ota::PendingHealth::confirm_healthy(
+                &dirs.data,
+                zenpie_gui_model::updater::AssetFamily::Gui,
+                env!("CARGO_PKG_VERSION"),
+            );
+            let data_ipc = Arc::clone(&data);
+            let locale_ipc = Arc::clone(&locale);
+            let config_dir_ipc = dirs.config.clone();
+            let ctrl_ptr_ipc = Retained::as_ptr(&controller) as usize;
+            std::thread::spawn(move || {
+                while let Some(cmd) = tray_ipc_rx.blocking_recv() {
+                    match cmd {
+                        crate::host::single_instance::TrayCommand::Quit
+                        | crate::host::single_instance::TrayCommand::QuiesceForUpdate => {
+                            DispatchQueue::main().exec_async(|| {
+                                if let Some(mtm) = MainThreadMarker::new() {
+                                    NSApplication::sharedApplication(mtm).terminate(None);
+                                }
+                            });
+                            break;
+                        }
+                        crate::host::single_instance::TrayCommand::ReloadPrefs => {
+                            let (prefs, _) =
+                                zenpie_gui_model::prefs::DesktopPrefs::load(&config_dir_ipc);
+                            let next_locale = crate::locale::resolve_active_locale(prefs.locale);
+                            if let TrayData::Live(live) = &mut *lock_unpoison(&data_ipc) {
+                                live.set_prefs(prefs);
+                            }
+                            zenpie_gui_model::i18n::set_current_locale(next_locale);
+                            *lock_unpoison(&locale_ipc) = next_locale;
+                            DispatchQueue::main().exec_async(move || {
+                                if let Some(mtm) = MainThreadMarker::new() {
+                                    let ctrl = unsafe { &*(ctrl_ptr_ipc as *const TrayController) };
+                                    ctrl.update_status_tooltip(mtm);
+                                    ctrl.refresh_if_open(mtm);
+                                }
+                            });
+                        }
+                    }
+                }
+            });
+        }
 
         // Lightweight background Tokio runtime syncing local gateway updates into `Live`
         // without projecting a full `UiSnapshot` while the popover stays closed.
@@ -3242,6 +3471,7 @@ mod macos {
             let data_bg = Arc::clone(&data);
             let range_bg = Arc::clone(&usage_range);
             let cmd_tx_bg = Arc::clone(&cmd_tx);
+            let locale_bg = Arc::clone(&locale);
             let ctrl_ptr = Retained::as_ptr(&controller) as usize;
             std::thread::spawn(move || {
                 let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -3258,19 +3488,28 @@ mod macos {
 
                     let mut asked_usage = false;
                     while let Some(update) = updates.recv().await {
-                        let (questions, ask_usage) = {
+                        let is_prefs_update =
+                            matches!(update, zenpie_gui_model::session::Update::DesktopPrefs(_));
+                        let (questions, ask_usage, next_locale) = {
                             let mut guard = lock_unpoison(&data_bg);
                             let TrayData::Live(live) = &mut *guard else {
                                 continue;
                             };
                             let _ = live.receive(update);
+                            let next_locale = is_prefs_update.then(|| {
+                                crate::locale::resolve_active_locale(live.prefs().locale)
+                            });
                             let questions = live.questions();
                             let ask = !asked_usage && live.usage_status.is_some();
                             if ask {
                                 asked_usage = true;
                             }
-                            (questions, ask)
+                            (questions, ask, next_locale)
                         };
+                        if let Some(loc) = next_locale {
+                            zenpie_gui_model::i18n::set_current_locale(loc);
+                            *lock_unpoison(&locale_bg) = loc;
+                        }
                         for q in questions {
                             let _ = commands.send(q);
                         }
@@ -3281,6 +3520,9 @@ mod macos {
                         DispatchQueue::main().exec_async(move || {
                             if let Some(mtm) = MainThreadMarker::new() {
                                 let ctrl = unsafe { &*(ctrl_ptr as *const TrayController) };
+                                if is_prefs_update {
+                                    ctrl.update_status_tooltip(mtm);
+                                }
                                 ctrl.refresh_if_open(mtm);
                             }
                         });
@@ -3325,6 +3567,8 @@ mod macos {
 }
 
 pub fn run_tray_with_home(home: Option<std::path::PathBuf>) {
+    zenpie_gui_model::i18n::register_os_locale_detector(crate::locale::detect_os_locale_tag);
+
     #[cfg(target_os = "macos")]
     macos::run_macos_tray(home);
 
@@ -3333,10 +3577,433 @@ pub fn run_tray_with_home(home: Option<std::path::PathBuf>) {
 
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        eprintln!("zenpie-gui: 当前平台不支持独立系统托盘进程，已改为启动主界面进程。");
+        let loc = crate::locale::resolve_active_locale(
+            zenpie_gui_model::i18n::LocalePreference::System,
+        );
+        zenpie_gui_model::i18n::set_current_locale(loc);
+        eprintln!("{}", tray_text(loc, TrayKey::ErrorUnsupportedPlatform));
         crate::gui::run_window(crate::GuiStartOptions {
             home,
             ..Default::default()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::{UiInFlight, UiKey, UiOffer, UiQuota, UiQuotaWindow, UiTraceRow, UiVendorRow};
+    use zenpie_api::UsageSummaryDto;
+    use zenpie_gui_model::session::Update;
+
+    fn mk_vendor(
+        id: &str,
+        title: &str,
+        fetch_state: &'static str,
+        models: usize,
+        keys: usize,
+        quota: Option<UiQuota>,
+    ) -> UiVendorRow {
+        UiVendorRow {
+            plugin: "provider-test".into(),
+            id: id.into(),
+            name: title.into(),
+            plan: String::new(),
+            title: title.into(),
+            pool: id.into(),
+            keys: (0..keys)
+                .map(|i| UiKey {
+                    id: i as u64,
+                    label: format!("k{i}"),
+                    masked: "sk-***".into(),
+                    health: "healthy".into(),
+                    cooldown_secs: None,
+                })
+                .collect(),
+            strategy: "priority".into(),
+            address: None,
+            models: (0..models)
+                .map(|i| UiOffer {
+                    id: format!("m{i}"),
+                    name: format!("Model {i}"),
+                    on: true,
+                })
+                .collect(),
+            fetch_state,
+            fetch_error: None,
+            quota,
+            used_by_agent_ids: Vec::new(),
+            auth_methods: Vec::new(),
+            keyless: false,
+            has_settings: false,
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn usage_range_labels_localize_both_locales() {
+        assert_eq!(UsageRange::Today.label(Locale::ZhCn), "今日");
+        assert_eq!(UsageRange::Days7.label(Locale::ZhCn), "近 7 天");
+        assert_eq!(UsageRange::Days30.label(Locale::ZhCn), "近 30 天");
+
+        assert_eq!(UsageRange::Today.label(Locale::EnUs), "Today");
+        assert_eq!(UsageRange::Days7.label(Locale::EnUs), "7d");
+        assert_eq!(UsageRange::Days30.label(Locale::EnUs), "30d");
+    }
+
+    #[test]
+    fn relative_age_and_reset_labels_localize_both_locales() {
+        let now = 1_700_000_000_000u64;
+        assert_eq!(format_relative_age(now - 10_000, now, Locale::ZhCn), "刚刚");
+        assert_eq!(
+            format_relative_age(now - 120_000, now, Locale::ZhCn),
+            "2 分钟前"
+        );
+        assert_eq!(
+            format_relative_age(now - 7_200_000, now, Locale::ZhCn),
+            "2 小时前"
+        );
+        assert_eq!(
+            format_relative_age(now - 172_800_000, now, Locale::ZhCn),
+            "2 天前"
+        );
+
+        assert_eq!(
+            format_relative_age(now - 10_000, now, Locale::EnUs),
+            "Just now"
+        );
+        assert_eq!(
+            format_relative_age(now - 120_000, now, Locale::EnUs),
+            "2m ago"
+        );
+        assert_eq!(
+            format_relative_age(now - 7_200_000, now, Locale::EnUs),
+            "2h ago"
+        );
+        assert_eq!(
+            format_relative_age(now - 172_800_000, now, Locale::EnUs),
+            "2d ago"
+        );
+
+        assert_eq!(
+            compact_reset_label("2026-12-27T18:30:00Z", Locale::ZhCn).as_deref(),
+            Some("18:30 重置")
+        );
+        assert_eq!(
+            compact_reset_label("2026-12-27T18:30:00Z", Locale::EnUs).as_deref(),
+            Some("Resets 18:30")
+        );
+        assert_eq!(
+            compact_reset_label("42m后", Locale::ZhCn).as_deref(),
+            Some("42m后")
+        );
+        assert_eq!(
+            compact_reset_label("42m后", Locale::EnUs).as_deref(),
+            Some("in 42m")
+        );
+    }
+
+    #[test]
+    fn adapt_vendor_quota_locale_handles_pluralization_and_fallbacks() {
+        let v_one_model = mk_vendor("m1", "OneModel", "ready", 1, 0, None);
+        let v_three_models = mk_vendor("m3", "ThreeModels", "ready", 3, 0, None);
+        let v_one_key = mk_vendor("k1", "OneKey", "ready", 0, 1, None);
+        let v_two_keys = mk_vendor("k2", "TwoKeys", "ready", 0, 2, None);
+        let v_failed = mk_vendor("f", "Failed", "failed", 0, 0, None);
+        let v_waiting = mk_vendor("w", "Waiting", "waiting", 0, 0, None);
+        let v_default_win = mk_vendor(
+            "q",
+            "QuotaVendor",
+            "ready",
+            0,
+            0,
+            Some(UiQuota {
+                used: None,
+                remaining: None,
+                text: String::new(),
+                plan: None,
+                balance_text: None,
+                windows: vec![UiQuotaWindow {
+                    name: String::new(),
+                    used: None,
+                    remaining: Some(50.0),
+                    resets_at: Some("2026-12-27T09:00:00Z".into()),
+                    aside: false,
+                }],
+            }),
+        );
+
+        assert_eq!(
+            adapt_vendor_quota_locale(&v_one_model, Locale::EnUs).0.display,
+            TrayQuotaDisplay::Fallback {
+                text: "1 model".into(),
+                warn: false
+            }
+        );
+        assert_eq!(
+            adapt_vendor_quota_locale(&v_three_models, Locale::EnUs).0.display,
+            TrayQuotaDisplay::Fallback {
+                text: "3 models".into(),
+                warn: false
+            }
+        );
+        assert_eq!(
+            adapt_vendor_quota_locale(&v_one_key, Locale::EnUs).0.display,
+            TrayQuotaDisplay::Fallback {
+                text: "1 key".into(),
+                warn: false
+            }
+        );
+        assert_eq!(
+            adapt_vendor_quota_locale(&v_two_keys, Locale::EnUs).0.display,
+            TrayQuotaDisplay::Fallback {
+                text: "2 keys".into(),
+                warn: false
+            }
+        );
+        assert_eq!(
+            adapt_vendor_quota_locale(&v_failed, Locale::EnUs).0.display,
+            TrayQuotaDisplay::Fallback {
+                text: "Error".into(),
+                warn: true
+            }
+        );
+        assert_eq!(
+            adapt_vendor_quota_locale(&v_waiting, Locale::EnUs).0.display,
+            TrayQuotaDisplay::Fallback {
+                text: "Syncing".into(),
+                warn: false
+            }
+        );
+        assert_eq!(
+            adapt_vendor_quota_locale(&v_one_model, Locale::ZhCn).0.display,
+            TrayQuotaDisplay::Fallback {
+                text: "1 个模型".into(),
+                warn: false
+            }
+        );
+        assert_eq!(
+            adapt_vendor_quota_locale(&v_two_keys, Locale::ZhCn).0.display,
+            TrayQuotaDisplay::Fallback {
+                text: "2 个密钥".into(),
+                warn: false
+            }
+        );
+
+        match adapt_vendor_quota_locale(&v_default_win, Locale::EnUs).0.display {
+            TrayQuotaDisplay::Meters { items, .. } => {
+                assert_eq!(items[0].label, "Quota");
+                assert_eq!(items[0].reset_hint.as_deref(), Some("Resets 09:00"));
+            }
+            other => panic!("expected Meters, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn from_snapshot_at_locale_renders_inflight_traces_and_usage_in_en_us_and_zh_cn() {
+        let now_ms = 1_700_000_120_000u64;
+        let mut live = Live::default();
+        live.receive(Update::UsageSummary(UsageSummaryDto {
+            available: true,
+            range: "today".into(),
+            requests: 1,
+            input_tokens: 42_000,
+            cache_read_tokens: 32_400,
+            total_tokens: 43_000,
+            billed_cost_usd: 0.24,
+            ..Default::default()
+        }));
+        let mut snap = UiSnapshot::from_live(&live, None, Vec::new());
+        snap.inflight = vec![
+            UiInFlight {
+                request_id: "r1".into(),
+                agent_id: "a1".into(),
+                agent_name: "Claude Code".into(),
+                canonical_id: "claude".into(),
+                agent_icon: None,
+                model: Some("anthropic/claude-opus-5-6".into()),
+                provider: Some("Anthropic".into()),
+                phase: "answering",
+                phase_text: String::new(),
+                active_tool: None,
+                elapsed_secs: 6,
+                ttft_ms: Some(340),
+                output_tokens_est: Some(620),
+                input_tokens: Some(42_000),
+                cache_read_tokens: Some(32_760),
+                live_tps: Some(92.4),
+                context_window: None,
+            },
+            UiInFlight {
+                request_id: "r2".into(),
+                agent_id: "a2".into(),
+                agent_name: "Codex".into(),
+                canonical_id: "codex".into(),
+                agent_icon: None,
+                model: Some("openai/gpt-5.3-codex".into()),
+                provider: Some("OpenAI".into()),
+                phase: "routing",
+                phase_text: String::new(),
+                active_tool: None,
+                elapsed_secs: 1,
+                ttft_ms: None,
+                output_tokens_est: None,
+                input_tokens: None,
+                cache_read_tokens: None,
+                live_tps: None,
+                context_window: None,
+            },
+        ];
+
+        let en = TraySummary::from_snapshot_at_locale(&snap, now_ms, UsageRange::Today, Locale::EnUs);
+        assert_eq!(en.requests[0].status_text, "Answering");
+        assert_eq!(en.requests[0].telemetry_right, "↑42K cache 78%  ↓~620  6s");
+        assert_eq!(en.requests[1].status_text, "Connecting");
+        assert_eq!(en.requests[1].telemetry_left, "Waiting…");
+        assert_eq!(
+            en.usage.as_ref().expect("usage").summary_text,
+            "$0.24   43K tok   Cache 77%   1 req"
+        );
+
+        let zh = TraySummary::from_snapshot_at_locale(&snap, now_ms, UsageRange::Today, Locale::ZhCn);
+        assert_eq!(zh.requests[0].status_text, "回答中");
+        assert_eq!(zh.requests[0].telemetry_right, "↑42K 缓存78%  ↓~620  6s");
+        assert_eq!(zh.requests[1].status_text, "连接中");
+        assert_eq!(zh.requests[1].telemetry_left, "等待首字");
+        assert_eq!(
+            zh.usage.as_ref().expect("usage").summary_text,
+            "$0.24   43K Token   缓存 77%   1 次"
+        );
+
+        // Traces + plural requests in English
+        snap.inflight.clear();
+        snap.traces = vec![UiTraceRow {
+            request_id: "t1".into(),
+            started_at_ms: now_ms - 180_000,
+            agent: "Pi".into(),
+            canonical_id: "pi".into(),
+            agent_icon: None,
+            model: "deepseek/deepseek-v4".into(),
+            provider: "DeepSeek".into(),
+            route_name: None,
+            status: 0,
+            total_ms: 500,
+            ttft_ms: None,
+            generation_ms: None,
+            tps: None,
+            input_tokens: Some(10_000),
+            output_tokens: Some(0),
+            cache_read_tokens: Some(5_000),
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            context_window: None,
+            billed_cost_usd: 0.0,
+            cache_saved_usd: 0.0,
+            translated: false,
+            stop_reason: None,
+            error_summary: None,
+            chain: String::new(),
+            tool_calls: Vec::new(),
+            hops_count: 1,
+            hops: Vec::new(),
+        }];
+        if let Some(u) = snap.usage_summary.as_mut() {
+            u.requests = 148;
+        }
+        let en_idle =
+            TraySummary::from_snapshot_at_locale(&snap, now_ms, UsageRange::Today, Locale::EnUs);
+        assert_eq!(en_idle.requests[0].status_text, "Failed");
+        assert_eq!(en_idle.requests[0].telemetry_right, "↑10K cache 50%  3m ago");
+        assert_eq!(
+            en_idle.usage.as_ref().expect("usage").summary_text,
+            "$0.24   43K tok   Cache 77%   148 reqs"
+        );
+    }
+
+    #[test]
+    fn showcase_summary_localizes_normal_and_heavy() {
+        let normal_en = showcase_summary("normal", Locale::EnUs).expect("normal en");
+        assert_eq!(normal_en.requests[0].status_text, "Answering");
+        assert_eq!(normal_en.requests[1].status_text, "Tool");
+        assert!(normal_en.requests[0].telemetry_right.contains("cache 78%"));
+        assert_eq!(
+            normal_en.usage.as_ref().expect("usage").summary_text,
+            "$3.42   2.10M tok   Cache 78%   148 reqs"
+        );
+
+        let heavy_en = showcase_summary("heavy", Locale::EnUs).expect("heavy en");
+        assert_eq!(heavy_en.requests[0].status_text, "Answering");
+        assert_eq!(heavy_en.requests[2].status_text, "Tool");
+        match &heavy_en.vendors[0].display {
+            TrayQuotaDisplay::Meters { items, .. } => {
+                assert_eq!(items[0].label, "5h");
+                assert_eq!(items[0].reset_hint.as_deref(), Some("in 42m"));
+                assert_eq!(items[1].label, "Weekly");
+                assert_eq!(items[1].reset_hint.as_deref(), Some("in 2d"));
+            }
+            other => panic!("expected Meters, got {other:?}"),
+        }
+        assert_eq!(
+            heavy_en.usage.as_ref().expect("usage").summary_text,
+            "$28.40   19.4M tok   Cache 79%   1.2K reqs"
+        );
+
+        let heavy_zh = showcase_summary("heavy", Locale::ZhCn).expect("heavy zh");
+        assert_eq!(heavy_zh.requests[0].status_text, "回答中");
+        assert_eq!(heavy_zh.requests[2].status_text, "调用工具");
+        assert_eq!(
+            heavy_zh.usage.as_ref().expect("usage").summary_text,
+            "$28.40   19.4M Token   缓存 79%   1.2K 次"
+        );
+        assert!(showcase_summary("unknown", Locale::EnUs).is_none());
+    }
+
+    #[test]
+    fn from_live_with_range_locale_respects_explicit_locale() {
+        let mut live = Live::default();
+        live.receive(Update::UsageSummary(UsageSummaryDto {
+            available: true,
+            range: "today".into(),
+            requests: 1,
+            input_tokens: 42_000,
+            cache_read_tokens: 32_400,
+            total_tokens: 43_000,
+            billed_cost_usd: 0.24,
+            ..Default::default()
+        }));
+        live.receive(Update::RequestPhaseEvent(zenpie_api::InFlightRequest {
+            request_id: "req-live-locale".into(),
+            agent: Some("claude".into()),
+            model: Some("anthropic/claude-opus-5-6".into()),
+            phase: zenpie_api::RequestPhase::Answering,
+            started_at_ms: now_unix_ms().saturating_sub(4_000),
+            input_tokens: Some(42_000),
+            cache_read_tokens: Some(32_400),
+            output_tokens_est: Some(510),
+            ..Default::default()
+        }));
+
+        // Verify UiSnapshot::from_live_with_locale itself carries the explicit locale
+        // independent of process-level current_locale().
+        let snap_en = UiSnapshot::from_live_with_locale(&live, None, Vec::new(), Locale::EnUs);
+        assert_eq!(snap_en.inflight[0].phase_text, "Answering");
+        let snap_zh = UiSnapshot::from_live_with_locale(&live, None, Vec::new(), Locale::ZhCn);
+        assert_eq!(snap_zh.inflight[0].phase_text, "回答中");
+
+        let en = TraySummary::from_live_with_range_locale(&live, UsageRange::Today, Locale::EnUs);
+        assert_eq!(en.requests[0].status_text, "Answering");
+        assert!(en.requests[0].telemetry_right.starts_with("↑42K cache 77%"));
+        assert_eq!(
+            en.usage.as_ref().expect("usage").summary_text,
+            "$0.24   43K tok   Cache 77%   1 req"
+        );
+
+        let zh = TraySummary::from_live_with_range_locale(&live, UsageRange::Today, Locale::ZhCn);
+        assert_eq!(zh.requests[0].status_text, "回答中");
+        assert!(zh.requests[0].telemetry_right.starts_with("↑42K 缓存77%"));
+        assert_eq!(
+            zh.usage.as_ref().expect("usage").summary_text,
+            "$0.24   43K Token   缓存 77%   1 次"
+        );
     }
 }

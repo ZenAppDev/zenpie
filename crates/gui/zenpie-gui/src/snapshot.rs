@@ -7,13 +7,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use zenpie_api::RequestPhase;
+use zenpie_gui_model::i18n::{HostKey, Locale, current_locale, host_fmt, host_text};
 use zenpie_gui_model::matrix::canonical_agent_id;
 use zenpie_gui_model::session::{InstanceConnectionState, LiveAgentRow};
 
 use crate::add::UiTool;
 use crate::live::{
     Addable, AuthMethod, Extension, Fetch, Kind, Kit, Live, Need, Quota, RemoteQuotaRow, Tried,
-    VendorRow, context_text, effort_text, phase_text,
+    VendorRow, context_text, effort_text_for, phase_text_for,
 };
 
 pub use extra::*;
@@ -307,6 +308,7 @@ pub struct UiSnapshot {
     pub loaded: bool,
     pub service: &'static str,
     pub theme_override: Option<&'static str>,
+    pub locale_override: Option<&'static str>,
     pub agents: Vec<UiAgent>,
     pub new_agents: Vec<UiNewAgent>,
     pub choices: Vec<UiChoice>,
@@ -349,10 +351,19 @@ impl UiSnapshot {
         last_error: Option<String>,
         pending_undos: Vec<UiUndoNotice>,
     ) -> Self {
+        Self::from_live_with_locale(live, last_error, pending_undos, current_locale())
+    }
+
+    pub fn from_live_with_locale(
+        live: &Live,
+        last_error: Option<String>,
+        pending_undos: Vec<UiUndoNotice>,
+        locale: Locale,
+    ) -> Self {
         let vendor_rows = live.vendor_rows();
         let agents = live
             .agents()
-            .map(|a| project_agent(live, a, &vendor_rows))
+            .map(|a| project_agent(live, a, &vendor_rows, locale))
             .collect();
         let new_agents = live
             .new_agents()
@@ -382,7 +393,7 @@ impl UiSnapshot {
                     .iter()
                     .map(|e| UiEffort {
                         value: e.clone(),
-                        label: effort_text(e).to_string(),
+                        label: effort_text_for(e, locale).to_string(),
                     })
                     .collect(),
             })
@@ -439,7 +450,10 @@ impl UiSnapshot {
                 .map(|all| all.iter().cloned().map(project_need).collect()),
             sending: g.sending,
             problem: g.problem.clone(),
-            with: g.with.as_ref().map(|_| "协议转换 · 无需权限".into()),
+            with: g
+                .with
+                .as_ref()
+                .map(|_| host_text(locale, HostKey::SnapshotProtocolBridgeWith).into()),
         });
 
         let mut marks = BTreeMap::new();
@@ -460,6 +474,7 @@ impl UiSnapshot {
                 }
             },
             theme_override: crate::theme_override_from_env(),
+            locale_override: crate::locale::locale_override_code(),
             agents,
             new_agents,
             choices,
@@ -484,7 +499,7 @@ impl UiSnapshot {
                 .collect(),
             rules_text: live.rules_text().into(),
             kits: live.kits(),
-            inflight: project_inflight(live),
+            inflight: project_inflight_with_locale(live, locale),
             flow: project_flow(live),
             traces: project_traces(live),
             usage_status: project_usage_status(live),
@@ -504,7 +519,12 @@ impl UiSnapshot {
     }
 }
 
-fn project_agent(live: &Live, agent: &LiveAgentRow, vendor_rows: &[VendorRow]) -> UiAgent {
+fn project_agent(
+    live: &Live,
+    agent: &LiveAgentRow,
+    vendor_rows: &[VendorRow],
+    locale: Locale,
+) -> UiAgent {
     let on = live.is_on(agent);
     let policy = live.policy(agent);
     let model_id = live.model(agent);
@@ -539,23 +559,24 @@ fn project_agent(live: &Live, agent: &LiveAgentRow, vendor_rows: &[VendorRow]) -
         }
     };
     let status_text = if !agent.detected {
-        "未安装".into()
+        host_text(locale, HostKey::PhaseNotInstalled).into()
     } else if !on {
         String::new()
     } else if let Some(req) = activity {
-        format!(
-            "{} {} 秒",
-            phase_text(req),
-            seconds_since(req.phase_since_ms)
+        let secs = seconds_since(req.phase_since_ms).to_string();
+        host_fmt(
+            locale,
+            HostKey::PhaseElapsed,
+            &[("phase", phase_text_for(req, locale)), ("secs", &secs)],
         )
     } else if let Some(done) = terminal {
         match done {
-            RequestPhase::Completed => "已完成".into(),
-            RequestPhase::Failed => "请求失败".into(),
-            _ => "空闲".into(),
+            RequestPhase::Completed => host_text(locale, HostKey::PhaseCompleted).into(),
+            RequestPhase::Failed => host_text(locale, HostKey::PhaseFailed).into(),
+            _ => host_text(locale, HostKey::PhaseIdle).into(),
         }
     } else {
-        "空闲".into()
+        host_text(locale, HostKey::PhaseIdle).into()
     };
 
     UiAgent {
@@ -580,7 +601,7 @@ fn project_agent(live: &Live, agent: &LiveAgentRow, vendor_rows: &[VendorRow]) -
                     .iter()
                     .map(|e| UiEffort {
                         value: e.clone(),
-                        label: effort_text(e).to_string(),
+                        label: effort_text_for(e, locale).to_string(),
                     })
                     .collect()
             })

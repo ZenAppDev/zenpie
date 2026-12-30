@@ -1,3 +1,40 @@
+import type { Locale } from './types';
+
+const NUMBER_FORMATTERS: Record<Locale, Intl.NumberFormat> = {
+  'zh-CN': new Intl.NumberFormat('zh-CN'),
+  'en-US': new Intl.NumberFormat('en-US'),
+};
+
+const CLOCK_FORMATTERS: Record<Locale, Intl.DateTimeFormat> = {
+  'zh-CN': new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }),
+  'en-US': new Intl.DateTimeFormat('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }),
+};
+
+const SHORT_DATE_FORMATTERS: Record<Locale, Intl.DateTimeFormat> = {
+  'zh-CN': new Intl.DateTimeFormat('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+  }),
+  'en-US': new Intl.DateTimeFormat('en-US', {
+    month: 'numeric',
+    day: 'numeric',
+  }),
+};
+
+export function formatCount(n: number, locale: Locale = 'zh-CN'): string {
+  return (NUMBER_FORMATTERS[locale] ?? NUMBER_FORMATTERS['en-US']).format(n);
+}
+
 export function formatTokens(n: number | null | undefined, mDecimals = 2): string {
   if (n == null || n === 0) return '0';
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(mDecimals)}M`;
@@ -20,11 +57,22 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${ms}ms`;
 }
 
-export function formatClock(ms: number): string {
+export function formatClock(ms: number, locale?: Locale): string {
   if (!ms) return '—';
   const d = new Date(ms);
+  if (locale) {
+    return (CLOCK_FORMATTERS[locale] ?? CLOCK_FORMATTERS['en-US']).format(d);
+  }
   const pad = (v: number) => String(v).padStart(2, '0');
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export function formatBucketDate(ms: number, range: string, locale: Locale = 'zh-CN'): string {
+  const d = new Date(ms);
+  if (range === 'today') {
+    return `${String(d.getHours()).padStart(2, '0')}:00`;
+  }
+  return (SHORT_DATE_FORMATTERS[locale] ?? SHORT_DATE_FORMATTERS['en-US']).format(d);
 }
 
 export function formatUsd(v: number, zero = '—'): string {

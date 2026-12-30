@@ -4,6 +4,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::Command;
 use crate::hub;
+use crate::i18n::{HostKey, host_t};
 
 #[derive(Clone)]
 pub struct SessionClient {
@@ -29,7 +30,7 @@ impl SessionClient {
     pub fn send(&self, cmd: Command) -> Result<(), String> {
         self.tx
             .send(cmd)
-            .map_err(|_| "本地服务连接已断开".to_string())
+            .map_err(|_| host_t(HostKey::SessionLocalDisconnected).to_string())
     }
 
     pub fn is_closed(&self) -> bool {
@@ -49,7 +50,7 @@ impl SessionClient {
                 request: Box::new(request),
                 reply: reply_tx,
             })
-            .map_err(|_| "本地服务连接已断开，请稍后重试".to_string())?;
+            .map_err(|_| host_t(HostKey::SessionLocalDisconnectedRetry).to_string())?;
         Ok(HubStream { rx: reply_rx })
     }
 }

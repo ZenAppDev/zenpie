@@ -12,6 +12,7 @@ pub use fonts::{
 };
 
 use surfaces::{compose_palette, surface_for_preset};
+use crate::i18n::{HostKey, Locale, current_locale, host_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WindowBackdrop {
@@ -133,19 +134,24 @@ impl ThemePreset {
         }
     }
 
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::GoogleBlue => "Google 蓝",
-            Self::GoogleGreen => "Google 绿",
-            Self::GoogleIndigo => "Gemini 靛紫",
-            Self::GoogleNeutral => "纯净石墨",
-            Self::AuroraMint => "极光青岚",
-            Self::SunsetAmber => "落日琥珀",
-            Self::SakuraRose => "樱雾绯红",
-            Self::OceanMist => "海雾蔚蓝",
-            Self::TwilightViolet => "暮光紫岚",
-            Self::ForestMoss => "松林苔绿",
-        }
+    pub const fn label_for(self, locale: Locale) -> &'static str {
+        let key = match self {
+            Self::GoogleBlue => HostKey::ThemeGoogleBlue,
+            Self::GoogleGreen => HostKey::ThemeGoogleGreen,
+            Self::GoogleIndigo => HostKey::ThemeGoogleIndigo,
+            Self::GoogleNeutral => HostKey::ThemeGoogleNeutral,
+            Self::AuroraMint => HostKey::ThemeAuroraMint,
+            Self::SunsetAmber => HostKey::ThemeSunsetAmber,
+            Self::SakuraRose => HostKey::ThemeSakuraRose,
+            Self::OceanMist => HostKey::ThemeOceanMist,
+            Self::TwilightViolet => HostKey::ThemeTwilightViolet,
+            Self::ForestMoss => HostKey::ThemeForestMoss,
+        };
+        host_text(locale, key)
+    }
+
+    pub fn label(self) -> &'static str {
+        self.label_for(current_locale())
     }
 
     pub const fn subtitle(self) -> &'static str {
@@ -188,12 +194,17 @@ impl AppearanceMode {
         }
     }
 
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::System => "跟随系统",
-            Self::Light => "浅色",
-            Self::Dark => "深色",
-        }
+    pub const fn label_for(self, locale: Locale) -> &'static str {
+        let key = match self {
+            Self::System => HostKey::ThemeModeSystem,
+            Self::Light => HostKey::ThemeModeLight,
+            Self::Dark => HostKey::ThemeModeDark,
+        };
+        host_text(locale, key)
+    }
+
+    pub fn label(self) -> &'static str {
+        self.label_for(current_locale())
     }
 
     pub const fn resolve_dark(self, system_is_dark: bool) -> bool {

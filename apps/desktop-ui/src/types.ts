@@ -1,5 +1,8 @@
 export type ServiceState = 'connecting' | 'connected' | 'disconnected' | 'stopped';
 
+export type Locale = 'zh-CN' | 'en-US';
+export type LocalePreference = 'system' | Locale;
+
 export type AgentPhase = 'off' | 'idle' | 'routing' | 'thinking' | 'tool' | 'answering' | 'completed' | 'failed';
 
 export type TabKey = 'agents' | 'ext' | 'prov' | 'live' | 'use' | 'set';
@@ -677,6 +680,8 @@ export interface UiOtaState {
 
 export interface UiPrefs {
   appearanceMode: 'system' | 'light' | 'dark';
+  locale: LocalePreference;
+  resolvedLocale: Locale;
   closeToTray: boolean;
   reduceMotion: boolean;
   hideAccounts: boolean;
@@ -693,6 +698,7 @@ export interface UiSnapshot {
   loaded: boolean;
   service: ServiceState;
   themeOverride: 'light' | 'dark' | null;
+  localeOverride: Locale | null;
   agents: UiAgent[];
   newAgents: UiNewAgent[];
   choices: UiChoice[];

@@ -74,6 +74,7 @@ cmd_check_docs() {
 
 cmd_check_ui() {
   python3 "$ROOT/scripts/check-words.py"
+  python3 "$ROOT/scripts/check-i18n.py"
   (cd "$ROOT/apps/desktop-ui" && npm run lint && npm run build >/dev/null)
 }
 

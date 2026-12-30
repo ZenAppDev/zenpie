@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { ChevronRightIcon } from 'lucide-react';
 import { Button } from '@/components/panelui/button';
 import type { useChanges } from '../hooks';
+import { useI18n, type PlainMessageKey } from '../i18n';
 import type { UiFileChange, UiSetting } from '../types';
 import { Cells, Waiting } from './Dither';
 import { Notice, Seg } from './shared';
@@ -11,10 +12,10 @@ import { Notice, Seg } from './shared';
 const FIRST = 6;
 
 type Mark = 'edit' | 'add' | 'del';
-const MARKS: Record<Mark, { sign: string; tone: string; word: string }> = {
-  edit: { sign: '~', tone: 'text-warning', word: '修改' },
-  add: { sign: '+', tone: 'text-success', word: '新增' },
-  del: { sign: '−', tone: 'text-destructive', word: '移除' },
+const MARKS: Record<Mark, { sign: string; tone: string; wordKey: PlainMessageKey }> = {
+  edit: { sign: '~', tone: 'text-warning', wordKey: 'changes.mark.edit' },
+  add: { sign: '+', tone: 'text-success', wordKey: 'changes.mark.add' },
+  del: { sign: '−', tone: 'text-destructive', wordKey: 'changes.mark.del' },
 };
 
 function markOf(s: UiSetting): Mark {
@@ -22,58 +23,67 @@ function markOf(s: UiSetting): Mark {
   return s.after !== null ? 'add' : 'del';
 }
 
-function Count({ mark, n, unit }: { mark: Mark; n: number; unit: string }) {
+function Count({ mark, n, kind }: { mark: Mark; n: number; kind: 'line' | 'item' }) {
+  const { plural } = useI18n();
   if (n === 0) return null;
-  return (
-    <span className={MARKS[mark].tone}>
-      {MARKS[mark].word} {n} {unit}
-    </span>
-  );
+  const text =
+    kind === 'line'
+      ? mark === 'add'
+        ? plural(n, { one: 'changes.count.addLineOne', other: 'changes.count.addLineOther' })
+        : plural(n, { one: 'changes.count.delLineOne', other: 'changes.count.delLineOther' })
+      : mark === 'edit'
+        ? plural(n, { one: 'changes.count.editItemOne', other: 'changes.count.editItemOther' })
+        : mark === 'add'
+          ? plural(n, { one: 'changes.count.addItemOne', other: 'changes.count.addItemOther' })
+          : plural(n, { one: 'changes.count.delItemOne', other: 'changes.count.delItemOther' });
+  return <span className={MARKS[mark].tone}>{text}</span>;
 }
 
 /** What changed in a file, in one line. */
 function Summary({ change }: { change: UiFileChange }) {
+  const { t } = useI18n();
   if (change.note) return <>{change.note}</>;
   if (!change.settings) {
     return (
       <>
-        <Count mark="add" n={change.added} unit="行" />
-        <Count mark="del" n={change.removed} unit="行" />
+        <Count mark="add" n={change.added} kind="line" />
+        <Count mark="del" n={change.removed} kind="line" />
       </>
     );
   }
-  if (change.settings.length === 0) return <>仅格式变化</>;
+  if (change.settings.length === 0) return <>{t('changes.formatOnly')}</>;
   const count = (mark: Mark) => change.settings!.filter((s) => markOf(s) === mark).length;
   return (
     <>
-      <Count mark="edit" n={count('edit')} unit="项" />
-      <Count mark="add" n={count('add')} unit="项" />
-      <Count mark="del" n={count('del')} unit="项" />
+      <Count mark="edit" n={count('edit')} kind="item" />
+      <Count mark="add" n={count('add')} kind="item" />
+      <Count mark="del" n={count('del')} kind="item" />
     </>
   );
 }
 
 function Setting({ setting }: { setting: UiSetting }) {
+  const { t } = useI18n();
   const mark = markOf(setting);
-  const { sign, tone, word } = MARKS[mark];
+  const { sign, tone, wordKey } = MARKS[mark];
   const { before, after } = setting;
   const same = before !== null && before === after;
   return (
     <li data-setting={mark} className="grid grid-cols-[12px_minmax(0,1fr)] gap-x-2.5 border-b py-2 font-mono text-[12px] leading-5 last:border-b-0">
-      <span role="img" aria-label={word} className={`font-semibold ${tone}`}>
+      <span role="img" aria-label={t(wordKey)} className={`font-semibold ${tone}`}>
         {sign}
       </span>
       <div className="min-w-0">
         <p className="font-medium break-all">{setting.name}</p>
         {before !== null && !same ? (
           <p className={`line-clamp-2 break-all text-muted-foreground ${after !== null ? 'line-through' : ''}`} title={before}>
-            {before || '（空）'}
+            {before || t('changes.emptyValue')}
           </p>
         ) : null}
         {after !== null ? (
           <p className="line-clamp-2 break-all" title={after}>
-            {after || '（空）'}
-            {same ? <span className="font-sans text-muted-foreground"> 已更新</span> : null}
+            {after || t('changes.emptyValue')}
+            {same ? <span className="font-sans text-muted-foreground"> {t('changes.updated')}</span> : null}
           </p>
         ) : null}
       </div>
@@ -82,6 +92,7 @@ function Setting({ setting }: { setting: UiSetting }) {
 }
 
 function Group({ name, list }: { name: string; list: UiSetting[] }) {
+  const { plural } = useI18n();
   const [all, setAll] = useState(false);
   const shown = all || list.length <= FIRST + 2 ? list : list.slice(0, FIRST);
   return (
@@ -89,7 +100,9 @@ function Group({ name, list }: { name: string; list: UiSetting[] }) {
       {name ? (
         <h3 className="flex items-baseline justify-between pt-5 pb-1 text-[12px] font-semibold text-muted-foreground">
           <span className="truncate font-mono">{name}</span>
-          <span className="tabular-nums">{list.length} 项</span>
+          <span className="tabular-nums">
+            {plural(list.length, { one: 'changes.itemCountOne', other: 'changes.itemCountOther' })}
+          </span>
         </h3>
       ) : null}
       <ul>
@@ -99,7 +112,10 @@ function Group({ name, list }: { name: string; list: UiSetting[] }) {
       </ul>
       {shown.length < list.length ? (
         <Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" onClick={() => setAll(true)}>
-          显示其余 {list.length - shown.length} 项
+          {plural(list.length - shown.length, {
+            one: 'changes.showRemainingOne',
+            other: 'changes.showRemainingOther',
+          })}
         </Button>
       ) : null}
     </section>
@@ -114,12 +130,13 @@ const LINE = {
 
 /** Long lines wrap, so nothing has to be scrolled sideways. */
 function Lines({ change }: { change: UiFileChange }) {
+  const { t } = useI18n();
   return (
     <div className="selectable mt-3 overflow-clip rounded-lg border py-1 font-mono text-[12px] leading-5">
       {change.lines.map((line, i) =>
         line.tag === 'gap' ? (
           <div key={i} className="my-1 bg-muted/60 px-3 font-sans text-[12px] text-muted-foreground">
-            未变更的内容已折叠
+            {t('changes.unchangedCollapsed')}
           </div>
         ) : (
           <div key={i} data-line={line.tag} className={`grid grid-cols-[10px_minmax(0,1fr)] gap-x-2 px-3 ${LINE[line.tag].look}`}>
@@ -136,6 +153,7 @@ function Lines({ change }: { change: UiFileChange }) {
 
 /** One file: its settings when it is made of them, and its lines. */
 export function FileChange({ change }: { change: UiFileChange }) {
+  const { t } = useI18n();
   const [view, setView] = useState('settings');
   const settings = change.settings ?? [];
   if (settings.length === 0) return <Lines change={change} />;
@@ -143,12 +161,12 @@ export function FileChange({ change }: { change: UiFileChange }) {
   return (
     <>
       <Seg
-        label="查看方式"
+        label={t('changes.viewModeAria')}
         t="diff"
         v={view}
         opts={[
-          ['settings', '设置项'],
-          ['lines', '原始差异'],
+          ['settings', t('changes.viewSettings')],
+          ['lines', t('changes.viewLines')],
         ]}
         on={setView}
       />
@@ -166,6 +184,7 @@ export function FileChange({ change }: { change: UiFileChange }) {
 }
 
 function FileRow({ change, onOpen }: { change: UiFileChange; onOpen: () => void }) {
+  const { t } = useI18n();
   const can = change.lines.length > 0;
   return (
     <button
@@ -180,7 +199,7 @@ function FileRow({ change, onOpen }: { change: UiFileChange; onOpen: () => void 
           {change.path}
         </span>
         <span className="flex gap-2.5 text-[12.5px] leading-5 text-muted-foreground tabular-nums">
-          {change.kind === 'new' && !change.note ? <span>新建文件</span> : null}
+          {change.kind === 'new' && !change.note ? <span>{t('changes.newFile')}</span> : null}
           <Summary change={change} />
         </span>
       </span>
@@ -190,16 +209,17 @@ function FileRow({ change, onOpen }: { change: UiFileChange; onOpen: () => void 
 }
 
 export function Changes({ asked, onOpen }: { asked: ReturnType<typeof useChanges>; onOpen: (path: string) => void }): ReactNode {
+  const { t } = useI18n();
   const { answer, problem, asking } = asked;
-  if (problem) return <Notice tone="danger">无法读取变更：{problem}</Notice>;
-  if (!answer) return <Waiting label="正在比对配置文件" />;
-  if (answer.length === 0) return <p className="py-3 text-[13px] text-muted-foreground">无变更</p>;
+  if (problem) return <Notice tone="danger">{t('changes.loadFailed', { problem })}</Notice>;
+  if (!answer) return <Waiting label={t('changes.loading')} />;
+  if (answer.length === 0) return <p className="py-3 text-[13px] text-muted-foreground">{t('changes.none')}</p>;
   return (
     <div data-t="changes" className="async-reveal">
       {asking ? (
         <p role="status" className="flex items-center gap-1.5 pb-1 text-[12px] text-muted-foreground">
           <Cells size={13} />
-          正在重新比对配置文件
+          {t('changes.reloading')}
         </p>
       ) : null}
       <div className={`transition-opacity duration-150 ${asking ? 'opacity-60' : ''}`}>

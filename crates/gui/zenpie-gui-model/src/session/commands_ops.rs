@@ -24,6 +24,7 @@ use super::worker::{ActiveGateway, WorkspaceRuntime, startup};
 use super::{Command, InstanceConnectionState, IssuedKeyBanner, Update};
 use crate::client::AdminClient;
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
+use crate::i18n::{HostKey, Locale, current_locale, host_f, host_plural, host_t};
 use crate::local_gateway::{LocalGatewayAvailability, LocalGatewayLocator};
 
 fn format_refresh_models_outcome(
@@ -32,7 +33,8 @@ fn format_refresh_models_outcome(
 ) -> Result<String, String> {
     let added = resp.routes_added.len();
     let suffix = if added > 0 {
-        format!("，已自动补充 {added} 条模型路线")
+        let count = added.to_string();
+        host_f(HostKey::OpsRoutesAutoAdded, &[("count", &count)])
     } else {
         String::new()
     };
@@ -57,31 +59,41 @@ fn format_refresh_models_outcome(
         } else {
             entry.label.as_str()
         };
+        let count = entry.models.len().to_string();
         return match entry.status {
-            ProviderModelFetchStatus::Error => Err(format!(
-                "刷新 {label} 模型列表失败：{}",
-                entry.error.as_deref().unwrap_or("服务商请求失败")
-            )),
+            ProviderModelFetchStatus::Error => {
+                let detail = entry
+                    .error
+                    .as_deref()
+                    .unwrap_or_else(|| host_t(HostKey::OpsProviderRequestFailed));
+                Err(host_f(
+                    HostKey::OpsRefreshModelsFailed,
+                    &[("label", label), ("detail", detail)],
+                ))
+            }
             ProviderModelFetchStatus::Unconfigured => {
-                Err(format!("{label} 尚未配置 API 密钥，无法刷新模型列表"))
+                Err(host_f(HostKey::OpsRefreshModelsNoKey, &[("label", label)]))
             }
             _ if entry.models.len() > 10
                 && entry.enabled_count == 0
                 && entry.selection_mode.eq_ignore_ascii_case("allowlist") =>
             {
-                Ok(format!(
-                    "已刷新 {label} 模型列表（共 {} 个模型，超过 10 个未自动启用，请在「可用模型」按需开启）",
-                    entry.models.len()
+                Ok(host_f(
+                    HostKey::OpsRefreshModelsTooMany,
+                    &[("label", label), ("count", &count)],
                 ))
             }
-            _ => Ok(format!(
-                "已刷新 {label} 模型列表（共 {} 个模型{suffix}）",
-                entry.models.len()
+            _ => Ok(host_f(
+                HostKey::OpsRefreshModelsDone,
+                &[("label", label), ("count", &count), ("suffix", &suffix)],
             )),
         };
     }
-    let total: usize = scoped.iter().map(|p| p.models.len()).sum();
-    Ok(format!("模型列表已刷新（共 {total} 个模型{suffix}）"))
+    let total = scoped.iter().map(|p| p.models.len()).sum::<usize>().to_string();
+    Ok(host_f(
+        HostKey::OpsRefreshAllModelsDone,
+        &[("count", &total), ("suffix", &suffix)],
+    ))
 }
 
 async fn finish_issued_key(
@@ -97,10 +109,7 @@ async fn finish_issued_key(
         label,
         secret: resp.secret,
     }));
-    send_notice(
-        tx,
-        format!("已生成新{kind}（请及时复制保存，关闭后不再显示）"),
-    );
+    send_notice(tx, host_f(HostKey::OpsKeyIssued, &[("kind", kind)]));
     push_runtime_views(admin, tx).await;
 }
 
@@ -133,18 +142,21 @@ pub async fn dispatch_ops_command(
             let res =
                 tokio::task::spawn_blocking(move || startup::set_gui_autostart_state(enabled))
                     .await
-                    .map_err(|e| format!("更新登录自启失败：{e}"))
+                    .map_err(|e| {
+                        let detail = e.to_string();
+                        host_f(HostKey::OpsAutostartUpdateFailed, &[("detail", &detail)])
+                    })
                     .and_then(|r| r);
             match res {
                 Ok(actual) => {
                     let _ = tx.send(Update::Autostart(actual));
                     send_notice(
                         tx,
-                        if actual {
-                            "已开启登录自启（启动系统托盘）"
+                        host_t(if actual {
+                            HostKey::OpsAutostartEnabled
                         } else {
-                            "已关闭登录自启"
-                        },
+                            HostKey::OpsAutostartDisabled
+                        }),
                     );
                 }
                 Err(e) => {
@@ -167,7 +179,7 @@ pub async fn dispatch_ops_command(
                         let _ = tx.send(Update::GatewayOta(snap));
                     }
                 }
-                send_notice(tx, "更新偏好已保存");
+                send_notice(tx, host_t(HostKey::OpsUpdatePrefsSaved));
             }
             Err(e) => send_err(tx, e),
         },
@@ -192,7 +204,10 @@ pub async fn dispatch_ops_command(
                         rt,
                         &admin,
                         tx,
-                        format!("已添加远程服务器 {}（{}）", info.name, info.id),
+                        host_f(
+                            HostKey::OpsRemoteAdded,
+                            &[("name", &info.name), ("id", &info.id)],
+                        ),
                     )
                     .await;
                 }
@@ -204,7 +219,15 @@ pub async fn dispatch_ops_command(
                 return CommandFlow::Continue;
             };
             match admin.remove_peer(&id).await {
-                Ok(_) => finish_peer_change(rt, &admin, tx, format!("已移除远程服务器 {id}")).await,
+                Ok(_) => {
+                    finish_peer_change(
+                        rt,
+                        &admin,
+                        tx,
+                        host_f(HostKey::CmdRemoteRemoved, &[("id", &id)]),
+                    )
+                    .await
+                }
                 Err(e) => send_err(tx, e),
             }
         }
@@ -214,7 +237,9 @@ pub async fn dispatch_ops_command(
             };
             let label = req.label.clone();
             match admin.add_api_key(&req).await {
-                Ok(resp) => finish_issued_key(&admin, tx, "AI 调用密钥", label, resp).await,
+                Ok(resp) => {
+                    finish_issued_key(&admin, tx, host_t(HostKey::OpsKeyKindApi), label, resp).await
+                }
                 Err(e) => send_err(tx, e),
             }
         }
@@ -224,7 +249,12 @@ pub async fn dispatch_ops_command(
             };
             match admin.remove_api_key(&id).await {
                 Ok(_) => {
-                    finish_runtime_notice(&admin, tx, format!("已删除 AI 调用密钥 {id}")).await
+                    finish_runtime_notice(
+                        &admin,
+                        tx,
+                        host_f(HostKey::OpsApiKeyDeleted, &[("id", &id)]),
+                    )
+                    .await
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -234,7 +264,10 @@ pub async fn dispatch_ops_command(
                 return CommandFlow::Continue;
             };
             match admin.add_admin_key(&label).await {
-                Ok(resp) => finish_issued_key(&admin, tx, "管理密钥", label, resp).await,
+                Ok(resp) => {
+                    finish_issued_key(&admin, tx, host_t(HostKey::OpsKeyKindAdmin), label, resp)
+                        .await
+                }
                 Err(e) => send_err(tx, e),
             }
         }
@@ -243,7 +276,14 @@ pub async fn dispatch_ops_command(
                 return CommandFlow::Continue;
             };
             match admin.remove_admin_key(&id).await {
-                Ok(_) => finish_runtime_notice(&admin, tx, format!("已删除管理密钥 {id}")).await,
+                Ok(_) => {
+                    finish_runtime_notice(
+                        &admin,
+                        tx,
+                        host_f(HostKey::OpsAdminKeyDeleted, &[("id", &id)]),
+                    )
+                    .await
+                }
                 Err(e) => send_err(tx, e),
             }
         }
@@ -253,8 +293,12 @@ pub async fn dispatch_ops_command(
             };
             match admin.add_zone_profile(&profile).await {
                 Ok(saved) => {
-                    finish_runtime_notice(&admin, tx, format!("已新增访问范围规则 {}", saved.id))
-                        .await
+                    finish_runtime_notice(
+                        &admin,
+                        tx,
+                        host_f(HostKey::OpsScopeRuleAdded, &[("id", &saved.id)]),
+                    )
+                    .await
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -265,8 +309,12 @@ pub async fn dispatch_ops_command(
             };
             match admin.update_zone_profile(&profile).await {
                 Ok(saved) => {
-                    finish_runtime_notice(&admin, tx, format!("已更新访问范围规则 {}", saved.id))
-                        .await
+                    finish_runtime_notice(
+                        &admin,
+                        tx,
+                        host_f(HostKey::OpsScopeRuleUpdated, &[("id", &saved.id)]),
+                    )
+                    .await
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -277,7 +325,12 @@ pub async fn dispatch_ops_command(
             };
             match admin.remove_zone_profile(&id).await {
                 Ok(_) => {
-                    finish_runtime_notice(&admin, tx, format!("已删除访问范围规则 {id}")).await
+                    finish_runtime_notice(
+                        &admin,
+                        tx,
+                        host_f(HostKey::OpsScopeRuleDeleted, &[("id", &id)]),
+                    )
+                    .await
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -295,7 +348,10 @@ pub async fn dispatch_ops_command(
                     finish_runtime_notice(
                         &admin,
                         tx,
-                        format!("{plugin}/{pool} 轮换方式已设为 {strategy}"),
+                        host_f(
+                            HostKey::OpsPoolStrategySet,
+                            &[("plugin", &plugin), ("pool", &pool), ("strategy", &strategy)],
+                        ),
                     )
                     .await;
                 }
@@ -312,10 +368,14 @@ pub async fn dispatch_ops_command(
             };
             match admin.remove_pool_key(&plugin, &pool, key_id).await {
                 Ok(_) => {
+                    let key_id_str = key_id.to_string();
                     finish_runtime_notice(
                         &admin,
                         tx,
-                        format!("已从 {plugin}/{pool} 移除密钥 #{key_id}"),
+                        host_f(
+                            HostKey::OpsPoolKeyRemoved,
+                            &[("plugin", &plugin), ("pool", &pool), ("keyId", &key_id_str)],
+                        ),
                     )
                     .await;
                     let (describe, status_view, error) = fetch_plugin_ui(&admin, &plugin).await;
@@ -367,7 +427,13 @@ pub async fn dispatch_ops_command(
                             Err(err) => send_err(&m_tx, err),
                         }
                     }
-                    Err(e) => send_err(&m_tx, format!("刷新模型供应商列表失败：{e}")),
+                    Err(e) => {
+                        let detail = e.to_string();
+                        send_err(
+                            &m_tx,
+                            host_f(HostKey::OpsRefreshProvidersFailed, &[("detail", &detail)]),
+                        );
+                    }
                 }
                 let _ = m_tx.send(Update::ProviderModelsRefreshing(false));
             });
@@ -381,19 +447,28 @@ pub async fn dispatch_ops_command(
                 match t_admin.test_mcp_server(&id).await {
                     Ok(res) => {
                         let ok = res.ok;
+                        let ms = res.latency_ms.to_string();
                         let msg = if ok {
                             match res.tool_count {
-                                Some(n) => format!(
-                                    "MCPs「{id}」连接正常（{n} 个工具 · {}ms）",
-                                    res.latency_ms
-                                ),
-                                None => format!("MCPs「{id}」连接正常（{}ms）", res.latency_ms),
+                                Some(n) => {
+                                    let count = n.to_string();
+                                    host_plural(
+                                        HostKey::OpsMcpTestOkToolsOne,
+                                        HostKey::OpsMcpTestOkToolsOther,
+                                        n as u64,
+                                        &[("id", &id), ("count", &count), ("ms", &ms)],
+                                    )
+                                }
+                                None => {
+                                    host_f(HostKey::OpsMcpTestOk, &[("id", &id), ("ms", &ms)])
+                                }
                             }
                         } else {
-                            format!(
-                                "MCPs「{id}」连接测试失败：{}",
-                                res.message.as_deref().unwrap_or("未知错误")
-                            )
+                            let detail = res
+                                .message
+                                .as_deref()
+                                .unwrap_or_else(|| host_t(HostKey::OpsUnknownError));
+                            host_f(HostKey::OpsMcpTestFailed, &[("id", &id), ("detail", detail)])
                         };
                         let _ = t_tx.send(Update::McpServerTested(res));
                         if ok {
@@ -402,7 +477,13 @@ pub async fn dispatch_ops_command(
                             send_err(&t_tx, msg);
                         }
                     }
-                    Err(e) => send_err(&t_tx, format!("测试 MCPs「{id}」失败：{e}")),
+                    Err(e) => {
+                        let detail = e.to_string();
+                        send_err(
+                            &t_tx,
+                            host_f(HostKey::OpsMcpTestError, &[("id", &id), ("detail", &detail)]),
+                        );
+                    }
                 }
             });
         }
@@ -418,7 +499,7 @@ pub async fn dispatch_ops_command(
                     finish_runtime_notice(
                         &gw.admin,
                         tx,
-                        format!("已删除 MCPs「{id}」并清理已保存的密钥"),
+                        host_f(HostKey::OpsMcpDeleted, &[("id", &id)]),
                     )
                     .await;
                 }
@@ -432,7 +513,7 @@ pub async fn dispatch_ops_command(
             match admin.put_pipeline(&cfg).await {
                 Ok(status) => {
                     let _ = tx.send(Update::Pipeline(status));
-                    send_notice(tx, "请求处理与用量统计配置已更新");
+                    send_notice(tx, host_t(HostKey::OpsPipelineUpdated));
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -444,7 +525,7 @@ pub async fn dispatch_ops_command(
             match admin.put_protocol(&cfg).await {
                 Ok(status) => {
                     let _ = tx.send(Update::Protocol(status));
-                    send_notice(tx, "接口协议转换配置已更新");
+                    send_notice(tx, host_t(HostKey::OpsProtocolUpdated));
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -456,19 +537,21 @@ pub async fn dispatch_ops_command(
             match admin.flush_observer(&id).await {
                 Ok(res) => {
                     if res.flushed {
+                        let count = res.delivered_events.to_string();
                         send_notice(
                             tx,
-                            format!(
-                                "已将用量统计插件 {id} 的待保存记录立即写入（累计处理 {} 条）",
-                                res.delivered_events
+                            host_f(
+                                HostKey::OpsObserverFlushed,
+                                &[("id", &id), ("count", &count)],
                             ),
                         );
                     } else {
+                        let detail = res.error.unwrap_or_default();
                         send_err(
                             tx,
-                            format!(
-                                "写入用量统计插件 {id} 的待保存记录失败：{}",
-                                res.error.unwrap_or_default()
+                            host_f(
+                                HostKey::OpsObserverFlushFailed,
+                                &[("id", &id), ("detail", &detail)],
                             ),
                         );
                     }
@@ -490,9 +573,15 @@ pub async fn dispatch_ops_command(
                     if let Ok(st) = admin.sync_status().await {
                         let _ = tx.send(Update::Sync(st));
                     }
-                    send_notice(tx, "全局指令规则（AGENTS.md）已保存");
+                    send_notice(tx, host_t(HostKey::OpsGlobalRulesSaved));
                 }
-                Err(e) => send_err(tx, format!("保存全局规则失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::OpsGlobalRulesSaveFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         Command::SaveAgentSyncPolicy { plugin_id, policy } => {
@@ -561,17 +650,27 @@ pub async fn dispatch_ops_command(
                     }
                     push_runtime_views(&gw.admin, tx).await;
                     let notice = if detected_total == 0 {
-                        "重新检测完成：本机暂未检测到已安装的 AI 工具".into()
+                        host_t(HostKey::OpsDetectAgentsNone).into()
                     } else if detected_active == detected_total {
-                        format!("重新检测完成：本机已检测到 {detected_total} 个 AI 工具")
+                        let total = detected_total.to_string();
+                        host_f(HostKey::OpsDetectAgentsFound, &[("total", &total)])
                     } else {
-                        format!(
-                            "重新检测完成：本机已检测到 {detected_total} 个 AI 工具（其中 {detected_active} 个已启用）"
+                        let total = detected_total.to_string();
+                        let active = detected_active.to_string();
+                        host_f(
+                            HostKey::OpsDetectAgentsFoundActive,
+                            &[("total", &total), ("active", &active)],
                         )
                     };
                     send_notice(tx, notice);
                 }
-                Err(e) => send_err(tx, format!("重新检测 AI 工具失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::OpsDetectAgentsFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         Command::LoadUsageSummary(query) => {
@@ -662,7 +761,7 @@ pub async fn dispatch_ops_command(
             };
             match admin.usage_clear().await {
                 Ok(_) => {
-                    send_notice(tx, "已清空历史用量与请求记录");
+                    send_notice(tx, host_t(HostKey::OpsUsageCleared));
                     let nodes: &[crate::federation::DesktopNodeRecord] =
                         if rt.active_workspace.is_local() {
                             &rt.managed_nodes
@@ -671,7 +770,13 @@ pub async fn dispatch_ops_command(
                         };
                     super::views::push_monitor_views(&admin, nodes, tx).await;
                 }
-                Err(e) => send_err(tx, format!("清空用量历史失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::OpsUsageClearFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         other => return Box::pin(dispatch_sync_and_io_command(rt, other, tx)).await,
@@ -681,10 +786,7 @@ pub async fn dispatch_ops_command(
 
 async fn dispatch_restart_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
     if !rt.active_workspace.is_local() {
-        send_err(
-            tx,
-            "当前正在操作远程服务器；如需重启本地服务，请先切回「本机」工作区",
-        );
+        send_err(tx, host_t(HostKey::OpsRemoteCannotRestartLocal));
         return;
     }
     let located = LocalGatewayLocator::locate(&rt.dirs, rt.explicit_gateway_bin.as_deref());
@@ -692,7 +794,7 @@ async fn dispatch_restart_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSender
         rt.local_gateway = LocalGatewayAvailability::NotInstalled;
         rt.local_connection = InstanceConnectionState::NotInstalled;
         rt.emit_workspace_state(tx);
-        send_err(tx, "未找到本地 ZenPie 服务程序（zenpie），请先安装本地服务");
+        send_err(tx, host_t(HostKey::OpsLocalGwMissing));
         return;
     };
     rt.local_gateway = LocalGatewayAvailability::Available(loc.clone());
@@ -701,7 +803,7 @@ async fn dispatch_restart_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSender
         state: InstanceConnectionState::Connecting,
         version: rt.local_version.clone(),
     });
-    send_notice(tx, "正在重启本地服务…");
+    send_notice(tx, host_t(HostKey::OpsRestartingLocal));
     if let Some(c) = rt.ctl.take() {
         let _ = c.stop().await;
     } else {
@@ -735,7 +837,7 @@ async fn dispatch_restart_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSender
                 push_plugins_local(&gw.plugins, false, tx).await;
                 push_runtime_views(&gw.admin, tx).await;
             }
-            send_notice(tx, "本地服务已重启");
+            send_notice(tx, host_t(HostKey::OpsRestartedLocal));
         }
         Err(e) => {
             rt.local_connection = InstanceConnectionState::Disconnected;
@@ -744,17 +846,18 @@ async fn dispatch_restart_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSender
                 state: InstanceConnectionState::Disconnected,
                 version: rt.local_version.clone(),
             });
-            send_err(tx, format!("重启本地服务失败：{e}"));
+            let detail = e.to_string();
+            send_err(
+                tx,
+                host_f(HostKey::OpsRestartLocalFailed, &[("detail", &detail)]),
+            );
         }
     }
 }
 
 async fn dispatch_shutdown_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
     if !rt.active_workspace.is_local() {
-        send_err(
-            tx,
-            "当前正在操作远程服务器；如需停止本地服务，请先切回「本机」工作区",
-        );
+        send_err(tx, host_t(HostKey::OpsRemoteCannotStopLocal));
         return;
     }
     let res = if let Some(c) = rt.ctl.take() {
@@ -783,9 +886,9 @@ async fn dispatch_shutdown_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSende
                 state: InstanceConnectionState::Stopped,
                 version: rt.local_version.clone(),
             });
-            send_notice(tx, "本地服务已停止");
+            send_notice(tx, host_t(HostKey::OpsStoppedLocal));
         }
-        Err(e) => send_err(tx, format!("停止本地服务失败：{e}")),
+        Err(e) => send_err(tx, host_f(HostKey::OpsStopLocalFailed, &[("detail", &e)])),
     }
 }
 
@@ -808,7 +911,13 @@ async fn dispatch_save_agent_policy(
             }
             send_notice(tx, resp.notice);
         }
-        Err(e) => send_err(tx, format!("保存同步策略失败：{e}")),
+        Err(e) => {
+            let detail = e.to_string();
+            send_err(
+                tx,
+                host_f(HostKey::OpsSaveSyncPolicyFailed, &[("detail", &detail)]),
+            );
+        }
     }
 }
 
@@ -857,12 +966,19 @@ fn dispatch_ota_check_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) 
             Ok((snap, offer)) => {
                 let _ = tx.send(Update::GuiOta(snap));
                 if let Some(o) = offer {
-                    parts.push(format!("客户端发现新版本 v{}", o.version));
+                    parts.push(host_f(
+                        HostKey::OpsOtaGuiNewVersion,
+                        &[("version", &o.version)],
+                    ));
                 }
             }
             Err(e) => {
                 let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
-                send_err(&tx, format!("检查客户端更新失败：{e}"));
+                let detail = e.to_string();
+                send_err(
+                    &tx,
+                    host_f(HostKey::OpsOtaGuiCheckFailed, &[("detail", &detail)]),
+                );
             }
         }
         if let Some(res) = gw_res {
@@ -876,16 +992,27 @@ fn dispatch_ota_check_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) 
                     };
                     let _ = tx.send(Update::GatewayOta(snap));
                     if let Some(v) = offer_ver {
-                        parts.push(format!("服务发现新版本 v{v}"));
+                        parts.push(host_f(HostKey::OpsOtaGwNewVersion, &[("version", &v)]));
                     }
                 }
-                Err(e) => send_err(&tx, format!("检查服务更新失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        &tx,
+                        host_f(HostKey::OpsOtaGwCheckFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         if parts.is_empty() {
-            send_notice(&tx, "客户端与服务均已是最新版本");
+            send_notice(&tx, host_t(HostKey::OpsOtaAllUpToDate));
         } else {
-            send_notice(&tx, parts.join("；"));
+            let sep = if current_locale() == Locale::ZhCn {
+                "；"
+            } else {
+                "; "
+            };
+            send_notice(&tx, parts.join(sep));
         }
     });
 }
@@ -901,7 +1028,8 @@ fn dispatch_ota_check_gui(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
         let _guard = guard;
         match gui_ota.check(true).await {
             Ok((snap, _)) => {
-                let feedback = manual_ota_check_feedback("客户端", &snap.state, false);
+                let feedback =
+                    manual_ota_check_feedback(host_t(HostKey::OpsOtaClientLabel), &snap.state, false);
                 let _ = tx.send(Update::GuiOta(snap));
                 if let Some(msg) = feedback {
                     let _ = tx.send(msg);
@@ -909,7 +1037,11 @@ fn dispatch_ota_check_gui(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
             }
             Err(e) => {
                 let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
-                send_err(&tx, format!("检查客户端更新失败：{e}"));
+                let detail = e.to_string();
+                send_err(
+                    &tx,
+                    host_f(HostKey::OpsOtaGuiCheckFailed, &[("detail", &detail)]),
+                );
             }
         }
     });
@@ -929,16 +1061,25 @@ fn dispatch_ota_check_gateway(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update
         match admin.ota_check().await {
             Ok(resp) => {
                 let snap = crate::updater::ota_snapshot_from_dto(resp.snapshot);
-                let feedback = resp
-                    .notice
-                    .map(Update::Notice)
-                    .or_else(|| manual_ota_check_feedback("服务", &snap.state, false));
+                let feedback = resp.notice.map(Update::Notice).or_else(|| {
+                    manual_ota_check_feedback(
+                        host_t(HostKey::OpsOtaGatewayLabel),
+                        &snap.state,
+                        false,
+                    )
+                });
                 let _ = tx.send(Update::GatewayOta(snap));
                 if let Some(msg) = feedback {
                     let _ = tx.send(msg);
                 }
             }
-            Err(e) => send_err(&tx, format!("检查服务更新失败：{e}")),
+            Err(e) => {
+                let detail = e.to_string();
+                send_err(
+                    &tx,
+                    host_f(HostKey::OpsOtaGwCheckFailed, &[("detail", &detail)]),
+                );
+            }
         }
     });
 }
@@ -949,12 +1090,17 @@ async fn apply_gui_update_and_quit(
     notice: &str,
     err_prefix: &str,
 ) {
+    let colon = if current_locale() == Locale::ZhCn {
+        "："
+    } else {
+        ": "
+    };
     match gui_ota.mark_applying() {
         Ok((_, snap)) => {
             let _ = tx.send(Update::GuiOta(snap));
         }
         Err(e) => {
-            send_err(tx, format!("{err_prefix}：{e}"));
+            send_err(tx, format!("{err_prefix}{colon}{e}"));
             return;
         }
     }
@@ -966,11 +1112,11 @@ async fn apply_gui_update_and_quit(
         }
         Ok(Err(e)) => {
             let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
-            send_err(tx, format!("{err_prefix}：{e}"));
+            send_err(tx, format!("{err_prefix}{colon}{e}"));
         }
         Err(e) => {
             let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
-            send_err(tx, format!("{err_prefix}：{e}"));
+            send_err(tx, format!("{err_prefix}{colon}{e}"));
         }
     }
 }
@@ -1004,13 +1150,17 @@ fn dispatch_ota_download_gui(
                 if let Some(ver) = ready_ver {
                     send_notice(
                         &tx,
-                        format!("客户端更新包 v{ver} 已校验就绪，点击「立即重启更新」应用"),
+                        host_f(HostKey::OpsOtaGuiReady, &[("version", &ver)]),
                     );
                 }
             }
             Err(e) => {
                 let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
-                send_err(&tx, format!("下载客户端更新失败：{e}"));
+                let detail = e.to_string();
+                send_err(
+                    &tx,
+                    host_f(HostKey::OpsOtaGuiDownloadFailed, &[("detail", &detail)]),
+                );
             }
         }
     });
@@ -1032,7 +1182,7 @@ fn dispatch_ota_download_gateway(
     tokio::spawn(async move {
         let _guard = guard;
         let Ok(offer_val) = zenpie_x::json::to_value(offer) else {
-            send_err(&tx, "序列化服务更新版本信息失败");
+            send_err(&tx, host_t(HostKey::OpsOtaGwSerializeFailed));
             return;
         };
         match admin
@@ -1049,11 +1199,17 @@ fn dispatch_ota_download_gateway(
                 if let Some(ver) = ready_ver {
                     send_notice(
                         &tx,
-                        format!("服务更新包 v{ver} 已校验就绪，点击「立即重启更新」应用"),
+                        host_f(HostKey::OpsOtaGwReady, &[("version", &ver)]),
                     );
                 }
             }
-            Err(e) => send_err(&tx, format!("下载服务更新失败：{e}")),
+            Err(e) => {
+                let detail = e.to_string();
+                send_err(
+                    &tx,
+                    host_f(HostKey::OpsOtaGwDownloadFailed, &[("detail", &detail)]),
+                );
+            }
         }
     });
 }
@@ -1070,8 +1226,8 @@ fn dispatch_ota_restart_gui(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>)
         apply_gui_update_and_quit(
             &gui_ota,
             &tx,
-            "正在重启并安装客户端更新…",
-            "重启更新客户端失败",
+            host_t(HostKey::OpsOtaGuiApplying),
+            host_t(HostKey::OpsOtaGuiApplyFailed),
         )
         .await;
     });
@@ -1082,18 +1238,24 @@ async fn dispatch_ota_restart_gateway(rt: &WorkspaceRuntime, tx: &UnboundedSende
         return;
     };
     match admin.ota_apply(&OtaApplyRequest {}).await {
-        Ok(_) => send_notice(tx, "服务正在更新重启，连接将自动恢复…"),
-        Err(e) => send_err(tx, format!("重启更新服务失败：{e}")),
+        Ok(_) => send_notice(tx, host_t(HostKey::SessionServiceRestartingReconnect)),
+        Err(e) => {
+            let detail = e.to_string();
+            send_err(
+                tx,
+                host_f(HostKey::OpsOtaGwApplyFailed, &[("detail", &detail)]),
+            );
+        }
     }
 }
 
 fn dispatch_ota_apply_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
     if !rt.active_workspace.is_local() {
-        send_err(tx, "一键同时更新仅适用于本机服务与客户端");
+        send_err(tx, host_t(HostKey::OpsOtaApplyBothLocalOnly));
         return;
     }
     let Some(local_admin) = rt.local_admin.clone() else {
-        send_err(tx, "本地服务未连接，请单独更新客户端或先启动本地服务");
+        send_err(tx, host_t(HostKey::OpsOtaApplyBothLocalDisconnected));
         return;
     };
     if rt.ota_action_in_flight.swap(true, Ordering::AcqRel) {
@@ -1105,7 +1267,7 @@ fn dispatch_ota_apply_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) 
     let tx = tx.clone();
     tokio::spawn(async move {
         let _guard = guard;
-        send_notice(&tx, "正在准备客户端与本地服务更新包…");
+        send_notice(&tx, host_t(HostKey::OpsOtaApplyBothPreparing));
 
         let gui_snap = gui_ota.snapshot();
         if let zenpie_x::ota::UpdateState::Available(offer) = gui_snap.state {
@@ -1117,7 +1279,14 @@ fn dispatch_ota_apply_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) 
                 .await
             {
                 let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
-                send_err(&tx, format!("下载客户端更新失败，已中止同时更新：{e}"));
+                let detail = e.to_string();
+                send_err(
+                    &tx,
+                    host_f(
+                        HostKey::OpsOtaApplyBothGuiDownloadFailed,
+                        &[("detail", &detail)],
+                    ),
+                );
                 return;
             }
         }
@@ -1125,7 +1294,7 @@ fn dispatch_ota_apply_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) 
             gui_ota.snapshot().state,
             zenpie_x::ota::UpdateState::Ready(_)
         ) {
-            send_err(&tx, "客户端暂无已就绪更新包，已中止同时更新");
+            send_err(&tx, host_t(HostKey::OpsOtaApplyBothGuiNotReady));
             return;
         }
 
@@ -1134,7 +1303,14 @@ fn dispatch_ota_apply_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) 
             _ => match local_admin.ota_status().await {
                 Ok(dto) => crate::updater::ota_snapshot_from_dto(dto),
                 Err(e) => {
-                    send_err(&tx, format!("读取本地服务更新状态失败：{e}"));
+                    let detail = e.to_string();
+                    send_err(
+                        &tx,
+                        host_f(
+                            HostKey::OpsOtaApplyBothGwStatusFailed,
+                            &[("detail", &detail)],
+                        ),
+                    );
                     return;
                 }
             },
@@ -1143,7 +1319,7 @@ fn dispatch_ota_apply_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) 
             zenpie_x::ota::UpdateState::Ready(_) => true,
             zenpie_x::ota::UpdateState::Available(offer) => {
                 let Ok(offer_val) = zenpie_x::json::to_value(offer) else {
-                    send_err(&tx, "序列化服务更新版本信息失败");
+                    send_err(&tx, host_t(HostKey::OpsOtaGwSerializeFailed));
                     return;
                 };
                 match local_admin
@@ -1157,7 +1333,14 @@ fn dispatch_ota_apply_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) 
                         ok
                     }
                     Err(e) => {
-                        send_err(&tx, format!("下载本地服务更新失败，已中止同时更新：{e}"));
+                        let detail = e.to_string();
+                        send_err(
+                            &tx,
+                            host_f(
+                                HostKey::OpsOtaApplyBothGwDownloadFailed,
+                                &[("detail", &detail)],
+                            ),
+                        );
                         return;
                     }
                 }
@@ -1165,19 +1348,26 @@ fn dispatch_ota_apply_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) 
             _ => false,
         };
         if !gw_ready {
-            send_err(&tx, "本地服务暂无已就绪更新包，已中止同时更新");
+            send_err(&tx, host_t(HostKey::OpsOtaApplyBothGwNotReady));
             return;
         }
 
         if let Err(e) = local_admin.ota_apply(&OtaApplyRequest {}).await {
-            send_err(&tx, format!("触发本地服务重启更新失败：{e}"));
+            let detail = e.to_string();
+            send_err(
+                &tx,
+                host_f(
+                    HostKey::OpsOtaApplyBothGwTriggerFailed,
+                    &[("detail", &detail)],
+                ),
+            );
             return;
         }
         apply_gui_update_and_quit(
             &gui_ota,
             &tx,
-            "正在同时更新本地服务与客户端并重启…",
-            "本地服务已开始更新，但客户端重启失败",
+            host_t(HostKey::OpsOtaApplyBothApplying),
+            host_t(HostKey::OpsOtaApplyBothPartialFail),
         )
         .await;
     });

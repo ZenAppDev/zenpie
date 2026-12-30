@@ -23,7 +23,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
     WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
+use zenpie_gui_model::i18n::{Locale, TrayKey, tray_text};
+use zenpie_gui_model::prefs::DesktopPrefs;
 
 use super::process_link::{open_main_window_async, quit_gui_async};
 use super::single_instance::{TrayCommand, acquire_tray_instance};
@@ -39,10 +41,16 @@ static TASKBAR_CREATED_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::At
 
 struct TrayCtx {
     home: Option<PathBuf>,
+    config_dir: PathBuf,
     runtime: PathBuf,
+    locale: Locale,
     hicon: HICON,
     owns_icon: bool,
     cmd_rx: UnboundedReceiver<TrayCommand>,
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 fn fill_tip(buf: &mut [u16; 128], tip: &str) {
@@ -76,7 +84,15 @@ fn refresh_tray_hicon(ctx: &mut TrayCtx, dpi: Option<u32>) {
     ctx.owns_icon = owns_next;
 }
 
-fn add_notify_icon(hwnd: HWND, hicon: HICON) {
+fn default_tray_tip(locale: Locale) -> String {
+    format!(
+        "{} v{}",
+        tray_text(locale, TrayKey::TooltipDefault),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn add_notify_icon(hwnd: HWND, hicon: HICON, locale: Locale) {
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -86,10 +102,7 @@ fn add_notify_icon(hwnd: HWND, hicon: HICON) {
         hIcon: hicon,
         ..Default::default()
     };
-    fill_tip(
-        &mut nid.szTip,
-        concat!("ZenPie v", env!("CARGO_PKG_VERSION")),
-    );
+    fill_tip(&mut nid.szTip, &default_tray_tip(locale));
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
         nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -111,6 +124,20 @@ fn modify_notify_icon(hwnd: HWND, hicon: HICON) {
     }
 }
 
+fn update_notify_icon_tip(hwnd: HWND, locale: Locale) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_TIP,
+        ..Default::default()
+    };
+    fill_tip(&mut nid.szTip, &default_tray_tip(locale));
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
 fn delete_notify_icon(hwnd: HWND) {
     let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -123,13 +150,15 @@ fn delete_notify_icon(hwnd: HWND) {
     }
 }
 
-fn show_context_menu(hwnd: HWND) -> usize {
+fn show_context_menu(hwnd: HWND, locale: Locale) -> usize {
+    let open_label = to_wide(tray_text(locale, TrayKey::MenuOpen));
+    let quit_label = to_wide(tray_text(locale, TrayKey::MenuQuit));
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
         };
-        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("打开 ZenPie"));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT_ALL, w!("退出 ZenPie"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, PCWSTR(open_label.as_ptr()));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT_ALL, PCWSTR(quit_label.as_ptr()));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
@@ -148,13 +177,20 @@ fn show_context_menu(hwnd: HWND) -> usize {
 }
 
 fn drain_ipc_commands(hwnd: HWND, ctx: &mut TrayCtx) {
-    if let Ok(cmd) = ctx.cmd_rx.try_recv() {
+    while let Ok(cmd) = ctx.cmd_rx.try_recv() {
         match cmd {
             TrayCommand::Quit | TrayCommand::QuiesceForUpdate => {
                 delete_notify_icon(hwnd);
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                 }
+                break;
+            }
+            TrayCommand::ReloadPrefs => {
+                let (prefs, _) = DesktopPrefs::load(&ctx.config_dir);
+                ctx.locale = crate::locale::resolve_active_locale(prefs.locale);
+                zenpie_gui_model::i18n::set_current_locale(ctx.locale);
+                update_notify_icon_tip(hwnd, ctx.locale);
             }
         }
     }
@@ -177,7 +213,7 @@ unsafe extern "system" fn wnd_proc(
     if taskbar_msg != 0 && msg == taskbar_msg && !ptr.is_null() {
         let ctx = unsafe { &mut *ptr };
         refresh_tray_hicon(ctx, None);
-        add_notify_icon(hwnd, ctx.hicon);
+        add_notify_icon(hwnd, ctx.hicon, ctx.locale);
         return LRESULT(0);
     }
 
@@ -212,7 +248,7 @@ unsafe extern "system" fn wnd_proc(
                             None,
                         );
                     }
-                    WM_RBUTTONUP | WM_CONTEXTMENU => match show_context_menu(hwnd) {
+                    WM_RBUTTONUP | WM_CONTEXTMENU => match show_context_menu(hwnd, ctx.locale) {
                         CMD_OPEN => {
                             open_main_window_async(
                                 ctx.home.clone(),
@@ -256,6 +292,7 @@ unsafe extern "system" fn wnd_proc(
 }
 
 pub(crate) fn run_windows_tray(home: Option<PathBuf>) {
+    zenpie_gui_model::i18n::register_os_locale_detector(crate::locale::detect_os_locale_tag);
     let dirs = match home.as_deref() {
         Some(h) => Ok(zenpie_x::dirs::Dirs::under(h)),
         None => zenpie_x::dirs::Dirs::resolve(None),
@@ -345,9 +382,14 @@ pub(crate) fn run_windows_tray(home: Option<PathBuf>) {
         return;
     };
 
+    let initial_pref = DesktopPrefs::load(&dirs.config).0.locale;
+    let initial_locale = crate::locale::resolve_active_locale(initial_pref);
+    zenpie_gui_model::i18n::set_current_locale(initial_locale);
     let mut ctx = Box::new(TrayCtx {
         home,
+        config_dir: dirs.config.clone(),
         runtime: dirs.runtime.clone(),
+        locale: initial_locale,
         hicon,
         owns_icon,
         cmd_rx,
@@ -361,7 +403,7 @@ pub(crate) fn run_windows_tray(home: Option<PathBuf>) {
         );
     }
     TRAY_HWND.store(hwnd.0 as isize, Ordering::Release);
-    add_notify_icon(hwnd, hicon);
+    add_notify_icon(hwnd, hicon, ctx.locale);
 
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {

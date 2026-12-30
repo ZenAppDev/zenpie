@@ -12,6 +12,7 @@ use zenpie_x::json::{Value, json};
 use self::catalog::non_empty_or;
 use self::tool_groups::plugin_tools_for;
 use crate::client::AdminClient;
+use crate::i18n::{HostKey, Locale, current_locale, host_f, host_text};
 pub use tool_groups::{
     DETACHED_PLUGIN_SUFFIX, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX, active_mcp_capabilities,
     find_peer_service, friendly_tool_plugin_label, merge_tool_assignments,
@@ -33,11 +34,14 @@ impl Capability {
             Self::Skills => "skills",
         }
     }
-    pub fn page_title(self) -> &'static str {
+    pub const fn page_title_for(self, locale: Locale) -> &'static str {
         match self {
             Self::Mcp => "MCPs",
-            Self::Skills => "技能库",
+            Self::Skills => host_text(locale, HostKey::MatrixSkills),
         }
+    }
+    pub fn page_title(self) -> &'static str {
+        self.page_title_for(current_locale())
     }
 }
 
@@ -57,7 +61,7 @@ pub enum MatrixError {
 impl std::fmt::Display for MatrixError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Api(v) => write!(f, "服务请求失败：{v}"),
+            Self::Api(v) => f.write_str(&host_f(HostKey::MatrixApiFailed, &[("detail", v)])),
         }
     }
 }
@@ -74,12 +78,16 @@ pub enum MatrixFilter {
 
 impl MatrixFilter {
     pub const ALL: [Self; 3] = [Self::All, Self::Unhealthy, Self::Unassigned];
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "全部",
-            Self::Unhealthy => "连接异常",
-            Self::Unassigned => "未分配工具",
-        }
+    pub const fn label_for(self, locale: Locale) -> &'static str {
+        let key = match self {
+            Self::All => HostKey::MatrixAll,
+            Self::Unhealthy => HostKey::MatrixUnhealthy,
+            Self::Unassigned => HostKey::MatrixUnassigned,
+        };
+        host_text(locale, key)
+    }
+    pub fn label(self) -> &'static str {
+        self.label_for(current_locale())
     }
 }
 

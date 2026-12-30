@@ -14,6 +14,7 @@
 
 - **必做（Always）：**
   - 所有真实服务/界面验证必须走 `tests/scenes/in-box.sh` 沙箱与 `4625/4626` 端口，仅用假密钥。
+  - 所有面向用户的桌面界面、原生托盘及 Rust 宿主/模型文案改动必须遵循 i18n 规范并同步覆盖全部已支持语言（`locales/zh-CN/` 与 `locales/en-US/`，禁止在源码中新增硬编码中文文案），通过 `scripts/check-i18n.py` 与 `scripts/check-words.py`。
   - 验收过关后执行 `./scripts/dev.sh clean` 清理 `/tmp/zenpie-lab`。
   - 不可逆架构决策用 `docstrata record` 记成 ADR。
 - **先问（Ask first）：**
@@ -25,6 +26,7 @@
 ## 按需入口
 
 - 视觉设计体系正本：`DESIGN.md`（中文措辞、权限与差异规范见 `docs/guides/界面规范.md`）
+- 国际化与文案资源：`locales/{zh-CN,en-US}/{desktop-pages,desktop-components,tray,host}.json`、`apps/desktop-ui/src/i18n/`、`crates/gui/zenpie-gui-model/src/i18n.rs`、`scripts/check-i18n.py`（语言覆盖：`--lang` / `ZENPIE_LANG`）
 - 前端规范与源码：`apps/desktop-ui/AGENTS.md`、`apps/desktop-ui/`
 - 桌面宿主与菜单栏规范：`crates/gui/zenpie-gui/AGENTS.md`、`crates/gui/zenpie-gui/`
 - 端到端与视觉验收脚本：`tests/scenes/`、`scripts/dev.sh`

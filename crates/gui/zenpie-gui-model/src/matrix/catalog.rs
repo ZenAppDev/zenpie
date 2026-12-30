@@ -3,6 +3,8 @@ use std::sync::LazyLock;
 use deser::Deserialize;
 use zenpie_api::mcp_registry as mcp;
 
+use crate::i18n::{HostKey, Locale, current_locale, host_t, host_text};
+
 pub use super::skills_catalog::{
     SkillCatalogEntry, SkillDirectoryCard, SkillsCuratedCatalogMeta, default_curated_skill_hits,
     enrich_skill_hit, filter_and_group_skills,
@@ -109,10 +111,10 @@ pub struct McpAuthBadgeRules {
 }
 
 fn default_keyless_label() -> String {
-    "免密钥".into()
+    host_t(HostKey::MatrixKeyless).into()
 }
 fn default_required_label() -> String {
-    "需密钥".into()
+    host_t(HostKey::MatrixKeyRequired).into()
 }
 
 impl Default for McpAuthBadgeRules {
@@ -186,10 +188,10 @@ pub struct McpCuratedCatalogMeta {
     pub entries: Vec<McpCuratedEntryMeta>,
 }
 
-static NEUTRAL_MCP_SOURCES: LazyLock<Vec<McpSourceMeta>> = LazyLock::new(|| {
+static NEUTRAL_MCP_SOURCES_ZH: LazyLock<Vec<McpSourceMeta>> = LazyLock::new(|| {
     vec![McpSourceMeta {
         id: "all".into(),
-        label: "全部".into(),
+        label: host_text(Locale::ZhCn, HostKey::MatrixAll).into(),
         badge_label: None,
         preview_hint: None,
         optional_key_pool: None,
@@ -197,19 +199,50 @@ static NEUTRAL_MCP_SOURCES: LazyLock<Vec<McpSourceMeta>> = LazyLock::new(|| {
         attribution: None,
     }]
 });
-static NEUTRAL_MCP_CATEGORIES: LazyLock<Vec<McpCategoryMeta>> = LazyLock::new(|| {
-    vec![McpCategoryMeta {
-        code: "all".into(),
-        label: "全部".into(),
+static NEUTRAL_MCP_SOURCES_EN: LazyLock<Vec<McpSourceMeta>> = LazyLock::new(|| {
+    vec![McpSourceMeta {
+        id: "all".into(),
+        label: host_text(Locale::EnUs, HostKey::MatrixAll).into(),
+        badge_label: None,
+        preview_hint: None,
+        optional_key_pool: None,
+        optional_key_label: None,
+        attribution: None,
     }]
 });
+static NEUTRAL_MCP_CATEGORIES_ZH: LazyLock<Vec<McpCategoryMeta>> = LazyLock::new(|| {
+    vec![McpCategoryMeta {
+        code: "all".into(),
+        label: host_text(Locale::ZhCn, HostKey::MatrixAll).into(),
+    }]
+});
+static NEUTRAL_MCP_CATEGORIES_EN: LazyLock<Vec<McpCategoryMeta>> = LazyLock::new(|| {
+    vec![McpCategoryMeta {
+        code: "all".into(),
+        label: host_text(Locale::EnUs, HostKey::MatrixAll).into(),
+    }]
+});
+
+fn neutral_mcp_sources() -> &'static [McpSourceMeta] {
+    match current_locale() {
+        Locale::ZhCn => NEUTRAL_MCP_SOURCES_ZH.as_slice(),
+        Locale::EnUs => NEUTRAL_MCP_SOURCES_EN.as_slice(),
+    }
+}
+
+fn neutral_mcp_categories() -> &'static [McpCategoryMeta] {
+    match current_locale() {
+        Locale::ZhCn => NEUTRAL_MCP_CATEGORIES_ZH.as_slice(),
+        Locale::EnUs => NEUTRAL_MCP_CATEGORIES_EN.as_slice(),
+    }
+}
 
 impl Default for McpCuratedCatalogMeta {
     fn default() -> Self {
         Self {
             schema_version: 1,
-            sources: NEUTRAL_MCP_SOURCES.clone(),
-            categories: NEUTRAL_MCP_CATEGORIES.clone(),
+            sources: neutral_mcp_sources().to_vec(),
+            categories: neutral_mcp_categories().to_vec(),
             category_rules: Default::default(),
             auth_badge_rules: Default::default(),
             entries: Vec::new(),
@@ -220,14 +253,14 @@ impl Default for McpCuratedCatalogMeta {
 impl McpCuratedCatalogMeta {
     pub fn sources_or_default(&self) -> &[McpSourceMeta] {
         if self.sources.is_empty() {
-            NEUTRAL_MCP_SOURCES.as_slice()
+            neutral_mcp_sources()
         } else {
             &self.sources
         }
     }
     pub fn categories_or_default(&self) -> &[McpCategoryMeta] {
         if self.categories.is_empty() {
-            NEUTRAL_MCP_CATEGORIES.as_slice()
+            neutral_mcp_categories()
         } else {
             &self.categories
         }
@@ -253,7 +286,7 @@ impl McpCuratedCatalogMeta {
             return &f.label;
         }
         if t.is_empty() || t.eq_ignore_ascii_case("all") {
-            "通用"
+            host_t(HostKey::MatrixGeneral)
         } else {
             t
         }

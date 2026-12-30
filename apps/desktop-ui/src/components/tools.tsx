@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { prefersReducedMotion } from '@/components/panelui/toast/dither';
 import { AgentPic } from '../art';
+import { useI18n } from '../i18n';
 import { useBootSleep } from '../motion';
 import { spriteColorOf } from '../sprites';
 import type { UiAgent } from '../types';
@@ -145,11 +146,12 @@ export function AgentGrid({
 
 /** Characters side by side, and how many more there are. */
 export function Faces({ agents, max, w = 22 }: { agents: UiAgent[]; max: number; w?: number }) {
+  const { t } = useI18n();
   if (agents.length === 0) return null;
   const shown = agents.length > max ? agents.slice(0, max - 1) : agents;
   const rest = agents.length - shown.length;
   return (
-    <span className="flex items-center gap-1" title={agents.map((a) => a.name).join('、')}>
+    <span className="flex items-center gap-1" title={agents.map((a) => a.name).join(t('common.listSep'))}>
       {shown.map((a) => (
         <AgentPic key={a.id} id={a.canonicalId} icon={a.icon} w={w} />
       ))}

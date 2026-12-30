@@ -4,6 +4,8 @@ use std::sync::{LazyLock, RwLock};
 pub use zenpie_api::{SkillOriginKind, SkillOriginMeta};
 use zenpie_decl::LoadMode;
 
+use crate::i18n::{HostKey, Locale, current_locale, host_text};
+
 pub fn friendly_tool_label(raw: &str) -> String {
     let resolved = crate::agent_labels::resolve_agent_label(raw);
     if resolved.is_empty() {
@@ -36,9 +38,14 @@ pub fn cached_skill_meta(_plugin_id: &str, skill_id: &str) -> SkillOriginMeta {
     }
 }
 
+pub const fn load_mode_short_label_for(mode: LoadMode, locale: Locale) -> &'static str {
+    let key = match mode {
+        LoadMode::Dynamic => HostKey::SkillLoadDynamic,
+        _ => HostKey::SkillLoadStatic,
+    };
+    host_text(locale, key)
+}
+
 pub fn load_mode_short_label(mode: LoadMode) -> &'static str {
-    match mode {
-        LoadMode::Dynamic => "按需",
-        _ => "常驻",
-    }
+    load_mode_short_label_for(mode, current_locale())
 }

@@ -78,6 +78,7 @@ import {
 import { tv } from 'tailwind-variants';
 import { Tooltip } from '@/components/panelui/tooltip';
 import { Usage, type UsageSegment, type UsageState } from '@/components/panelui/usage';
+import { useI18n } from '@/i18n';
 
 export type ModelPickerVariant = 'rail' | 'list' | 'cards' | 'compare' | 'detail';
 
@@ -598,11 +599,12 @@ export interface ModelPickerTriggerProps extends Omit<Popover.Trigger.Props, 'ch
 /** The button that opens the list, showing the chosen model's icon and name. */
 function ModelPickerTrigger({
   appearance,
-  placeholder = 'Choose a model',
+  placeholder,
   showEffort = false,
   className,
   ...props
 }: ModelPickerTriggerProps) {
+  const { t } = useI18n();
   const picker = usePicker('ModelPicker.Trigger');
   const slots = pickerVariants({ appearance });
   const chosen = picker.items.find((item) => item.value === picker.value);
@@ -610,10 +612,15 @@ function ModelPickerTrigger({
   const efforts = showEffort && chosen?.supportsEffort !== false ? (picker.efforts ?? []) : [];
   const levelIndex = efforts.findIndex((entry) => entry.value === picker.effort);
   const level = efforts[levelIndex]?.label;
+  const resolvedPlaceholder = placeholder ?? t('panelui.modelPicker.choose');
+  const chosenValue = chosen?.label ?? t('panelui.modelPicker.noneChosen');
+  const ariaLabel = level
+    ? t('panelui.modelPicker.triggerAriaWithEffort', { label: picker.label, value: chosenValue, effort: level })
+    : t('panelui.modelPicker.triggerAria', { label: picker.label, value: chosenValue });
   const button = (
     <Popover.Trigger
       data-slot="model-picker-trigger"
-      aria-label={`${picker.label}: ${chosen?.label ?? 'none chosen'}${level ? `, ${level} effort` : ''}`}
+      aria-label={ariaLabel}
       className={slots.trigger({ className })}
       {...props}
     >
@@ -622,7 +629,7 @@ function ModelPickerTrigger({
           {icon}
         </span>
       ) : null}
-      <span className={slots.triggerLabel()}>{chosen?.label ?? placeholder}</span>
+      <span className={slots.triggerLabel()}>{chosen?.label ?? resolvedPlaceholder}</span>
       {level ? (
         <span className={slots.triggerEffort()} style={{ color: effortInk(effortTone(levelIndex, efforts.length)) }}>
           {level}
@@ -638,7 +645,7 @@ function ModelPickerTrigger({
       <Tooltip>
         <Tooltip.Trigger render={button} />
         <Tooltip.Content variant="shortcut">
-          Switch model
+          {t('panelui.modelPicker.switchModel')}
           <Tooltip.Shortcut keys={hotkeyCaps(picker.hotkey)} />
         </Tooltip.Content>
       </Tooltip>
@@ -1015,14 +1022,17 @@ function ModelPickerContent({
   side = 'bottom',
   align = 'start',
   sideOffset = 8,
-  placeholder = 'Search models…',
-  emptyText = '无匹配的模型',
+  placeholder,
+  emptyText,
   container,
   className,
   children,
   ...props
 }: ModelPickerContentProps) {
+  const { t } = useI18n();
   const picker = usePicker('ModelPicker.Content');
+  const resolvedPlaceholder = placeholder ?? t('panelui.modelPicker.searchPlaceholder');
+  const resolvedEmptyText = emptyText ?? t('panelui.modelPicker.empty');
   const { variant } = picker;
   const slots = useMemo(() => pickerVariants({ variant }), [variant]);
   const input = useRef<HTMLInputElement>(null);
@@ -1058,14 +1068,14 @@ function ModelPickerContent({
     if (variant !== 'list') return [];
     const result: Group[] = [];
     const starred = query.trim() ? [] : visible.filter((item) => picker.favorites.has(item.value));
-    if (starred.length > 0) result.push({ value: 'favorites', label: '收藏', icon: <StarIcon filled />, items: starred });
+    if (starred.length > 0) result.push({ value: 'favorites', label: t('panelui.modelPicker.favorites'), icon: <StarIcon filled />, items: starred });
     for (const provider of picker.providerList) {
       const own = visible.filter((item) => item.provider === provider.value && !starred.includes(item));
       if (own.length > 0) result.push({ value: provider.value, label: provider.label, icon: provider.icon, items: own });
     }
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [variant, visible, query, picker.providerList]);
+  }, [variant, visible, query, picker.providerList, t]);
 
   // The order the rows are shown in, which ⌘1 to ⌘9 count along.
   const ordered = useMemo(() => (variant === 'list' ? groups.flatMap((group) => group.items) : visible), [variant, groups, visible]);
@@ -1132,7 +1142,7 @@ function ModelPickerContent({
           data-slot="model-picker-content"
           data-variant={variant}
           data-instant={picker.instant ? '' : undefined}
-          aria-label="选择模型"
+          aria-label={t('panelui.modelPicker.selectAria')}
           initialFocus={input}
           className={slots.popup({ className })}
           onKeyDown={onKeyDown}
@@ -1158,9 +1168,9 @@ function ModelPickerContent({
             <RowContext.Provider value={rowContext}>
             <div className={slots.body()}>
             {variant === 'rail' ? (
-              <div role="toolbar" aria-orientation="vertical" aria-label="按来源筛选" className={slots.rail()}>
+              <div role="toolbar" aria-orientation="vertical" aria-label={t('panelui.modelPicker.filterBySource')} className={slots.rail()}>
                 <Tooltip.Provider>
-                  <RailButton label="收藏" on={filter === 'favorites' && !query} onPress={() => setFilter('favorites')}>
+                  <RailButton label={t('panelui.modelPicker.favorites')} on={filter === 'favorites' && !query} onPress={() => setFilter('favorites')}>
                     <StarIcon filled />
                   </RailButton>
                   <span aria-hidden="true" className={slots.railSeparator()} />
@@ -1185,15 +1195,15 @@ function ModelPickerContent({
                   <SearchIcon />
                   <Autocomplete.Input
                     ref={input}
-                    aria-label="搜索模型"
-                    placeholder={placeholder}
+                    aria-label={t('panelui.modelPicker.searchAria')}
+                    placeholder={resolvedPlaceholder}
                     className={slots.searchInput()}
                   />
                 </Autocomplete.InputGroup>
               </div>
               {variant === 'cards' ? (
-                <div role="toolbar" aria-label="按来源筛选" className={slots.chips()}>
-                  {[{ value: 'all', label: 'All', icon: null as ReactNode }, ...picker.providerList].map((provider) => (
+                <div role="toolbar" aria-label={t('panelui.modelPicker.filterBySource')} className={slots.chips()}>
+                  {[{ value: 'all', label: t('panelui.modelPicker.all'), icon: null as ReactNode }, ...picker.providerList].map((provider) => (
                     <button
                       key={provider.value}
                       type="button"
@@ -1218,7 +1228,7 @@ function ModelPickerContent({
               ) : null}
               {/* Always in the tree, so the padding goes on what it holds while the list is empty. */}
               <Autocomplete.Empty>
-                <div className={slots.empty()}>{emptyText}</div>
+                <div className={slots.empty()}>{resolvedEmptyText}</div>
               </Autocomplete.Empty>
               {list}
             </div>
@@ -1259,7 +1269,14 @@ function RailButton({
   onPress: () => void;
   children: ReactNode;
 }) {
+  const { t } = useI18n();
   const slots = pickerVariants();
+  const statusText =
+    status === 'new'
+      ? t('panelui.modelPicker.statusNew')
+      : status === 'limited'
+        ? t('panelui.modelPicker.statusLimited')
+        : null;
   return (
     <Tooltip>
       <Tooltip.Trigger
@@ -1275,8 +1292,7 @@ function RailButton({
         ) : null}
       </Tooltip.Trigger>
       <Tooltip.Content side="right">
-        {label}
-        {status === 'new' ? ' · New' : status === 'limited' ? ' · Rate-limited' : ''}
+        {statusText ? t('panelui.modelPicker.railLabelStatus', { label, status: statusText }) : label}
       </Tooltip.Content>
     </Tooltip>
   );
@@ -1371,16 +1387,20 @@ function EffortRing({ index, count, muted = false, size = 20 }: { index: number;
  * `efforts` on the root.
  */
 function ModelPickerEffort({
-  label = 'Effort',
-  unsupportedText = 'Fixed',
+  label,
+  unsupportedText,
   side = 'top',
   align = 'start',
   className,
 }: ModelPickerEffortProps) {
+  const { t } = useI18n();
   const picker = usePicker('ModelPicker.Effort');
   const slots = pickerVariants();
   const levels = picker.efforts;
   if (!levels || levels.length === 0) return null;
+  const resolvedLabel = label ?? t('panelui.modelPicker.effort');
+  const resolvedUnsupportedText = unsupportedText ?? t('panelui.modelPicker.effortFixed');
+  const labelText = typeof resolvedLabel === 'string' ? resolvedLabel : t('panelui.modelPicker.effort');
   const chosen = picker.items.find((item) => item.value === picker.value);
   const disabled = chosen?.supportsEffort === false;
   const index = Math.max(
@@ -1394,7 +1414,11 @@ function ModelPickerEffort({
       <Menu.Trigger
         data-slot="model-picker-effort"
         disabled={disabled}
-        aria-label={disabled ? `${typeof label === 'string' ? label : 'Effort'}: fixed for this model` : `${typeof label === 'string' ? label : 'Effort'}: ${current.label}`}
+        aria-label={
+          disabled
+            ? t('panelui.modelPicker.effortFixedAria', { label: labelText })
+            : t('panelui.modelPicker.effortValueAria', { label: labelText, value: current.label })
+        }
         className={slots.effortTrigger({ className })}
       >
         <EffortRing index={index} count={levels.length} muted={disabled} />
@@ -1402,7 +1426,7 @@ function ModelPickerEffort({
           className="transition-colors duration-300"
           style={disabled ? undefined : { color: effortInk(effortTone(index, levels.length)) }}
         >
-          {disabled ? unsupportedText : current.label}
+          {disabled ? resolvedUnsupportedText : current.label}
         </span>
         {disabled ? null : <ChevronIcon className={slots.chevron({ className: 'group-data-popup-open/effort:rotate-180' })} />}
       </Menu.Trigger>
@@ -1410,7 +1434,7 @@ function ModelPickerEffort({
         <Menu.Positioner side={side} align={align} sideOffset={8} collisionPadding={8} collisionBoundary={document.getElementById('win') ?? undefined} className={slots.effortPositioner()}>
           <Menu.Popup className={slots.effortPopup()}>
             <div className={slots.effortHeading()}>
-              {label}
+              {resolvedLabel}
               {chosen ? <span className="font-normal">{chosen.label}</span> : null}
             </div>
             <Menu.RadioGroup value={current.value} onValueChange={(value) => picker.setEffort(String(value))}>
