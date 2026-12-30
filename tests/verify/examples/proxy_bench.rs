@@ -10,13 +10,13 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use zenpie_api::ADMIN_HEADER;
 use zenpie_gateway::gateway::{GatewayOptions, start};
 use zenpie_verify::TempDir;
 use zenpie_x::dirs::Dirs;
+use zenpie_x::json::{Value, json};
 
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
@@ -149,7 +149,7 @@ async fn start_mock_upstream() -> (SocketAddr, tokio::task::JoinHandle<()>) {
         (
             StatusCode::OK,
             [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
-            serde_json::to_vec(&cat).expect("encode catalog"),
+            zenpie_x::json::to_vec(&cat).expect("encode catalog"),
         )
     }
 
@@ -168,7 +168,7 @@ async fn start_mock_upstream() -> (SocketAddr, tokio::task::JoinHandle<()>) {
 }
 
 async fn run_sync_batch(
-    client: &reqwest::Client,
+    client: &zenpie_x::http::Client,
     url: &str,
     auth: Option<&str>,
     body: &'static str,
@@ -221,7 +221,7 @@ async fn run_sync_batch(
 }
 
 async fn run_sse_batch(
-    client: &reqwest::Client,
+    client: &zenpie_x::http::Client,
     url: &str,
     auth: Option<&str>,
     body: &'static str,
@@ -324,8 +324,9 @@ async fn main() {
     let gw_start_ms = t_gw_start.elapsed().as_secs_f64() * 1000.0;
 
     let tls = zenpie_x::tls::client_config_with_options(true, false, &[], false).expect("tls");
-    let client = reqwest::Client::builder()
+    let client = zenpie_x::http::Client::builder()
         .use_preconfigured_tls(tls)
+        .no_proxy()
         .pool_max_idle_per_host(32)
         .build()
         .expect("client");
@@ -340,7 +341,7 @@ async fn main() {
         .await
         .expect("create key");
     let key_json: Value =
-        serde_json::from_slice(&key_resp.bytes().await.expect("bytes")).expect("json");
+        zenpie_x::json::from_slice(&key_resp.bytes().await.expect("bytes")).expect("json");
     let api_key = key_json["secret"].as_str().expect("secret").to_string();
     let bearer = format!("Bearer {api_key}");
 
@@ -349,7 +350,7 @@ async fn main() {
         .header(ADMIN_HEADER, admin_key)
         .header("content-type", "application/json")
         .body(
-            serde_json::to_vec(&json!({
+            zenpie_x::json::to_vec(&json!({
                 "id": "bench-peer",
                 "name": "Bench Peer",
                 "inference_url": format!("http://{mock_addr}"),
@@ -530,7 +531,7 @@ async fn main() {
         }
     });
 
-    println!("{}", serde_json::to_string_pretty(&out).expect("json"));
+    println!("{}", zenpie_x::json::to_string_pretty(&out).expect("json"));
 
     gw.shutdown();
     gw.wait().await;

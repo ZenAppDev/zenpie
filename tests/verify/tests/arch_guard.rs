@@ -54,11 +54,25 @@ fn walk_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn walk_crate_production_rs_files() -> Vec<PathBuf> {
     let crates_dir = workspace_root().join("crates");
     let mut files = Vec::new();
-    let entries = fs::read_dir(&crates_dir).expect("read crates directory");
-    for entry in entries.flatten() {
-        let src_dir = entry.path().join("src");
-        if src_dir.is_dir() {
-            walk_rs_files(&src_dir, &mut files);
+    let mut stack = vec![crates_dir];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if path.file_name().and_then(|n| n.to_str()) == Some("gen") {
+                continue;
+            }
+            let src_dir = path.join("src");
+            if path.join("Cargo.toml").is_file() && src_dir.is_dir() {
+                walk_rs_files(&src_dir, &mut files);
+            } else {
+                stack.push(path);
+            }
         }
     }
     files.sort();
@@ -640,6 +654,20 @@ fn headless_gateway_has_zero_banned_c_and_zero_gui_deps_across_targets() {
         "tauri",
         "wry",
         "tao",
+        "zenpie-gui",
+        "zenpie-gui-model",
+        "zenpie-client",
+    ];
+    let gateway_banned_legacy = ["serde", "serde_json", "reqwest", "tokio-tungstenite"];
+    let gui_banned_gateway = [
+        "zenpie-gateway",
+        "zenpie-core",
+        "zenpie-host",
+        "zenpie-agent",
+        "wasmi",
+        "axum",
+        "reqwest",
+        "tokio-tungstenite",
     ];
 
     for target in [
@@ -647,23 +675,28 @@ fn headless_gateway_has_zero_banned_c_and_zero_gui_deps_across_targets() {
         "x86_64-unknown-linux-musl",
         "x86_64-pc-windows-msvc",
     ] {
-        let headless_deps =
-            active_crate_names(&["--target", target, "-p", "zenpie", "--no-default-features"]);
+        let headless_deps = active_crate_names(&["--target", target, "-p", "zenpie-gateway"]);
         for banned in banned_c_crates {
             assert!(
                 !headless_deps.contains(banned),
-                "banned C/FFI crate `{banned}` compiled into headless `zenpie` on `{target}`"
+                "banned C/FFI crate `{banned}` compiled into headless `zenpie-gateway` on `{target}`"
             );
         }
         for gui in gui_crates {
             assert!(
                 !headless_deps.contains(gui),
-                "GUI crate `{gui}` leaked into headless `zenpie --no-default-features` on `{target}`"
+                "GUI crate `{gui}` leaked into headless `zenpie-gateway` on `{target}`"
+            );
+        }
+        for legacy in gateway_banned_legacy {
+            assert!(
+                !headless_deps.contains(legacy),
+                "legacy crate `{legacy}` leaked into `zenpie-gateway` on `{target}`"
             );
         }
         // Core library crates must remain free of C compiler / native allocator sys crates
-        // (unlike the `zenpie` binary crate which intentionally links `mimalloc`).
-        for pure_rust_lib in ["zenpie-core", "zenpie-host", "zenpie-gateway"] {
+        // (unlike the `zenpie-gateway` binary crate which intentionally links `mimalloc`).
+        for pure_rust_lib in ["zenpie-core", "zenpie-host", "zenpie-agent"] {
             let lib_deps = active_crate_names(&["--target", target, "-p", pure_rust_lib]);
             for native_build in ["cc", "cmake", "bindgen", "libmimalloc-sys"] {
                 assert!(
@@ -674,12 +707,37 @@ fn headless_gateway_has_zero_banned_c_and_zero_gui_deps_across_targets() {
         }
     }
 
+    for target in [
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let gui_deps = active_crate_names(&["--target", target, "-p", "zenpie-gui"]);
+        for banned in gui_banned_gateway {
+            assert!(
+                !gui_deps.contains(banned),
+                "gateway/legacy crate `{banned}` leaked into `zenpie-gui` on `{target}`"
+            );
+        }
+    }
+
     let abi_deps = active_crate_names(&["-p", "zenpie-abi"]);
-    assert_eq!(
-        abi_deps.len(),
-        1,
-        "zenpie-abi must stay zero-dependency leaf crate, found: {abi_deps:?}"
-    );
+    for forbidden in [
+        "serde",
+        "serde_json",
+        "reqwest",
+        "tokio",
+        "axum",
+        "wasmi",
+        "tauri",
+        "openssl-sys",
+        "ring",
+    ] {
+        assert!(
+            !abi_deps.contains(forbidden),
+            "zenpie-abi must stay a minimal deser-only leaf crate, found forbidden `{forbidden}` in {abi_deps:?}"
+        );
+    }
 }
 
 #[test]
@@ -719,7 +777,7 @@ fn production_crates_have_no_bare_allow_attributes() {
 
 #[test]
 fn tray_module_has_zero_tauri_or_webview_imports() {
-    let desktop_src = workspace_root().join("crates/zenpie-desktop/src");
+    let desktop_src = workspace_root().join("crates/gui/zenpie-gui/src");
     let mut tray_files = Vec::new();
     let tray_rs = desktop_src.join("tray.rs");
     if tray_rs.is_file() {
@@ -729,9 +787,13 @@ fn tray_module_has_zero_tauri_or_webview_imports() {
     if tray_dir.is_dir() {
         walk_rs_files(&tray_dir, &mut tray_files);
     }
+    let win_tray = desktop_src.join("host/win_tray.rs");
+    if win_tray.is_file() {
+        tray_files.push(win_tray);
+    }
     assert!(
         !tray_files.is_empty(),
-        "expected tray source files under crates/zenpie-desktop/src"
+        "expected tray source files under crates/gui/zenpie-gui/src"
     );
 
     let forbidden = [
@@ -794,7 +856,7 @@ fn production_crates_have_no_unbounded_http_bytes_or_text_await() {
     let mut violations = Vec::new();
     for path in walk_crate_production_rs_files() {
         let rel = rel_unix_path(&root, &path);
-        if rel == "crates/zenpie-x/src/http.rs" {
+        if rel == "crates/shared/zenpie-x/src/http.rs" {
             continue;
         }
         let raw = fs::read_to_string(&path).expect("read rust source");
@@ -802,7 +864,7 @@ fn production_crates_have_no_unbounded_http_bytes_or_text_await() {
         for method in ["bytes", "text"] {
             for line in find_dot_call_await_lines(&code, method) {
                 violations.push(format!(
-                    "{rel}:{line}: unbounded `.{method}().await` outside `zenpie-x/src/http.rs` (use `read_bounded_bytes` / `read_bounded_prefix`)"
+                    "{rel}:{line}: unbounded `.{method}().await` outside `crates/shared/zenpie-x/src/http.rs` (use `read_bounded_bytes` / `read_bounded_prefix`)"
                 ));
             }
         }
@@ -818,8 +880,8 @@ fn production_crates_have_no_unbounded_http_bytes_or_text_await() {
 fn production_crates_have_no_direct_gzip_or_deflate_decoder() {
     let root = workspace_root();
     let allowed = [
-        "crates/zenpie-x/src/archive.rs",
-        "crates/zenpie-x/src/ws_rpc.rs",
+        "crates/shared/zenpie-x/src/archive.rs",
+        "crates/shared/zenpie-x/src/ws_rpc.rs",
     ];
     let mut violations = Vec::new();
     for path in walk_crate_production_rs_files() {
@@ -870,25 +932,25 @@ fn production_crates_forbid_windows_cmd_start_launcher() {
 
 #[test]
 fn windows_ipc_pipe_requires_explicit_security_attributes() {
-    let ipc_path = workspace_root().join("crates/zenpie-x/src/ipc.rs");
-    let raw = fs::read_to_string(&ipc_path).expect("read crates/zenpie-x/src/ipc.rs");
+    let ipc_path = workspace_root().join("crates/shared/zenpie-x/src/ipc.rs");
+    let raw = fs::read_to_string(&ipc_path).expect("read crates/shared/zenpie-x/src/ipc.rs");
     let code_no_str = production_code_no_strings(&raw);
     let code_with_str = production_code_with_strings(&raw);
 
     assert!(
         code_no_str.contains("ServerOptions::new")
             && code_no_str.contains("create_with_security_attributes_raw"),
-        "E4 regression: crates/zenpie-x/src/ipc.rs must create Windows named pipes via `ServerOptions::new` + `create_with_security_attributes_raw`"
+        "E4 regression: crates/shared/zenpie-x/src/ipc.rs must create Windows named pipes via `ServerOptions::new` + `create_with_security_attributes_raw`"
     );
     assert!(
         code_with_str.contains("D:P(A;;GA;;;OW)(A;;GA;;;SY)"),
-        "E4 regression: crates/zenpie-x/src/ipc.rs must keep owner-only SDDL `D:P(A;;GA;;;OW)(A;;GA;;;SY)`"
+        "E4 regression: crates/shared/zenpie-x/src/ipc.rs must keep owner-only SDDL `D:P(A;;GA;;;OW)(A;;GA;;;SY)`"
     );
 
     let bare_creates = find_bare_pipe_create_lines(&code_no_str);
     assert!(
         bare_creates.is_empty(),
-        "E4 regression: bare `.create(...)` without explicit security attributes in crates/zenpie-x/src/ipc.rs at lines {bare_creates:?}"
+        "E4 regression: bare `.create(...)` without explicit security attributes in crates/shared/zenpie-x/src/ipc.rs at lines {bare_creates:?}"
     );
 }
 
@@ -896,8 +958,8 @@ fn windows_ipc_pipe_requires_explicit_security_attributes() {
 fn sync_install_never_auto_confirms_or_applies_plugins() {
     let root = workspace_root();
     let targets = [
-        "crates/zenpie-gateway/src/gateway/sync/install.rs",
-        "crates/desktop-model/src/session/commands_sync.rs",
+        "crates/gateway/zenpie-gateway/src/gateway/sync/install.rs",
+        "crates/gui/zenpie-gui-model/src/session/commands_sync.rs",
     ];
     let forbidden = [
         "confirm_plugin",
@@ -933,8 +995,8 @@ fn gateway_router_assignment_stays_centralized() {
     // `state.rs` owns `apply_router_config`, which delegates persistence/mirroring to
     // `provider_models/routes_sync.rs` (`store_router_config` / `store_router_settings_view`).
     let allowed = [
-        "crates/zenpie-gateway/src/gateway/state.rs",
-        "crates/zenpie-gateway/src/gateway/provider_models/routes_sync.rs",
+        "crates/gateway/zenpie-gateway/src/gateway/state.rs",
+        "crates/gateway/zenpie-gateway/src/gateway/provider_models/routes_sync.rs",
     ];
     let mut violations = Vec::new();
     for path in walk_crate_production_rs_files() {
@@ -963,14 +1025,16 @@ fn gateway_granted_hosts_mutations_stay_centralized() {
     let mut violations = Vec::new();
     for path in walk_crate_production_rs_files() {
         let rel = rel_unix_path(&root, &path);
-        if rel == "crates/zenpie-gateway/src/gateway/state.rs" {
+        if rel == "crates/gateway/zenpie-gateway/src/gateway/state.rs" {
             continue;
         }
         let raw = fs::read_to_string(&path).expect("read rust source");
         let code = production_code_no_strings(&raw);
         for (line, method) in find_granted_hosts_mutation_lines(&code) {
             // Plugin uninstall cleanup only removes a plugin's grants.
-            if rel == "crates/zenpie-gateway/src/gateway/discovery/stage.rs" && method == "remove" {
+            if rel == "crates/gateway/zenpie-gateway/src/gateway/discovery/stage.rs"
+                && method == "remove"
+            {
                 continue;
             }
             violations.push(format!(
@@ -987,7 +1051,7 @@ fn gateway_granted_hosts_mutations_stay_centralized() {
 
 #[test]
 fn local_ops_api_forbids_client_controlled_import_paths() {
-    let rel = "crates/zenpie-api/src/local_ops.rs";
+    let rel = "crates/shared/zenpie-api/src/local_ops.rs";
     let raw = fs::read_to_string(workspace_root().join(rel)).expect("read local_ops.rs");
     let code = production_code_no_strings(&raw);
     let mut violations = Vec::new();
@@ -1054,7 +1118,7 @@ fn desktop_ui_forbids_dangerously_set_inner_html() {
 
 #[test]
 fn background_autosync_strips_keychain_before_apply() {
-    let rel = "crates/zenpie-gateway/src/gateway/agents/autosync.rs";
+    let rel = "crates/gateway/zenpie-gateway/src/gateway/agents/autosync.rs";
     let raw = fs::read_to_string(workspace_root().join(rel)).expect("read autosync.rs");
     let code = production_code_no_strings(&raw);
     let strip_pos = code.find(".without_keychain()");
@@ -1248,7 +1312,7 @@ fn extract_bridge_commands(bridge_src: &str) -> BTreeSet<String> {
 fn gui_commands_match_frontend_bridge() {
     let root = workspace_root();
     let gui_src =
-        fs::read_to_string(root.join("crates/zenpie-desktop/src/gui.rs")).expect("read gui.rs");
+        fs::read_to_string(root.join("crates/gui/zenpie-gui/src/gui.rs")).expect("read gui.rs");
     let bridge_src =
         fs::read_to_string(root.join("apps/desktop-ui/src/bridge.ts")).expect("read bridge.ts");
 

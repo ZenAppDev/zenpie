@@ -1,0 +1,161 @@
+use std::fmt;
+use std::path::PathBuf;
+
+use deser::{Deserialize, Serialize};
+use zenpie_abi::json::{Map, Value};
+
+use crate::{ProviderFinishRequest, redacted};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbedLocalSource {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub detected: bool,
+    pub display_path: String,
+    pub read_scope_hint: String,
+}
+
+impl ProbedLocalSource {
+    pub fn is_detected(&self) -> bool {
+        self.detected
+    }
+
+    pub fn display_path(&self) -> String {
+        if self.display_path.is_empty() {
+            "未配置本机路径".into()
+        } else {
+            self.display_path.clone()
+        }
+    }
+
+    pub fn read_scope_hint(&self) -> String {
+        self.read_scope_hint.clone()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProbedLocalImport {
+    pub session_id: String,
+    pub sources: Vec<ProbedLocalSource>,
+    #[deser(default)]
+    pub allow_manual_paste: bool,
+}
+
+impl ProbedLocalImport {
+    pub fn first_detected_index(&self) -> Option<usize> {
+        self.sources.iter().position(ProbedLocalSource::is_detected)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct LocalImportProbeRequest {
+    pub plugin_id: String,
+    pub authorize_response: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderFinishLocalImportRequest {
+    pub req: ProviderFinishRequest,
+    pub session_id: String,
+    pub source_id: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct PreparedMcpSecretDto {
+    pub kind: String,
+    pub name: String,
+    #[deser(default)]
+    pub bearer: bool,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub secret: Option<String>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub existing_pool: Option<String>,
+    #[deser(default)]
+    pub has_existing_secret: bool,
+}
+
+impl fmt::Debug for PreparedMcpSecretDto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreparedMcpSecretDto")
+            .field("kind", &self.kind)
+            .field("name", &self.name)
+            .field("bearer", &self.bearer)
+            .field("secret", &redacted(&self.secret))
+            .field("existing_pool", &self.existing_pool)
+            .field("has_existing_secret", &self.has_existing_secret)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HubMcpPrepareAddRequest {
+    pub plugin_id: String,
+    pub values: Map<String, Value>,
+    #[deser(default)]
+    pub secrets: Vec<PreparedMcpSecretDto>,
+    #[deser(default)]
+    pub agents: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HubMcpPrepareUpdateRequest {
+    pub plugin_id: String,
+    pub server_id: String,
+    pub values: Map<String, Value>,
+    #[deser(default)]
+    pub secrets: Vec<PreparedMcpSecretDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HubProviderStdSaveRequest {
+    pub plugin_id: String,
+    pub id: String,
+    pub label: String,
+    pub protocol: String,
+    pub base_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HubProviderStdDeleteRequest {
+    pub plugin_id: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HubRouterSaveRequest {
+    pub plugin_id: String,
+    pub validate_call: Value,
+    pub next: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[deser(rename_all = "snake_case")]
+pub enum CliInstallStatusDto {
+    Installed,
+    NeedsUpdate,
+    #[default]
+    NotInstalled,
+    Conflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[deser(default)]
+pub struct CliInstallInfoDto {
+    pub status: CliInstallStatusDto,
+    pub executable_path: Option<PathBuf>,
+    pub install_path: Option<PathBuf>,
+    pub existing_target: Option<PathBuf>,
+    pub dir_in_path: bool,
+    pub can_uninstall: bool,
+    pub requires_elevation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[deser(default)]
+pub struct SystemInfoDto {
+    pub os: String,
+    pub arch: String,
+    pub headless: bool,
+    pub local_host_enabled: bool,
+}

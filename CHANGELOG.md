@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- 在双二进制分离架构上集成 v0.4 桌面端 UI/UX（`apps/desktop-ui` + Tauri 2 C2 三层混合宿主 `zenpie-gui`）：支持 macOS 原生 AppKit 菜单栏浮窗（`ZenPieTray.app`）与 Windows 原生托盘回退、网关/桌面独立双通道 OTA、本机网关自动定位（`local_gateway`）及远程节点供应商额度展示与刷新。
+
+### Changed
+
+- 恢复 `crates/{shared,gateway,gui}` 双二进制分离工作区架构（无头网关与 CLI `zenpie` 独立于桌面宿主与托盘 `zenpie-gui`），将 `desktop-model` 重命名为 `zenpie-gui-model`，共享构建脚本迁移至 `scripts/build`，并记录架构决策 ADR-0004。
+- 恢复分模块 CI、发版与 Docker 流水线（`ci.yml`、`release.yml`、`gateway.yml`、`desktop.yml`、`docker.yml`、`Dockerfile`），并同步更新 `scripts/dev.sh` 与 `tests/scenes` 至双二进制与 `4625/4626` 隔离沙箱验收夹具。
+
+### Security & Fixed
+
+- 将 v0.4 安全加固完整移植至纯 `deser` 与原生网络栈：更新 `THREAT-MODEL.md`，落地 B1 会话态本机导入授权、I8 Wasm 沙箱持久化与流式配额、`PeerLocality` 节点归属校验、有界 HTTP 读取及 SVG / 危险环境变量加固。
+- 将 `tests/verify` 验证套件（`arch_guard` 架构与双向 IPC 守卫、`upgrade_compat` 离线数据升级测试、`z1`–`z4` 边界测试）全面适配双二进制分离架构。
+
 ## [0.4.0-rc.1] - 2026-12-28
 
 ### Added

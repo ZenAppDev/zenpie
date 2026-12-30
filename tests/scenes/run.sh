@@ -28,7 +28,7 @@ fi
 
 cd "$ROOT" || exit 1
 (cd "$ROOT/apps/desktop-ui" && npm run build >/dev/null) || exit 1
-cargo build -q --locked -p zenpie || exit 1
+cargo build -q --locked -p zenpie-gateway --bin zenpie -p zenpie-gui --bin zenpie-gui || exit 1
 cargo build -q --locked -p zenpie-verify --example seed || exit 1
 
 UPSTREAM_PID=
@@ -60,12 +60,13 @@ done
 clone_bin() {
   cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2"
 }
-clone_bin target/debug/zenpie "$LAB/bin/ui"
+clone_bin target/debug/zenpie-gui "$LAB/bin/ui"
 clone_bin "${SERVICE:-target/debug/zenpie}" "$LAB/bin/zenpie"
 clone_bin target/debug/examples/seed "$LAB/bin/seed"
 
 cd "$LAB" || exit 1
 export BOX=$box
+export ZENPIE_GATEWAY_BIN="$LAB/bin/zenpie"
 "$HERE/in-box.sh" /usr/bin/python3 -I "$HERE/upstream.py" > upstream.log 2>&1 &
 UPSTREAM_PID=$!
 "$HERE/in-box.sh" "$LAB/bin/zenpie" serve --inference-addr 127.0.0.1:4625 --admin-addr 127.0.0.1:4626 > serve.log 2>&1 &

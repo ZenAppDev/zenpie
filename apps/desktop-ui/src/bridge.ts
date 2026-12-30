@@ -41,6 +41,16 @@ export const bridge = {
     return listen<UiSnapshot>('zenpie:snapshot', (event) => cb(event.payload));
   },
 
+  async onNavigate(
+    cb: (nav: { page?: string | null; agent?: string | null; trace?: string | null }) => void,
+  ): Promise<UnlistenFn> {
+    if (!inApp) return () => {};
+    return listen<{ page?: string | null; agent?: string | null; trace?: string | null }>(
+      'zenpie:navigate',
+      (event) => cb(event.payload),
+    );
+  },
+
   /** Files and folders that are dragged over the window and dropped on it. */
   async onDrag(cb: (event: DragDropEvent) => void): Promise<UnlistenFn> {
     if (!inApp) return () => {};
@@ -254,10 +264,14 @@ export const bridge = {
     switchImmediately: boolean;
   }) => act('workspace_connect_remote', args),
   otaCheck: () => act('ota_check'),
-  otaDownload: () => act('ota_download'),
-  otaApply: () => act('ota_apply'),
+  otaDownload: (target: 'gui' | 'gateway' | null = null) => act('ota_download', { target }),
+  otaApply: (target: 'gui' | 'gateway' | null = null) => act('ota_apply', { target }),
+  installLocalGateway: () => act('install_local_gateway'),
+  skillsUpdateSafe: () => act('skills_update_safe'),
+  recreateWindowsShortcuts: () => act('recreate_windows_shortcuts'),
   syncAction: (action: 'fetch' | 'pull' | 'push') => act('sync_action', { action }),
   openLogsDir: () => ask<void>('open_logs_dir', {}, undefined),
   clearCache: () => act('clear_cache'),
+  closeWindow: () => ask<void>('close_window', {}, undefined),
   openExternalUrl: (url: string) => ask<void>('open_external_url', { url }, undefined),
 };

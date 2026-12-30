@@ -215,7 +215,7 @@ const pickerVariants = tv({
       '[&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground',
     ],
     searchInput: 'h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground/80',
-    list: 'min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5 pt-1 [scrollbar-color:var(--border)_transparent] [scrollbar-width:thin] scroll-py-1.5',
+    list: 'min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5 pt-1 [scrollbar-width:none] scroll-py-1.5',
     groupLabel: 'flex items-center gap-2 px-2.5 pb-1 pt-3 text-xs font-medium text-muted-foreground first:pt-1.5 [&_svg]:size-3.5',
     item: [
       'group/model relative flex cursor-default select-none items-center gap-3 rounded-xl px-2.5 outline-none',
@@ -261,7 +261,7 @@ const pickerVariants = tv({
     meterCell: 'h-2.5 flex-1 rounded-[2px] bg-muted-foreground/20 data-on:bg-foreground/80',
     price: 'w-16 shrink-0 font-medium tracking-wider',
     priceCell: 'hidden @[30rem]:block',
-    pane: 'hidden w-64 shrink-0 flex-col gap-4 overflow-y-auto border-s bg-muted/30 p-4 [scrollbar-width:thin] @[34rem]:flex',
+    pane: 'hidden w-64 shrink-0 flex-col gap-4 overflow-y-auto border-s bg-muted/30 p-4 [scrollbar-width:none] @[34rem]:flex',
     paneIcon: 'flex size-10 items-center justify-center rounded-xl border bg-background [&_svg]:size-5',
     paneTitle: 'text-base font-semibold text-foreground',
     paneText: 'text-[0.8125rem] leading-5 text-muted-foreground',

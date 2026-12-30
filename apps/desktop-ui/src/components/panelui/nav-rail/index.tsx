@@ -158,7 +158,7 @@ const navRailVariants = tv({
       'group/nav-rail relative isolate z-10 flex h-full w-(--nav-rail-width) shrink-0 flex-col gap-1 overflow-y-auto overscroll-contain rounded-2xl p-2',
       `${SURFACE} text-foreground ring-1 ring-foreground/[0.045] dark:ring-foreground/[0.08]`,
       `transition-[width,opacity,visibility] duration-300 ${EASE} motion-reduce:transition-none`,
-      '[scrollbar-width:thin]',
+      '[scrollbar-width:none]',
       // Folded right out of the layout, the rail keeps no width, padding or
       // surface, and leaves the tab order once the fade ends. An outside
       // trigger is what brings it back.

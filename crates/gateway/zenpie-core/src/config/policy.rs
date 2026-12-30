@@ -1,0 +1,85 @@
+use std::collections::BTreeSet;
+
+use deser::{Deserialize, Serialize};
+
+pub use zenpie_api::WebSearchMode;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[deser(rename_all = "snake_case")]
+pub enum ModelSelectionMode {
+    #[default]
+    All,
+    Allowlist,
+}
+
+impl ModelSelectionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Allowlist => "allowlist",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(Self::All),
+            "allowlist" => Some(Self::Allowlist),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProviderModelSelection {
+    #[deser(default)]
+    pub mode: ModelSelectionMode,
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    pub enabled: Vec<String>,
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    pub disabled: Vec<String>,
+}
+
+pub(super) fn clean_unique_strings(items: &[String]) -> Vec<String> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+impl ProviderModelSelection {
+    pub fn is_default(&self) -> bool {
+        self.mode == ModelSelectionMode::All && self.enabled.is_empty() && self.disabled.is_empty()
+    }
+
+    pub fn normalized(&self) -> Self {
+        Self {
+            mode: self.mode,
+            enabled: clean_unique_strings(&self.enabled),
+            disabled: clean_unique_strings(&self.disabled),
+        }
+    }
+
+    pub fn is_model_enabled(&self, model_id: &str) -> bool {
+        let id = model_id.trim();
+        if id.is_empty() {
+            return false;
+        }
+        match self.mode {
+            ModelSelectionMode::All => !self.disabled.iter().any(|m| m == id),
+            ModelSelectionMode::Allowlist => {
+                self.enabled.iter().any(|m| m == id) && !self.disabled.iter().any(|m| m == id)
+            }
+        }
+    }
+}
+
+pub fn model_visibility_key(plugin_id: &str, provider_id: &str) -> String {
+    format!("{}/{}", plugin_id.trim(), provider_id.trim())
+}
+
+pub use zenpie_api::ModelPolicyDto as ModelPolicyConfig;

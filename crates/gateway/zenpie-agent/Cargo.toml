@@ -1,0 +1,21 @@
+[package]
+name = "zenpie-agent"
+description = "本地加载器（skills / agent.*）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+deser.workspace = true
+tokio.workspace = true
+toml_edit.workspace = true
+zenpie-api.workspace = true
+zenpie-core.workspace = true
+zenpie-decl.workspace = true
+zenpie-host.workspace = true
+zenpie-x = { workspace = true, features = ["gateway"] }
+
+[lints]
+workspace = true

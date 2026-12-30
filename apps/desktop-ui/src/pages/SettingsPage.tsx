@@ -661,6 +661,7 @@ function GeneralSection({
   onOtaCheck,
   onOtaDownload,
   onOtaApply,
+  onInstallLocalGateway,
   onOpenExternalUrl,
   onOpenLogsDir,
   onClearCache,
@@ -673,8 +674,9 @@ function GeneralSection({
   onSetAutostart: (on: boolean) => void;
   onCliInstall: (install: boolean) => void;
   onOtaCheck: () => void;
-  onOtaDownload: () => void;
-  onOtaApply: () => void;
+  onOtaDownload: (target?: 'gui' | 'gateway' | null) => void;
+  onOtaApply: (target?: 'gui' | 'gateway' | null) => void;
+  onInstallLocalGateway: () => void;
   onOpenExternalUrl: (url: string) => void;
   onOpenLogsDir: () => void;
   onClearCache: () => void;
@@ -682,6 +684,7 @@ function GeneralSection({
 }) {
   const prefs = snapshot.prefs;
   const ota = snapshot.ota;
+  const localGw = snapshot.workspace.localGateway;
   const isRemote = snapshot.workspace.active !== 'local';
   const activeRemoteName =
     snapshot.workspace.servers.find((s) => s.id === snapshot.workspace.active)?.name ??
@@ -692,6 +695,107 @@ function GeneralSection({
       ? Math.min(100, Math.round((ota.downloadedBytes / ota.totalBytes) * 100))
       : null;
 
+  const guiOta = ota.gui;
+  const gwOta = ota.gateway;
+  const guiVer = guiOta?.currentVersion || ota.currentVersion;
+  const gwVer = gwOta?.currentVersion || (isRemote ? null : prefs.serviceVersion);
+  const guiState = guiOta?.state ?? ota.state;
+  const gwState = gwOta?.state ?? 'idle';
+  const guiReady = guiState === 'ready';
+  const gwReady = gwState === 'ready';
+  const guiAvailable = guiState === 'available';
+  const gwAvailable = gwState === 'available';
+  const bothReady = guiReady && gwReady;
+  const canApplyBoth =
+    !isRemote &&
+    ((guiReady && (gwReady || gwAvailable)) || (gwReady && (guiReady || guiAvailable)));
+  const downloadTarget: 'gui' | 'gateway' | null = guiAvailable
+    ? 'gui'
+    : gwAvailable
+      ? 'gateway'
+      : null;
+  const applyTarget: 'gui' | 'gateway' | null = canApplyBoth
+    ? null
+    : guiReady
+      ? 'gui'
+      : gwReady
+        ? 'gateway'
+        : null;
+  const secondaryOtaAction: {
+    label: string;
+    onClick: () => void;
+    testId: string;
+  } | null = (() => {
+    if (ota.state === 'applying' || ota.state === 'downloading') return null;
+    if (isRemote) {
+      if (guiReady && gwReady) {
+        return {
+          label: '重启更新远程网关',
+          onClick: () => onOtaApply('gateway'),
+          testId: 'ota-action-gateway',
+        };
+      }
+      if (guiReady && gwAvailable) {
+        return {
+          label: `下载远程网关 v${gwOta?.availableVersion ?? ''}`,
+          onClick: () => onOtaDownload('gateway'),
+          testId: 'ota-action-gateway',
+        };
+      }
+      if (gwReady && guiAvailable) {
+        return {
+          label: `下载桌面端 v${guiOta?.availableVersion ?? ''}`,
+          onClick: () => onOtaDownload('gui'),
+          testId: 'ota-action-gui',
+        };
+      }
+    }
+    if (guiAvailable && gwAvailable) {
+      return {
+        label: `下载网关 v${gwOta?.availableVersion ?? ''}`,
+        onClick: () => onOtaDownload('gateway'),
+        testId: 'ota-action-gateway',
+      };
+    }
+    return null;
+  })();
+
+  const formatComponentSummary = (
+    label: string,
+    version: string | null,
+    comp: typeof guiOta,
+  ): string | null => {
+    if (!version && (!comp || comp.state === 'idle')) return null;
+    const base = version ? `${label} v${version}` : label;
+    if (!comp) return base;
+    switch (comp.state) {
+      case 'available':
+        return `${base}（可更新 v${comp.availableVersion ?? ''}）`;
+      case 'downloading': {
+        const pct =
+          comp.totalBytes && comp.totalBytes > 0
+            ? Math.min(100, Math.round((comp.downloadedBytes / comp.totalBytes) * 100))
+            : null;
+        return pct !== null
+          ? `${base}（下载中 ${pct}%）`
+          : `${base}（下载 v${comp.availableVersion ?? ''}…）`;
+      }
+      case 'applying':
+        return `${base}（正在重启更新）`;
+      case 'ready':
+        return `${base}（v${comp.readyVersion ?? comp.availableVersion ?? ''} 已就绪）`;
+      case 'failed':
+        return `${base}（${comp.error || '检查失败'}）`;
+      default:
+        return base;
+    }
+  };
+
+  const versionParts = [
+    formatComponentSummary('桌面', guiVer || null, guiOta),
+    formatComponentSummary(isRemote ? '远程网关' : '网关', gwVer || null, gwOta),
+  ].filter((part): part is string => Boolean(part));
+
   const otaStatusText = (() => {
     switch (ota.state) {
       case 'checking':
@@ -699,17 +803,23 @@ function GeneralSection({
       case 'up_to_date':
         return '已是最新版本';
       case 'available':
-        return `发现新版本 v${ota.availableVersion}`;
+        return guiAvailable && gwAvailable
+          ? '桌面端与网关均有新版本'
+          : `发现新版本 v${ota.availableVersion}`;
       case 'downloading':
         return downloadPct !== null
           ? `正在下载 v${ota.availableVersion ?? ''}（${downloadPct}%）`
           : `正在下载 v${ota.availableVersion ?? ''}…`;
+      case 'applying':
+        return `正在重启更新 v${ota.readyVersion ?? ota.availableVersion ?? ''}…`;
       case 'ready':
+        if (bothReady && !isRemote) return '桌面端与网关更新已就绪，重启后生效';
+        if (canApplyBoth) return '更新已就绪，重启时将一并更新桌面端与网关';
         return `v${ota.readyVersion ?? ota.availableVersion ?? ''} 已下载，重启后生效`;
       case 'failed':
         return ota.error || '检查更新失败';
       default:
-        return prefs.serviceVersion ? `服务版本 v${prefs.serviceVersion}` : '点击检查新版本';
+        return '点击检查新版本';
     }
   })();
   return (
@@ -786,14 +896,36 @@ function GeneralSection({
           </Button>
           {prefs.cliPath ? <span className="font-mono text-[12px] text-muted-foreground">{prefs.cliPath}</span> : null}
         </Line>
+        {localGw && localGw.status !== 'available' ? (
+          <Line n="本地网关">
+            <Button
+              size="sm"
+              variant="secondary"
+              data-t="set-install-gateway"
+              loading={localGw.status === 'installing'}
+              onClick={onInstallLocalGateway}
+            >
+              {localGw.status === 'installing' ? '正在安装…' : '安装本地网关'}
+            </Button>
+            {localGw.error ? (
+              <span className="text-[12px] text-destructive">{localGw.error}</span>
+            ) : (
+              <span className="text-[12px] text-muted-foreground">未检测到本机 zenpie 网关二进制</span>
+            )}
+          </Line>
+        ) : null}
         <Line n="应用更新">
           <div className="flex flex-wrap items-center gap-2">
-            {ota.state === 'ready' ? (
-              <Button size="sm" data-t="ota-action" onClick={onOtaApply}>
+            {ota.state === 'applying' ? (
+              <Button size="sm" loading disabled data-t="ota-action">
+                正在重启更新
+              </Button>
+            ) : ota.state === 'ready' ? (
+              <Button size="sm" data-t="ota-action" onClick={() => onOtaApply(applyTarget)}>
                 立即重启更新
               </Button>
             ) : ota.state === 'available' ? (
-              <Button size="sm" data-t="ota-action" onClick={onOtaDownload}>
+              <Button size="sm" data-t="ota-action" onClick={() => onOtaDownload(downloadTarget)}>
                 下载 v{ota.availableVersion}
               </Button>
             ) : (
@@ -807,10 +939,20 @@ function GeneralSection({
                 {ota.state === 'downloading' ? '正在下载' : '检查更新'}
               </Button>
             )}
+            {secondaryOtaAction ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                data-t={secondaryOtaAction.testId}
+                onClick={secondaryOtaAction.onClick}
+              >
+                {secondaryOtaAction.label}
+              </Button>
+            ) : null}
             <span
               className={`text-[13px] ${ota.state === 'failed' ? 'text-destructive' : ota.state === 'ready' || ota.state === 'available' ? 'text-foreground' : 'text-muted-foreground'}`}
             >
-              {ota.currentVersion ? `v${ota.currentVersion} · ` : ''}
+              {versionParts.length > 0 ? `${versionParts.join(' · ')} · ` : ''}
               {otaStatusText}
             </span>
             {ota.notesUrl ? (
@@ -868,6 +1010,7 @@ export function SettingsPage({
   onOtaCheck,
   onOtaDownload,
   onOtaApply,
+  onInstallLocalGateway,
   onOpenExternalUrl,
   onSyncAction,
   onSavePrefs,
@@ -902,8 +1045,9 @@ export function SettingsPage({
     switchImmediately: boolean;
   }) => Promise<void>;
   onOtaCheck: () => void;
-  onOtaDownload: () => void;
-  onOtaApply: () => void;
+  onOtaDownload: (target?: 'gui' | 'gateway' | null) => void;
+  onOtaApply: (target?: 'gui' | 'gateway' | null) => void;
+  onInstallLocalGateway: () => void;
   onOpenExternalUrl: (url: string) => void;
   onSyncAction: (action: 'fetch' | 'pull' | 'push') => void;
   onSavePrefs: (patch: { closeToTray?: boolean; reduceMotion?: boolean; hideAccounts?: boolean }) => void;
@@ -983,6 +1127,7 @@ export function SettingsPage({
           onOtaCheck={onOtaCheck}
           onOtaDownload={onOtaDownload}
           onOtaApply={onOtaApply}
+          onInstallLocalGateway={onInstallLocalGateway}
           onOpenExternalUrl={onOpenExternalUrl}
           onOpenLogsDir={onOpenLogsDir}
           onClearCache={onClearCache}

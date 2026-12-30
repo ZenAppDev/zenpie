@@ -2,10 +2,9 @@
 
 use std::fs;
 
-use desktop_model::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
-use serde_json::json;
 use zenpie_agent::edit::edit_jsonc;
 use zenpie_agent::{SyncError, SyncExecutor};
+use zenpie_api::{AgentOwnershipMode, AgentSyncPolicy};
 use zenpie_decl::{KeyEdit, StructuredFormat, SyncOp, SyncPlan};
 use zenpie_gateway::gateway::agents::sync::baseline::{
     TakeoverBaseline, capture_takeover_baseline_with_caps, load_takeover_baseline,
@@ -14,11 +13,13 @@ use zenpie_gateway::gateway::agents::sync::baseline::{
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::FsLocalProbe;
 use zenpie_verify::TempDir;
+use zenpie_x::json::json;
 
 #[test]
 fn agent_ownership_defaults_to_private() {
     assert_eq!(AgentOwnershipMode::default(), AgentOwnershipMode::Private);
-    let policy: AgentSyncPolicy = serde_json::from_str("{}").expect("deserialize default policy");
+    let policy: AgentSyncPolicy =
+        zenpie_x::json::from_str("{}").expect("deserialize default policy");
     assert_eq!(policy.mode, AgentOwnershipMode::Private);
 }
 
@@ -27,9 +28,9 @@ fn a_new_agent_keeps_asking_for_permission_and_a_saved_one_keeps_its_setting() {
     assert!(!AgentSyncPolicy::default().yolo_mode);
     assert!(!zenpie_api::AgentSyncPolicyDto::default().yolo_mode);
     let saved = r#"{"mode":"merge"}"#;
-    let local: AgentSyncPolicy = serde_json::from_str(saved).expect("local policy");
+    let local: AgentSyncPolicy = zenpie_x::json::from_str(saved).expect("local policy");
     let remote: zenpie_api::AgentSyncPolicyDto =
-        serde_json::from_str(saved).expect("remote policy");
+        zenpie_x::json::from_str(saved).expect("remote policy");
     assert!(
         local.yolo_mode && remote.yolo_mode,
         "a file written before the field existed meant `on`"
@@ -514,14 +515,14 @@ fn old_takeover_baseline_json_deserializes_backward_compatibly() {
         "removed_mcp_entries": [
             {
                 "path": "$HOME/.claude.json",
-                "real": cfg_path,
+                "real": cfg_path.display().to_string(),
                 "keys": ["mcpServers", "user-local"],
                 "value": { "command": "npx", "args": ["my-mcp"] }
             }
         ]
     });
     let baseline: TakeoverBaseline =
-        serde_json::from_value(legacy_json).expect("legacy baseline json must deserialize");
+        zenpie_x::json::from_value(legacy_json).expect("legacy baseline json must deserialize");
     assert!(!baseline.is_empty());
     assert_eq!(baseline.removed_mcp_entries.len(), 1);
 
@@ -915,9 +916,9 @@ fn build_preview_agent_wasm(
 
 #[tokio::test]
 async fn preview_agent_changes_writes_nothing_and_creates_no_gateway_key() {
-    use desktop_model::client::AdminClient;
     use std::net::SocketAddr;
     use zenpie_agent::LocalHost;
+    use zenpie_client::AdminClient;
     use zenpie_gateway::gateway::agents::sync::preview_agent_changes;
     use zenpie_gateway::gateway::{GatewayOptions, start};
     use zenpie_x::dirs::Dirs;
@@ -960,7 +961,7 @@ cardinality = "multi"
 [capabilities]
 agent_paths = ["$HOME/.tool/**"]
 "#;
-    let list_json = serde_json::to_vec(&json!([
+    let list_json = zenpie_x::json::to_vec(&json!([
         {
             "id": "preview-agent",
             "name": "Preview Test Agent",
@@ -974,7 +975,7 @@ agent_paths = ["$HOME/.tool/**"]
     ]))
     .expect("encode list-agents");
     let plan_sync_json =
-        serde_json::to_vec(&SyncPlan::new(plugin_id).push(SyncOp::EditStructured {
+        zenpie_x::json::to_vec(&SyncPlan::new(plugin_id).push(SyncOp::EditStructured {
             path: "$HOME/.tool/settings.json".to_string(),
             format: StructuredFormat::Jsonc,
             edits: vec![KeyEdit {
@@ -984,7 +985,7 @@ agent_paths = ["$HOME/.tool/**"]
         }))
         .expect("encode plan-sync");
     let plan_unsync_json =
-        serde_json::to_vec(&SyncPlan::new(plugin_id).push(SyncOp::EditStructured {
+        zenpie_x::json::to_vec(&SyncPlan::new(plugin_id).push(SyncOp::EditStructured {
             path: "$HOME/.tool/settings.json".to_string(),
             format: StructuredFormat::Jsonc,
             edits: vec![KeyEdit {

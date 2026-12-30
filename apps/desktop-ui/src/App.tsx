@@ -6,6 +6,7 @@ import {
   CloudIcon,
   SettingsIcon,
   WrenchIcon,
+  XIcon,
 } from 'lucide-react';
 import { Button } from '@/components/panelui/button';
 import { NavRail } from '@/components/panelui/nav-rail';
@@ -41,6 +42,8 @@ const NAV: { key: TabKey; label: string; icon: ReactNode }[] = [
 
 const NAV_W = 176;
 const DRAWER_W = 440;
+const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
+const IS_WINDOWS = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent);
 
 const EMPTY_SNAPSHOT: UiSnapshot = {
   loaded: false,
@@ -399,6 +402,27 @@ function DesktopShell() {
     let stop: (() => void) | undefined;
     let gone = false;
     void bridge
+      .onNavigate((nav) => {
+        const p = nav.page?.toLowerCase();
+        if (!p) return;
+        if (p === 'agents') setTab('agents');
+        else if (p === 'tools' || p === 'ext' || p === 'matrix' || p === 'mcp' || p === 'skills') setTab('ext');
+        else if (p === 'models' || p === 'vendors' || p === 'prov') setTab('prov');
+        else if (p === 'live' || p === 'requests') setTab('live');
+        else if (p === 'usage' || p === 'use') setTab('use');
+        else if (p === 'settings' || p === 'set' || p === 'plugins') setTab('set');
+      })
+      .then((fn) => (gone ? fn() : (stop = fn)));
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void bridge
       .onDrag((event) => {
         if (activeWorkspaceRef.current !== 'local') {
           setDropping(false);
@@ -610,7 +634,7 @@ function DesktopShell() {
           data-tauri-drag-region
           className="flex-col items-stretch gap-1 bg-transparent bg-none px-0 pb-2"
         >
-          <div data-tauri-drag-region className="h-8 w-full" />
+          <div data-tauri-drag-region className={IS_MAC ? 'h-8 w-full' : 'h-[5px] w-full'} />
           <WorkspaceSwitcher
             workspace={snapshot.workspace}
             service={snapshot.service}
@@ -649,44 +673,79 @@ function DesktopShell() {
       <div className="relative flex min-w-0 flex-1 flex-col overflow-clip border-l bg-background">
         <header
           data-tauri-drag-region
-          className="flex h-[62px] shrink-0 items-center justify-between gap-3 border-b px-7"
+          className={`flex h-[62px] shrink-0 items-center justify-between gap-3 border-b pl-7 ${IS_WINDOWS ? 'pr-4' : 'pr-7'}`}
         >
           <h1 data-tauri-drag-region className="text-[19px] font-semibold tracking-[-0.01em] select-none">
             {title}
           </h1>
+          {IS_WINDOWS ? (
+            <button
+              type="button"
+              data-t="window-close"
+              aria-label="关闭窗口"
+              onClick={() => void bridge.closeWindow()}
+              className="flex size-8 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors duration-150 hover:bg-destructive/12 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring active:scale-95 motion-reduce:transition-none"
+            >
+              <XIcon className="size-4" strokeWidth={1.75} />
+            </button>
+          ) : null}
         </header>
 
         <main className="flex min-h-0 flex-1 flex-col">
           {snapshot.service === 'stopped' || snapshot.service === 'disconnected' ? (
             <div className="shrink-0 px-7 pt-3">
-              <Notice
-                tone="danger"
-                action={
-                  isRemote ? (
+              {!isRemote &&
+              snapshot.workspace.localGateway &&
+              snapshot.workspace.localGateway.status !== 'available' ? (
+                <Notice
+                  tone="warn"
+                  action={
                     <Button
                       size="sm"
                       variant="secondary"
-                      data-t="switch-local-banner"
+                      data-t="install-local-gateway"
+                      loading={snapshot.workspace.localGateway.status === 'installing'}
                       className="-my-1.5"
-                      onClick={() => handleSelectWorkspace('local')}
+                      onClick={() => apply(bridge.installLocalGateway())}
                     >
-                      切回本机
+                      {snapshot.workspace.localGateway.status === 'installing' ? '正在安装…' : '安装本地网关'}
                     </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      data-t="restart-daemon"
-                      className="-my-1.5"
-                      onClick={() => void bridge.restartDaemon()}
-                    >
-                      启动
-                    </Button>
-                  )
-                }
-              >
-                {isRemote ? '远程网关连接已断开，请检查节点状态或切回本机' : '后台服务未运行'}
-              </Notice>
+                  }
+                >
+                  {snapshot.workspace.localGateway.status === 'install_failed'
+                    ? `本地网关安装失败：${snapshot.workspace.localGateway.error ?? '请重试'}`
+                    : '未检测到本地 zenpie 网关，安装后即可在离线/本机模式下运行'}
+                </Notice>
+              ) : (
+                <Notice
+                  tone="danger"
+                  action={
+                    isRemote ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        data-t="switch-local-banner"
+                        className="-my-1.5"
+                        onClick={() => handleSelectWorkspace('local')}
+                      >
+                        切回本机
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        data-t="restart-daemon"
+                        className="-my-1.5"
+                        onClick={() => void bridge.restartDaemon()}
+                      >
+                        启动
+                      </Button>
+                    )
+                  }
+                >
+                  {isRemote ? '远程网关连接已断开，请检查节点状态或切回本机' : '后台服务未运行'}
+                </Notice>
+              )}
             </div>
           ) : null}
           {activeTab === 'ext' ? (
@@ -782,8 +841,9 @@ function DesktopShell() {
                   onProbeRemote={(args) => bridge.workspaceProbeRemote(args).then(commitSnapshot)}
                   onConnectRemote={(args) => bridge.workspaceConnectRemote(args).then(commitSnapshot)}
                   onOtaCheck={() => apply(bridge.otaCheck())}
-                  onOtaDownload={() => apply(bridge.otaDownload())}
-                  onOtaApply={() => apply(bridge.otaApply())}
+                  onOtaDownload={(target) => apply(bridge.otaDownload(target))}
+                  onOtaApply={(target) => apply(bridge.otaApply(target))}
+                  onInstallLocalGateway={() => apply(bridge.installLocalGateway())}
                   onOpenExternalUrl={(url) => void bridge.openExternalUrl(url)}
                   onSyncAction={(action) => apply(bridge.syncAction(action))}
                   onSavePrefs={(patch) => apply(bridge.prefsSave(patch))}

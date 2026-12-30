@@ -4,7 +4,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde_json::{Value, json};
 use zenpie_api::ADMIN_HEADER;
 use zenpie_core::config::{GatewayConfig, NewPoolKey};
 use zenpie_core::crypto::MasterKey;
@@ -13,6 +12,7 @@ use zenpie_gateway::gateway::{GatewayOptions, start};
 use zenpie_host::wasm::{DirStorage, HostKeyPools, KeyOutcome, KeyPoolRegistry, PluginStorage};
 use zenpie_verify::TempDir;
 use zenpie_x::dirs::Dirs;
+use zenpie_x::json::{Value, json};
 
 fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
@@ -38,7 +38,7 @@ fn summarize(mut samples: Vec<f64>) -> Value {
 }
 
 async fn bench_admin_endpoint(
-    client: &reqwest::Client,
+    client: &zenpie_x::http::Client,
     url: &str,
     admin_key: &str,
     rounds: usize,
@@ -64,7 +64,7 @@ async fn bench_admin_endpoint(
                 errors += 1;
                 continue;
             };
-            let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+            let Ok(val) = zenpie_x::json::from_slice::<Value>(&bytes) else {
                 errors += 1;
                 continue;
             };
@@ -134,8 +134,9 @@ async fn main() {
     let gw = start(opts).await.expect("start gateway");
 
     let tls = zenpie_x::tls::client_config_with_options(true, false, &[], false).expect("tls");
-    let client = reqwest::Client::builder()
+    let client = zenpie_x::http::Client::builder()
         .use_preconfigured_tls(tls)
+        .no_proxy()
         .build()
         .expect("client");
 
@@ -287,7 +288,7 @@ async fn main() {
             "persistent_write_rounds_ms": write_round_ms,
         }
     });
-    println!("{}", serde_json::to_string_pretty(&out).expect("json"));
+    println!("{}", zenpie_x::json::to_string_pretty(&out).expect("json"));
 
     gw.shutdown();
     gw.wait().await;
