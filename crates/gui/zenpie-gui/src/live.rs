@@ -103,6 +103,8 @@ pub struct Live {
     /// Programs found on this machine, by the plugin that would look after them.
     found: BTreeSet<String>,
     pub index_loading: bool,
+    pub plugins_updating: bool,
+    pub updating_plugins: BTreeSet<String>,
     /// SVG marks from locally installed plugins (always take precedence over catalog icons).
     local_icons: BTreeMap<String, String>,
     /// SVG marks from remote plugin catalogs.
@@ -223,6 +225,8 @@ impl Live {
                     self.gateway_ota = None;
                     self.local_icons.clear();
                     self.catalog_icons.clear();
+                    self.plugins_updating = false;
+                    self.updating_plugins.clear();
                 }
             }
             Update::RemoteProbeTesting(testing) => self.remote_probe_testing = testing,
@@ -314,6 +318,17 @@ impl Live {
             }
             Update::CatalogIcons(icons) => self.catalog_icons = icons,
             Update::CatalogSyncing(busy) => self.index_loading = busy,
+            Update::SafePluginUpdatesRunning(busy) => self.plugins_updating = busy,
+            Update::PluginUpdating {
+                plugin_id,
+                updating,
+            } => {
+                if updating {
+                    self.updating_plugins.insert(plugin_id);
+                } else {
+                    self.updating_plugins.remove(&plugin_id);
+                }
+            }
             Update::InstallPreviewReady { request_id, dialog } => {
                 self.previewed(request_id, Ok(dialog));
             }

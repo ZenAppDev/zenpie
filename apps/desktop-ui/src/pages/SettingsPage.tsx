@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -19,6 +19,25 @@ import type { LocalePreference, UiOtaComponentState, UiOtaPrefs, UiSnapshot } fr
 
 export type SettingsSection = 'plugins' | 'network' | 'sync' | 'general';
 
+function SectionHeader({
+  title,
+  actions,
+  first = false,
+}: {
+  title: ReactNode;
+  actions?: ReactNode;
+  first?: boolean;
+}) {
+  return (
+    <div className={first ? 'pt-1 pb-3' : 'pt-5 pb-3'}>
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+        <Sub flush>{title}</Sub>
+        {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
+      </div>
+    </div>
+  );
+}
+
 function PluginsSection({
   snapshot,
   onSyncIndex,
@@ -37,36 +56,49 @@ function PluginsSection({
   const updatable = snapshot.plugins.filter((p) => p.hasUpdate).length;
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-3 pb-1">
-        <Sub flush>
-          {t('settings.plugins.title')}
-          {snapshot.plugins.length > 0 ? (
-            <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">{snapshot.plugins.length}</span>
-          ) : null}
-        </Sub>
-        <div className="flex items-center gap-2">
-          {updatable > 0 ? (
-            <Button size="sm" data-t="plugins-update-all" onClick={onApplyUpdates}>
-              {plural(updatable, {
-                one: 'settings.plugins.updateAllOne',
-                other: 'settings.plugins.updateAllOther',
-              })}
+    <div>
+      <SectionHeader
+        first
+        title={
+          <>
+            {t('settings.plugins.title')}
+            {snapshot.plugins.length > 0 ? (
+              <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
+                {snapshot.plugins.length}
+              </span>
+            ) : null}
+          </>
+        }
+        actions={
+          <>
+            {updatable > 0 ? (
+              <Button
+                size="sm"
+                data-t="plugins-update-all"
+                loading={Boolean(snapshot.pluginsUpdating)}
+                onClick={onApplyUpdates}
+              >
+                {plural(updatable, {
+                  one: 'settings.plugins.updateAllOne',
+                  other: 'settings.plugins.updateAllOther',
+                })}
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="ghost"
+              data-t="plugins-sync"
+              loading={snapshot.indexLoading}
+              disabled={Boolean(snapshot.pluginsUpdating)}
+              className="-mr-2.5 text-muted-foreground"
+              onClick={onSyncIndex}
+            >
+              <RefreshCwIcon className="size-3.5" />
+              {t('settings.plugins.checkIndex')}
             </Button>
-          ) : null}
-          <Button
-            size="sm"
-            variant="ghost"
-            data-t="plugins-sync"
-            loading={snapshot.indexLoading}
-            className="-mr-2.5 text-muted-foreground"
-            onClick={onSyncIndex}
-          >
-            <RefreshCwIcon className="size-3.5" />
-            {t('settings.plugins.checkIndex')}
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {snapshot.plugins.length > 0 ? (
         <div className="divide-y border-y">
@@ -118,12 +150,14 @@ function PluginsSection({
                   <>
                     <Switch
                       checked={p.enabled}
+                      pending={Boolean(p.updating)}
                       aria-label={p.name}
                       onCheckedChange={(on) => onTogglePlugin(p.id, p.host, on)}
                     />
                     <Button
                       size="icon-sm"
                       variant="ghost"
+                      disabled={Boolean(p.updating)}
                       aria-label={t('settings.plugins.removeAria', { name: p.name })}
                       className="text-muted-foreground hover:text-destructive"
                       onClick={() => setConfirmRemove(`${p.host}:${p.id}`)}
@@ -216,8 +250,9 @@ function NetworkSection({
 
   return (
     <div className="space-y-2">
-      <Sub>{t('settings.network.title')}</Sub>
-      <div>
+      <section>
+        <SectionHeader first title={t('settings.network.title')} />
+        <div>
         <Line n={t('settings.network.proxyMode')}>
           <Seg
             label={t('settings.network.proxyMode')}
@@ -278,7 +313,8 @@ function NetworkSection({
             </span>
           </Line>
         ) : null}
-      </div>
+        </div>
+      </section>
 
       <div className="flex flex-wrap items-center gap-2.5 pt-2">
         <Button size="sm" data-t="net-save" onClick={handleSave}>
@@ -394,21 +430,24 @@ function SyncSection({
   return (
     <div className="space-y-4">
       <section>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Sub>{t('settings.sync.workspacesTitle')}</Sub>
-          <Button
-            size="sm"
-            variant="secondary"
-            data-t="ws-add-toggle"
-            onClick={() => {
-              setFormError(null);
-              setAddingRemote((v) => !v);
-            }}
-          >
-            <PlusIcon className="size-3.5" />
-            {addingRemote ? t('settings.sync.collapseForm') : t('settings.sync.connectRemote')}
-          </Button>
-        </div>
+        <SectionHeader
+          first
+          title={t('settings.sync.workspacesTitle')}
+          actions={
+            <Button
+              size="sm"
+              variant="secondary"
+              data-t="ws-add-toggle"
+              onClick={() => {
+                setFormError(null);
+                setAddingRemote((v) => !v);
+              }}
+            >
+              <PlusIcon className="size-3.5" />
+              {addingRemote ? t('settings.sync.collapseForm') : t('settings.sync.connectRemote')}
+            </Button>
+          }
+        />
 
         {addingRemote ? (
           <div className="mb-3 space-y-3 rounded-xl border bg-muted/20 p-4">
@@ -900,8 +939,12 @@ function GeneralSection({
           {t('settings.general.remoteNotice', { name: activeRemoteName })}
         </Notice>
       ) : null}
-      <Sub>{isRemote ? t('settings.general.appearanceRemote') : t('settings.general.appearance')}</Sub>
-      <div>
+      <section>
+        <SectionHeader
+          first
+          title={isRemote ? t('settings.general.appearanceRemote') : t('settings.general.appearance')}
+        />
+        <div>
         <Line n={t('settings.general.theme')}>
           <Seg
             label={t('settings.general.theme')}
@@ -1001,40 +1044,44 @@ function GeneralSection({
           </Line>
         ) : null}
       </div>
+      </section>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-5 pb-1">
-        <Sub flush>{isRemote ? t('settings.general.updatesRemote') : t('settings.general.updates')}</Sub>
-        <div className="flex items-center gap-2">
-          {canUpdateBoth ? (
-            <Button size="sm" data-t="ota-action" onClick={() => onOtaApply(null)}>
-              {bothReady ? t('settings.ota.action.applyAll') : t('settings.ota.action.updateAll')}
-            </Button>
-          ) : null}
-          {notesUrl ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              className="text-muted-foreground"
-              onClick={() => onOpenExternalUrl(notesUrl)}
-            >
-              <ExternalLinkIcon className="size-3.5" />
-              {t('settings.ota.releaseNotes')}
-            </Button>
-          ) : null}
-          <Button
-            size="sm"
-            variant="ghost"
-            data-t="ota-check"
-            loading={ota.state === 'checking'}
-            disabled={ota.state === 'applying'}
-            className="-mr-2.5 text-muted-foreground"
-            onClick={onOtaCheck}
-          >
-            <RefreshCwIcon className="size-3.5" />
-            {t('settings.ota.action.check')}
-          </Button>
-        </div>
-      </div>
+      <section>
+        <SectionHeader
+          title={isRemote ? t('settings.general.updatesRemote') : t('settings.general.updates')}
+          actions={
+            <>
+              {canUpdateBoth ? (
+                <Button size="sm" data-t="ota-action" onClick={() => onOtaApply(null)}>
+                  {bothReady ? t('settings.ota.action.applyAll') : t('settings.ota.action.updateAll')}
+                </Button>
+              ) : null}
+              {notesUrl ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-muted-foreground"
+                  onClick={() => onOpenExternalUrl(notesUrl)}
+                >
+                  <ExternalLinkIcon className="size-3.5" />
+                  {t('settings.ota.releaseNotes')}
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                variant="ghost"
+                data-t="ota-check"
+                loading={ota.state === 'checking'}
+                disabled={ota.state === 'applying'}
+                className="-mr-2.5 text-muted-foreground"
+                onClick={onOtaCheck}
+              >
+                <RefreshCwIcon className="size-3.5" />
+                {t('settings.ota.action.check')}
+              </Button>
+            </>
+          }
+        />
 
       <div className="divide-y border-y">
         <UpdateComponentRow
@@ -1067,6 +1114,7 @@ function GeneralSection({
           onRetry={onOtaCheck}
         />
       </div>
+      </section>
 
       <div>
         <Line n={t('settings.ota.prefs.channel')}>

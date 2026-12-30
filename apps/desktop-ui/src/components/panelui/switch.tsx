@@ -46,7 +46,7 @@ const switchVariants = tv({
       'rtl:group-active/switch:data-checked:not-data-disabled:-translate-x-[calc(var(--switch-w)-var(--switch-h)-(var(--switch-h)-4px)*0.22)]',
       'group-aria-busy/switch:w-[calc(var(--switch-h)-4px)]',
     ],
-    spinner: 'size-[62%] animate-spin text-(--switch-color) group-not-data-checked/switch:text-muted-foreground motion-reduce:animate-none',
+    spinner: 'size-[62%] animate-spin text-(--switch-color) group-not-data-checked/switch:text-muted-foreground dark:group-not-data-checked/switch:text-background motion-reduce:animate-none',
   },
   variants: {
     color: {

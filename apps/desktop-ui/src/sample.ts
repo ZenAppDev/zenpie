@@ -142,6 +142,7 @@ export const SAMPLE: UiSnapshot = {
   anyAddress: { kind: 'address', id: '', label: '自定义地址', protocol: 'openai', baseUrl: '', isAnyAddress: true },
   indexMissing: false,
   indexLoading: false,
+  pluginsUpdating: false,
   getting: null,
   marks: {},
   extensions: [
@@ -369,7 +370,7 @@ export const SAMPLE: UiSnapshot = {
       {
         enabled: true,
         name: 'coding-fallback',
-        displayName: '主力编程故障转移',
+        displayName: '编程模型路由',
         strategy: 'failover',
         candidates: [
           { enabled: true, provider: 'anthropic', model: 'anthropic/claude-sonnet-4-6' },
@@ -380,9 +381,9 @@ export const SAMPLE: UiSnapshot = {
     ],
   },
   plugins: [
-    { id: 'agent-claude-code', name: 'Claude Code', version: '0.2.4', kind: 'agent', slots: ['agent'], host: 'local', enabled: true, active: true, stateLabel: '运行中', hasUpdate: false },
-    { id: 'provider-anthropic', name: 'Anthropic', version: '0.2.4', kind: 'provider', slots: ['provider'], host: 'gateway', enabled: true, active: true, stateLabel: '运行中', hasUpdate: false },
-    { id: 'router-smart', name: '智能路由', version: '0.2.4', kind: 'router', slots: ['router'], host: 'gateway', enabled: true, active: true, stateLabel: '运行中', hasUpdate: false },
+    { id: 'agent-claude-code', name: 'Claude Code', version: '0.2.4', kind: 'agent', slots: ['agent'], host: 'local', enabled: true, active: true, stateLabel: '运行中', hasUpdate: false, updating: false },
+    { id: 'provider-anthropic', name: 'Anthropic', version: '0.2.4', kind: 'provider', slots: ['provider'], host: 'gateway', enabled: true, active: true, stateLabel: '运行中', hasUpdate: false, updating: false },
+    { id: 'router-smart', name: '智能路由', version: '0.2.4', kind: 'router', slots: ['router'], host: 'gateway', enabled: true, active: true, stateLabel: '运行中', hasUpdate: false, updating: false },
   ],
   network: {
     defaultTarget: 'system',

@@ -555,6 +555,7 @@ export interface UiInstalledPlugin {
   active: boolean;
   stateLabel: string;
   hasUpdate: boolean;
+  updating?: boolean;
   icon?: string | null;
 }
 
@@ -720,6 +721,7 @@ export interface UiSnapshot {
   anyAddress: UiAddable | null;
   indexMissing: boolean;
   indexLoading: boolean;
+  pluginsUpdating?: boolean;
   getting: UiGetting | null;
   marks: Record<string, string>;
   extensions: UiExtension[];

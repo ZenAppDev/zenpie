@@ -230,7 +230,7 @@ Bottom-center floating notification (`376px` uniform stack width, `limit: 3`) wh
 ### State Scope Boundary (Multi-Node Switching)
 Every piece of desktop state belongs strictly to one of three tiers:
 1. **App-Local (global to this desktop client, persisted locally, never overwritten by remote nodes):** appearance theme (`light`/`dark`/`system`), reduced motion, privacy masking (`hideAccounts`), close-to-tray, autostart, CLI installation, app OTA updates, Git sync, saved remote node registry, favorite models, and tool kits.
-2. **Per-Workspace Working Context (remembered per node for the session):** active primary tab (local defaults to `Agent`; remote defaults to `供应商`) and sub-view (`工具` filter, `供应商`/`回退路由`, `设置` section excluding the transient `节点与同步` switcher page).
+2. **Per-Workspace Working Context (remembered per node for the session):** active primary tab (local defaults to `Agent`; remote defaults to `供应商`) and sub-view (`工具` filter, `供应商`/`模型路由`, `设置` section excluding the transient `节点与同步` switcher page).
 3. **Stateless Transient UI (always cleared on node switch):** open drawers, unsaved form drafts, search/filter inputs, pagination, expanded trace rows, inline delete confirmations, and transient notices.
 
 ### Unified Notice & Signal System (`Notice`)
@@ -241,8 +241,8 @@ Grounded in Vercel Geist's `<Note>` / `<Banner>` discipline so alerts never shou
 - **Transient Receipts (`Toast` / inline 2s text):** Completed saves, restores, and additions report via the 4×4 dither Toast or inline `已保存` text rather than persistent green blocks. Only the pre-takeover backup guarantee inside the Agent confirmation drawer keeps a calm `tone="ok"` note.
 - **Non-Dismissible Rule:** Never add ad-hoc `×` dismiss buttons to `<Notice>`. If a notice can be dismissed without changing the underlying state, it does not belong as a notice; fold it into empty-state copy or remove it. Limit each card or section to at most one `<Notice>`.
 
-### Fallback Routing & Observability IA
-- **Fallback Routing (`供应商` → `回退路由`):** Fallback routes orchestrate multiple vendor models into one resilient virtual model for agents. They live under a segmented tab inside `供应商` (`供应商 | 回退路由`)—never mixed flat into the vendor list and never buried under system `设置`—and appear as a dedicated `回退路由` group inside `AgentModelPicker` with a direct footer jump (`管理回退路由`).
+### Model Routing & Observability IA
+- **Model Routing (`供应商` → `模型路由`):** Model routes orchestrate multiple vendor models into one resilient virtual model for agents. They live under a segmented tab inside `供应商` (`供应商 | 模型路由`)—never mixed flat into the vendor list and never buried under system `设置`—and appear as a dedicated `模型路由` group inside `AgentModelPicker` with a direct footer jump (`管理模型路由`).
 - **Live Requests (`实时`) & Usage (`用量`):** Modeled on Vercel AI Gateway Logs/Observability with quiet monochrome precision: aligned tabular columns, `200 ↻` fallback marker, live & per-request `TPS` (calculated from first token to end, excluding TTFT), `TTFT`, `输入 / 输出`, `缓存 %`, mini `Context Window` fill bar, inline row expansion with routing hops waterfall, and unified 4-cell hairlined KPI strips.
 - **Break-UI Resilience (High-Volume & Sparse States):** Progressive disclosure keeps light states calm and heavy states operable—`实时` hides search/Agent filter below 6 logs and pagination below 16 logs, caps concurrent in-flight containers above 3 requests with compact rows + internal scroll; `用量` normalizes `今日` to 24 fixed hourly slots (`00:00`–`23:00` with faint 2px empty-slot baselines) and `近 7 天` / `近 30 天` to full calendar-day slots so sparse and continuous loads share one truthful timeline, and folds breakdown tables beyond 10 rows behind an inline `展开全部` footer.
 

@@ -320,6 +320,7 @@ pub struct UiSnapshot {
     pub any_address: Option<UiAddable>,
     pub index_missing: bool,
     pub index_loading: bool,
+    pub plugins_updating: bool,
     pub getting: Option<UiGetting>,
     pub marks: BTreeMap<String, String>,
     pub extensions: Vec<UiExtension>,
@@ -486,6 +487,7 @@ impl UiSnapshot {
             any_address,
             index_missing: live.index_missing(),
             index_loading: live.index_loading,
+            plugins_updating: live.plugins_updating,
             getting,
             marks,
             extensions: live

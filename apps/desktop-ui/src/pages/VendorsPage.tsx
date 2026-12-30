@@ -230,10 +230,10 @@ function RoutesPanel({
                 {picked.map((id, i) => (
                   <li key={id} className="flex items-center justify-between gap-2 px-3 py-2 text-[13px]">
                     <span className="flex min-w-0 items-center gap-2 font-mono text-[12.5px]">
-                      <BrandLogo hint={id} w={15} marks={snapshot.marks} />
-                      <span className="shrink-0 font-sans text-[12px] text-muted-foreground">
-                        {i === 0 ? t('vendors.routes.primary') : t('vendors.routes.backup', { index: i })}
+                      <span className="min-w-6 shrink-0 font-mono text-[12px] text-muted-foreground tabular-nums">
+                        {t('vendors.routes.order', { index: i + 1 })}
                       </span>
+                      <BrandLogo hint={id} w={15} marks={snapshot.marks} />
                       <span className="truncate text-foreground">{id}</span>
                     </span>
                     <Button
@@ -366,8 +366,8 @@ function RoutesPanel({
                         className="flex items-center justify-between gap-2 text-[12.5px]"
                       >
                         <span className="flex min-w-0 items-center gap-2 font-mono text-[12px] text-muted-foreground">
-                          <span className="min-w-16 shrink-0 font-sans text-[12px] text-foreground">
-                            {cIdx === 0 ? t('vendors.routes.primary') : t('vendors.routes.backup', { index: cIdx })}
+                          <span className="min-w-6 shrink-0 font-mono text-[12px] text-foreground tabular-nums">
+                            {t('vendors.routes.order', { index: cIdx + 1 })}
                           </span>
                           <BrandLogo
                             hint={candidateVendorHint(cand.model, cand.provider)}
