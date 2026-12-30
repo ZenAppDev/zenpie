@@ -81,6 +81,7 @@ export interface UiChoice {
 export interface UiVendorRef {
   id: string;
   name: string;
+  icon?: string | null;
 }
 
 export interface UiOffer {
@@ -225,6 +226,7 @@ export interface UiVendorRow {
   authMethods: UiAuthMethod[];
   keyless: boolean;
   hasSettings: boolean;
+  icon?: string | null;
 }
 
 export interface UiPlan {
@@ -238,8 +240,8 @@ export interface UiPlan {
 }
 
 export type UiAddable =
-  | { kind: 'plugin'; id: string; name: string; paused: boolean; isAnyAddress: boolean }
-  | { kind: 'ready'; plugin: string; name: string; plans: UiPlan[] }
+  | { kind: 'plugin'; id: string; name: string; paused: boolean; isAnyAddress: boolean; icon?: string | null }
+  | { kind: 'ready'; plugin: string; name: string; plans: UiPlan[]; icon?: string | null }
   | { kind: 'address'; id: string; label: string; protocol: string; baseUrl: string; isAnyAddress: boolean };
 
 export interface UiNeed {
@@ -391,6 +393,7 @@ export interface UiInFlight {
   agentId: string;
   agentName: string;
   canonicalId: string;
+  agentIcon?: string | null;
   model: string | null;
   provider: string | null;
   phase: AgentPhase;
@@ -425,6 +428,7 @@ export interface UiTraceRow {
   startedAtMs: number;
   agent: string;
   canonicalId: string;
+  agentIcon?: string | null;
   model: string;
   provider: string;
   routeName: string | null;
@@ -470,6 +474,7 @@ export interface UiUsagePoint {
 export interface UiUsageBucket {
   key: string;
   label: string;
+  icon?: string | null;
   requests: number;
   failedRequests: number;
   inputTokens: number;
@@ -547,6 +552,7 @@ export interface UiInstalledPlugin {
   active: boolean;
   stateLabel: string;
   hasUpdate: boolean;
+  icon?: string | null;
 }
 
 export interface UiProxyProfile {
@@ -619,6 +625,7 @@ export interface UiRemoteQuotaRow {
   id: string;
   name: string;
   quota: UiQuota;
+  icon?: string | null;
 }
 
 export interface UiRemoteQuotaNode {

@@ -343,7 +343,7 @@ export function AgentModelPicker({
       ...snapshot.choiceVendors.map((v) => ({
         value: v.id,
         label: v.name,
-        icon: <BrandLogo hint={v.name} w={18} marks={snapshot.marks} />,
+        icon: <BrandLogo hint={v.name} icon={v.icon} w={18} marks={snapshot.marks} />,
       })),
     ];
     return { items: pickerItems, providers: pickerProviders };

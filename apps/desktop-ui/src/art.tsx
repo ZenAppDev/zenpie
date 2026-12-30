@@ -472,10 +472,16 @@ const BUILTIN_MARKS: { keywords: string[]; svg: string }[] = [
 function isMonochromeSvg(raw: string): boolean {
   if (/currentColor/i.test(raw)) return true;
   if (/<(?:linearGradient|radialGradient)\b/i.test(raw)) return false;
-  const attrs: string[] = raw.match(/(?:fill|stroke|stop-color)\s*=\s*["']([^"']+)["']/gi) ?? [];
-  if (attrs.length === 0) return true;
-  return attrs.every((attr) => {
-    const value = attr.split('=')[1]?.replace(/['"]/g, '').trim().toLowerCase() ?? '';
+  const attrValues: string[] = [];
+  for (const m of raw.matchAll(/(?:fill|stroke|stop-color)\s*=\s*["']([^"']+)["']/gi)) {
+    attrValues.push(m[1]!);
+  }
+  for (const m of raw.matchAll(/(?:^|[;\s"])(?:fill|stroke|stop-color)\s*:\s*([^;"']+)/gi)) {
+    attrValues.push(m[1]!);
+  }
+  if (attrValues.length === 0) return true;
+  return attrValues.every((rawVal) => {
+    const value = rawVal.trim().toLowerCase();
     return (
       value === '' ||
       value === 'none' ||
@@ -516,21 +522,33 @@ function SvgMark({ svg, w }: { svg: string; w: number }) {
 
 export function BrandLogo({
   hint,
+  icon,
   w = 16,
   marks,
   globeFallback,
 }: {
   hint: string;
+  icon?: string | null;
   w?: number;
   marks?: Record<string, string>;
   globeFallback?: boolean;
 }) {
-  const lower = hint.toLowerCase();
+  const lower = hint.trim().toLowerCase();
   if (lower === 'group') {
     return <LayersIcon width={w} height={w} strokeWidth={1.7} className="shrink-0" />;
   }
   if (globeFallback) {
     return <GlobeIcon width={w} height={w} strokeWidth={1.7} className="shrink-0 text-muted-foreground" />;
+  }
+  if (icon) {
+    return <SvgMark svg={icon} w={w} />;
+  }
+
+  if (marks && lower) {
+    const exact = marks[lower];
+    if (exact) {
+      return <SvgMark svg={exact} w={w} />;
+    }
   }
 
   for (const item of BUILTIN_MARKS) {
@@ -539,11 +557,18 @@ export function BrandLogo({
     }
   }
 
-  if (marks) {
+  if (marks && lower) {
+    let bestKw = '';
+    let bestSvg: string | null = null;
     for (const [kw, svg] of Object.entries(marks)) {
-      if (kw && lower.includes(kw)) {
-        return <SvgMark svg={svg} w={w} />;
+      const lowKw = kw.toLowerCase();
+      if (lowKw && lower.includes(lowKw) && lowKw.length > bestKw.length) {
+        bestKw = lowKw;
+        bestSvg = svg;
       }
+    }
+    if (bestSvg) {
+      return <SvgMark svg={bestSvg} w={w} />;
     }
   }
 

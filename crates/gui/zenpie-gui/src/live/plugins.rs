@@ -213,7 +213,71 @@ impl Live {
     }
 
     pub fn icon(&self, plugin: &str) -> Option<&str> {
-        self.icons.get(plugin).map(String::as_str)
+        self.local_icons
+            .get(plugin)
+            .or_else(|| self.catalog_icons.get(plugin))
+            .map(String::as_str)
+    }
+
+    pub fn vendor_icon(&self, plugin: &str) -> Option<&str> {
+        if plugin == ANY_ADDRESS || self.address_plugin.as_deref() == Some(plugin) {
+            return None;
+        }
+        self.icon(plugin)
+    }
+
+    pub fn agent_icon(&self, id_or_canonical: &str) -> Option<&str> {
+        if let Some(svg) = self.icon(id_or_canonical) {
+            return Some(svg);
+        }
+        let target = zenpie_gui_model::matrix::canonical_agent_id(id_or_canonical);
+        if target.is_empty() {
+            return None;
+        }
+        let is_agent = |id: &str| {
+            id.starts_with("agent-")
+                || self
+                    .installed
+                    .iter()
+                    .any(|p| p.id == id && p.slots.iter().any(|s| s == "agent"))
+                || self
+                    .offered
+                    .iter()
+                    .any(|p| p.entry.id == id && p.entry.slots.iter().any(|s| s.slot == "agent"))
+        };
+        for map in [&self.local_icons, &self.catalog_icons] {
+            for (id, svg) in map {
+                if is_agent(id) && zenpie_gui_model::matrix::canonical_agent_id(id) == target {
+                    return Some(svg.as_str());
+                }
+            }
+        }
+        None
+    }
+
+    pub fn provider_icon(&self, provider_or_plugin: &str) -> Option<&str> {
+        if let Some(svg) = self.vendor_icon(provider_or_plugin) {
+            return Some(svg);
+        }
+        let needle = provider_or_plugin.trim().to_lowercase();
+        if needle.is_empty() {
+            return None;
+        }
+        if let Some(d) = self.descriptors.iter().find(|d| {
+            d.plugin_id != ANY_ADDRESS
+                && self.address_plugin.as_deref() != Some(d.plugin_id.as_str())
+                && (d.provider_id.eq_ignore_ascii_case(&needle)
+                    || d.name.to_lowercase() == needle
+                    || d.plugin_name.to_lowercase() == needle)
+        }) {
+            return self.vendor_icon(&d.plugin_id);
+        }
+        if let Some(p) = self.installed.iter().find(|p| {
+            p.slots.iter().any(|s| s == "provider") && p.name.trim().to_lowercase() == needle
+        }) {
+            return self.vendor_icon(&p.id);
+        }
+        self.vendor_icon(&format!("provider-{needle}"))
     }
 
     /// The first agent brings the official core WASM protocol plugin along.
@@ -326,19 +390,61 @@ impl Live {
     }
 
     /// Marks for vendors: the words that name one, and its SVG.
+    /// Local installed plugin icons always take precedence over remote catalog icons.
     pub fn marks(&self) -> Vec<(Vec<String>, &str)> {
         let mut out = Vec::new();
-        for (id, svg) in &self.icons {
-            let Some(word) = id.strip_prefix("provider-") else {
-                continue;
-            };
-            if id == ANY_ADDRESS {
-                continue;
+        let is_provider = |id: &str| {
+            id != ANY_ADDRESS
+                && self.address_plugin.as_deref() != Some(id)
+                && (id.starts_with("provider-")
+                    || self
+                        .installed
+                        .iter()
+                        .any(|p| p.id == id && p.slots.iter().any(|s| s == "provider"))
+                    || self.descriptors.iter().any(|d| d.plugin_id == id)
+                    || self.offered.iter().any(|p| {
+                        p.entry.id == id && p.entry.slots.iter().any(|s| s.slot == "provider")
+                    }))
+        };
+        let push_word = |words: &mut Vec<String>, raw: &str| {
+            let trimmed = raw.trim().to_lowercase();
+            if !trimmed.is_empty() && !words.contains(&trimmed) {
+                words.push(trimmed);
             }
-            let entry = self.offered.iter().find(|p| p.entry.id == *id);
-            let mut words = vec![word.to_string()];
-            words.extend(entry.map(|p| p.entry.name.to_lowercase()));
-            out.push((words, svg.as_str()));
+        };
+        let collect_words = |id: &str| -> Option<Vec<String>> {
+            if !is_provider(id) {
+                return None;
+            }
+            let mut words = Vec::new();
+            push_word(&mut words, id);
+            if let Some(word) = id.strip_prefix("provider-") {
+                push_word(&mut words, word);
+            }
+            if let Some(p) = self.installed.iter().find(|p| p.id == id) {
+                push_word(&mut words, &p.name);
+            }
+            if let Some(entry) = self.offered.iter().find(|p| p.entry.id == id) {
+                push_word(&mut words, &entry.entry.name);
+            }
+            for d in self.descriptors.iter().filter(|d| d.plugin_id == id) {
+                push_word(&mut words, &d.provider_id);
+                push_word(&mut words, &d.name);
+                push_word(&mut words, &d.plugin_name);
+            }
+            (!words.is_empty()).then_some(words)
+        };
+        for (id, svg) in &self.local_icons {
+            if let Some(words) = collect_words(id) {
+                out.push((words, svg.as_str()));
+            }
+        }
+        for (id, svg) in &self.catalog_icons {
+            if !self.local_icons.contains_key(id)
+                && let Some(words) = collect_words(id)
+            {
+                out.push((words, svg.as_str()));
+            }
         }
         out
     }

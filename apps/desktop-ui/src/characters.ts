@@ -123,10 +123,17 @@ function madeUp(id: string, colour: string | null): Sprite {
 }
 
 function paint(svg: string): Promise<Uint8ClampedArray> {
-  const sized = svg.replace(
-    /<svg\b([^>]*)>/i,
-    (_, rest: string) => `<svg ${rest.replace(/\s(width|height|style)="[^"]*"/g, '')} width="${SIDE}" height="${SIDE}" color="${PAINT_FALLBACK}">`,
-  );
+  let cleaned = svg
+    .replace(/<title>.*?<\/title>/is, '')
+    .replace(/\bcurrentColor\b/gi, PAINT_FALLBACK)
+    .replace(
+      /<svg\b([^>]*)>/i,
+      (_, rest: string) =>
+        `<svg ${rest.replace(/\s(?:width|height|style)\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')} width="${SIDE}" height="${SIDE}" color="${PAINT_FALLBACK}">`,
+    );
+  if (!/\bxmlns\s*=/i.test(cleaned)) {
+    cleaned = cleaned.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
   return new Promise((resolve, reject) => {
     const image = new Image();
     image.onerror = () => reject(new Error('not an image'));
@@ -137,7 +144,7 @@ function paint(svg: string): Promise<Uint8ClampedArray> {
       at.drawImage(image, 0, 0, SIDE, SIDE);
       resolve(at.getImageData(0, 0, SIDE, SIDE).data);
     };
-    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(sized)}`;
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(cleaned)}`;
   });
 }
 
@@ -269,7 +276,7 @@ const made = new Map<string, Sprite>();
 
 /** The character made for an agent, or `null` for the moment it takes. Skipped when it has one of its own. */
 export function useSprite(id: string, svg: string | null, skip: boolean): Sprite | null {
-  const key = `${id}|${svg?.length ?? 0}`;
+  const key = `${id}|${svg ? numberOf(svg) : 0}`;
   const [, redraw] = useState(0);
   useEffect(() => {
     if (skip || made.has(key)) return;

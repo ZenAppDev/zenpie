@@ -484,7 +484,7 @@ export function VendorsPage({
                 active={active}
                 dense={dense}
                 t={`pconf:${row.id}`}
-                pic={<BrandLogo hint={row.name} w={dense ? 30 : 38} marks={snapshot.marks} />}
+                pic={<BrandLogo hint={row.name} icon={row.icon} w={dense ? 30 : 38} marks={snapshot.marks} />}
                 name={row.name}
                 sub={
                   <>

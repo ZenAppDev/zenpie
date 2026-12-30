@@ -12,6 +12,7 @@ import {
 import { Button } from '@/components/panelui/button';
 import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
+import { BrandLogo } from '../art';
 import { Line, Notice, Seg, Sub } from '../components/shared';
 import type { UiSnapshot } from '../types';
 
@@ -66,20 +67,25 @@ function PluginsSection({
         <div className="divide-y border-y">
           {snapshot.plugins.map((p) => (
             <div key={`${p.host}:${p.id}`} className="flex min-h-14 items-center justify-between gap-3 py-2">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate font-medium">{p.name}</span>
-                  <span className="font-mono text-[12px] text-muted-foreground">v{p.version}</span>
-                  <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[12px] text-muted-foreground">
-                    {p.host === 'local' ? '本机' : '网关'}
-                  </span>
-                  {p.hasUpdate ? (
-                    <span className="rounded-sm bg-success-soft px-1.5 py-0.5 text-[12px] text-success">可升级</span>
-                  ) : null}
-                </div>
-                <div className="mt-0.5 flex items-center gap-2.5 text-[12px] text-muted-foreground">
-                  <span className="font-mono">{p.id}</span>
-                  <span>{p.stateLabel || (p.active ? '运行中' : '已停用')}</span>
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                <span className="grid size-7 shrink-0 place-items-center">
+                  <BrandLogo hint={p.name} icon={p.icon} w={20} marks={snapshot.marks} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-medium">{p.name}</span>
+                    <span className="font-mono text-[12px] text-muted-foreground">v{p.version}</span>
+                    <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[12px] text-muted-foreground">
+                      {p.host === 'local' ? '本机' : '网关'}
+                    </span>
+                    {p.hasUpdate ? (
+                      <span className="rounded-sm bg-success-soft px-1.5 py-0.5 text-[12px] text-success">可升级</span>
+                    ) : null}
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-2.5 text-[12px] text-muted-foreground">
+                    <span className="font-mono">{p.id}</span>
+                    <span>{p.stateLabel || (p.active ? '运行中' : '已停用')}</span>
+                  </div>
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
