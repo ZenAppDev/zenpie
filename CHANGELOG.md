@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.2-rc.1] - 2026-12-30
+
 ### Added
 
 - 桌面端界面、macOS/Windows 原生托盘及 Rust 宿主文案全面支持简体中文（`zh-CN`）与英文（`en-US`）双语国际化：在「设置 → 常规」新增语言切换（跟随系统 / 简体中文 / English），支持自动探测系统语言及 `--lang` / `ZENPIE_LANG` 覆盖，并接入 `scripts/check-i18n.py` 与 `scripts/check-words.py` 文案校验门禁。
@@ -723,7 +725,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.2-rc.1...HEAD
+[0.4.2-rc.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...v0.4.2-rc.1
 [0.4.0]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.4.0
 [0.2.8]: https://github.com/ZenAppDev/zenpie/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/ZenAppDev/zenpie/compare/v0.2.6...v0.2.7
