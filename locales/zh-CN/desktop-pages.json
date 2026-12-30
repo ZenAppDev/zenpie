@@ -44,7 +44,7 @@
   "agents.toolsTitle": "前往工具页管理",
   "agents.toolCountOne": "{count} 个工具",
   "agents.toolCountOther": "{count} 个工具",
-  "agents.detectedSub": "已安装，待添加",
+  "agents.detectedSub": "已发现，待加入",
   "agents.hideAria": "隐藏 {name}",
   "agents.hiddenCount": "已隐藏 {count} 项",
   "agents.addAction": "添加",

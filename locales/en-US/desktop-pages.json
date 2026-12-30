@@ -44,7 +44,7 @@
   "agents.toolsTitle": "Manage in Tools",
   "agents.toolCountOne": "{count} tool",
   "agents.toolCountOther": "{count} tools",
-  "agents.detectedSub": "Installed, ready to add",
+  "agents.detectedSub": "Detected, ready to add",
   "agents.hideAria": "Hide {name}",
   "agents.hiddenCount": "{count} hidden",
   "agents.addAction": "Add",

@@ -97,6 +97,9 @@
   "pluginGate.enabling": "Enabling…",
   "pluginGate.installing": "Installing…",
   "pluginGate.install": "Install",
+  "pluginGate.adding": "Adding…",
+  "pluginGate.continue": "Continue",
+  "pluginGate.preparing": "Preparing…",
   "pluginGate.loadingPermissions": "Reading required permissions",
   "pluginGate.permissionsHeading": "Required permissions",
   "pluginGate.mcpRunNotice": "The manager plugin itself runs in a sandbox, while local MCP servers it launches are not restricted by ZenPie",
@@ -138,7 +141,7 @@
   "drawer.kit.newTitle": "New kit",
   "drawer.kit.searchAria": "Search tools",
 
-  "drawer.newAgent.installed": "Installed",
+  "drawer.newAgent.installed": "Detected",
   "drawer.newAgent.hidden": "Hidden",
   "drawer.newAgent.other": "Other",
   "drawer.newAgent.title": "Add Agent",

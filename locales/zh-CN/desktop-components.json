@@ -97,6 +97,9 @@
   "pluginGate.enabling": "正在启用…",
   "pluginGate.installing": "正在安装…",
   "pluginGate.install": "安装",
+  "pluginGate.adding": "正在添加…",
+  "pluginGate.continue": "继续",
+  "pluginGate.preparing": "正在准备…",
   "pluginGate.loadingPermissions": "正在读取所需权限",
   "pluginGate.permissionsHeading": "所需权限",
   "pluginGate.mcpRunNotice": "管理插件本身受沙箱限制，由该插件启动的本地 MCP 服务器不受 ZenPie 限制",
@@ -138,7 +141,7 @@
   "drawer.kit.newTitle": "新建套件",
   "drawer.kit.searchAria": "搜索工具",
 
-  "drawer.newAgent.installed": "已安装",
+  "drawer.newAgent.installed": "已发现",
   "drawer.newAgent.hidden": "已隐藏",
   "drawer.newAgent.other": "其他",
   "drawer.newAgent.title": "添加 Agent",

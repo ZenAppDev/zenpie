@@ -173,6 +173,8 @@ export function PluginGate({
   id,
   paused,
   title,
+  actionLabel,
+  pendingLabel,
   snapshot,
   onLookInto,
   onConfirmInstall,
@@ -180,6 +182,8 @@ export function PluginGate({
   id: string;
   paused: boolean;
   title: ReactNode;
+  actionLabel?: string;
+  pendingLabel?: string;
   snapshot: UiSnapshot;
   onLookInto: (id: string) => void;
   onConfirmInstall: () => void;
@@ -205,7 +209,7 @@ export function PluginGate({
         <>
           {sending ? (
             <span role="status" className="text-[13px] text-muted-foreground">
-              {paused ? t('pluginGate.enabling') : t('pluginGate.installing')}
+              {paused ? t('pluginGate.enabling') : (pendingLabel ?? t('pluginGate.installing'))}
             </span>
           ) : (
             <span />
@@ -217,7 +221,7 @@ export function PluginGate({
             loading={sending}
             onClick={() => (unread ? onLookInto(id) : onConfirmInstall())}
           >
-            {unread ? t('common.retry') : paused ? t('common.enable') : t('pluginGate.install')}
+            {unread ? t('common.retry') : paused ? t('common.enable') : (actionLabel ?? t('pluginGate.install'))}
           </Button>
         </>
       }

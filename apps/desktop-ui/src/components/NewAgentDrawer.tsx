@@ -50,6 +50,8 @@ export function NewAgentDrawer({
       <PluginGate
         id={chosen.id}
         paused={chosen.paused}
+        actionLabel={t('common.add')}
+        pendingLabel={t('pluginGate.adding')}
         snapshot={snapshot}
         onLookInto={onLookInto}
         onConfirmInstall={onConfirmInstall}
