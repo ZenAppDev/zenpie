@@ -27,7 +27,7 @@ SHOTS = [
     ('live-heavy', '实时请求 · 高并发与分页压力'),
     ('usage', '用量统计 · 零散时段'),
     ('usage-heavy', '用量统计 · 24 小时满载与多模型'),
-    ('routes', '回退路由（供应商页）'),
+    ('routes', '模型路由（供应商页）'),
     ('settings', '系统设置'),
 ]
 
@@ -422,7 +422,7 @@ GALLERY_JS = r"""
         router: {
           active: true, pluginId: 'router-smart', defaultRoute: 'coding-fallback',
           routes: [{
-            enabled: true, name: 'coding-fallback', displayName: '主力编程故障转移', strategy: 'failover',
+            enabled: true, name: 'coding-fallback', displayName: '编程模型路由', strategy: 'failover',
             candidates: [
               { enabled: true, provider: 'anthropic', model: 'anthropic/claude-sonnet-4-6' },
               { enabled: true, provider: 'openai', model: 'openai/gpt-5.3-codex' },

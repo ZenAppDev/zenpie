@@ -210,6 +210,7 @@ pub struct UiInstalledPlugin {
     pub active: bool,
     pub state_label: String,
     pub has_update: bool,
+    pub updating: bool,
     pub icon: Option<String>,
 }
 
@@ -740,6 +741,8 @@ pub fn project_plugins(live: &Live) -> Vec<UiInstalledPlugin> {
                 .iter()
                 .find(|c| c.entry.id == p.id)
                 .is_some_and(|c| c.entry.version != p.version);
+            let updating =
+                (live.plugins_updating && has_update) || live.updating_plugins.contains(&p.id);
             UiInstalledPlugin {
                 id: p.id.clone(),
                 name: p.name.clone(),
@@ -754,6 +757,7 @@ pub fn project_plugins(live: &Live) -> Vec<UiInstalledPlugin> {
                 active: p.active,
                 state_label: p.state_label.clone(),
                 has_update,
+                updating,
                 icon: live.icon(&p.id).map(Into::into),
             }
         })

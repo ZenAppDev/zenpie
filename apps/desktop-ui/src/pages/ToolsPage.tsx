@@ -248,6 +248,7 @@ export function ToolsPage({
             <Pick
               v={use}
               t="use"
+              size="sm"
               label={t('tools.filter.label')}
               w="w-fit shrink-0"
               opts={[

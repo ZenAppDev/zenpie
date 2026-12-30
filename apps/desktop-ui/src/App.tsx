@@ -83,6 +83,7 @@ const EMPTY_SNAPSHOT: UiSnapshot = {
   anyAddress: null,
   indexMissing: false,
   indexLoading: false,
+  pluginsUpdating: false,
   getting: null,
   marks: {},
   extensions: [],

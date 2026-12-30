@@ -928,7 +928,6 @@ export function ProviderLoginPanel({
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
                 onClick={() => void startAuth('local_import')}
               >
                 <RefreshCwIcon className="size-3.5" />
@@ -1032,7 +1031,6 @@ export function ProviderLoginPanel({
             <Button
               type="button"
               variant="ghost"
-              size="sm"
               onClick={() => void startAuth(selectedMethod)}
             >
               {t('drawer.vendor.restartAuth')}

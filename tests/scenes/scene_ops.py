@@ -161,7 +161,7 @@ with Window(lambda: '') as w:
     w.shot('3-usage')
     w.overlay(None)
 
-    w.part('routing', '供应商 → 回退路由：编排主备故障转移链', '在供应商页切到回退路由，新建 coding-fallback 路由链')
+    w.part('routing', '供应商 → 模型路由：编排多模型顺序路由', '在供应商页切到模型路由，新建 coding-fallback 路由链')
     w.go('@nav:prov', .5)
     until(lambda: w.there('@prov-sec:routes'), 5)
     w.go('@prov-sec:routes', .5)

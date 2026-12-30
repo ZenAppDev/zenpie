@@ -591,7 +591,10 @@ impl AppActor {
     }
 
     pub fn plugin_apply_updates(&self) -> UiSnapshot {
-        self.mutate(|_| vec![Command::ApplySafePluginUpdates])
+        self.mutate(|st| {
+            st.live.plugins_updating = true;
+            vec![Command::ApplySafePluginUpdates]
+        })
     }
 
     pub fn network_load(&self) -> UiSnapshot {

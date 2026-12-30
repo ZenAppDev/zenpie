@@ -539,7 +539,6 @@ function McpOAuthSection({
               onChange={(e) => setCallbackInput(e.target.value)}
             />
             <Button
-              size="sm"
               variant="secondary"
               disabled={!callbackInput.trim()}
               loading={busy}

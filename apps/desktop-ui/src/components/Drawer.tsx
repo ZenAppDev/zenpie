@@ -259,7 +259,6 @@ function AgentDrawer({
               {onHide ? (
                 <Button
                   variant="ghost"
-                  size="sm"
                   data-t="hide-agent"
                   className="text-muted-foreground hover:text-foreground"
                   onClick={onHide}

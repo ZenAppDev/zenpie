@@ -364,8 +364,8 @@ export function AgentModelPicker({
     return (
       <Button
         variant={outline ? 'outline' : 'ghost'}
-        size="sm"
-        className={outline ? '' : '-ml-2 text-muted-foreground'}
+        size={outline ? 'md' : 'sm'}
+        className={outline ? 'w-full' : '-ml-2 text-muted-foreground'}
         onClick={onAddVendor}
       >
         {agent.modelName ?? t('comp.modelPicker.addVendor')}
@@ -453,6 +453,7 @@ export function OfferModelsPicker({
     <Select multiple value={activeIds} onValueChange={handleChange}>
       <Select.Trigger
         variant={outline ? 'default' : 'ghost'}
+        size={outline ? 'md' : 'sm'}
         data-t={`offer:${vendor.id}`}
         aria-label={t('comp.offerModels.aria', { vendor: vendor.title })}
         className={outline ? '' : '-ml-2 max-w-full'}

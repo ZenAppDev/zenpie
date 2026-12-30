@@ -1141,8 +1141,8 @@ fn notice_and_prefs_projection_covers_appearance_favorites_and_hide_accounts() {
     let mut live = live();
     assert_eq!(live.last_notice, None);
 
-    live.receive(Update::Notice("已保存回退路由".into()));
-    assert_eq!(live.last_notice.as_deref(), Some("已保存回退路由"));
+    live.receive(Update::Notice("已保存模型路由".into()));
+    assert_eq!(live.last_notice.as_deref(), Some("已保存模型路由"));
 
     let prefs = DesktopPrefs {
         appearance_mode: AppearanceMode::Dark,
@@ -1170,7 +1170,7 @@ fn notice_and_prefs_projection_covers_appearance_favorites_and_hide_accounts() {
 
     live.receive(Update::DesktopPrefs(prefs));
     let snap = UiSnapshot::from_live(&live, None, Vec::new());
-    assert_eq!(snap.last_notice.as_deref(), Some("已保存回退路由"));
+    assert_eq!(snap.last_notice.as_deref(), Some("已保存模型路由"));
     assert_eq!(snap.prefs.appearance_mode, "dark");
     assert_eq!(snap.prefs.locale, "en-US");
     assert_eq!(snap.prefs.resolved_locale, "en-US");
@@ -1820,4 +1820,111 @@ fn locally_installed_plugin_icons_flow_through_snapshot_and_beat_catalog_icons()
             .and_then(|p| p.icon.as_deref()),
         Some(local_agent_svg)
     );
+}
+
+#[test]
+fn batch_plugin_updates_mark_updatable_plugins_as_updating() {
+    use std::collections::BTreeMap;
+    use zenpie_api::{RegistryEntryInfo, RegistrySlot};
+    use zenpie_gui::snapshot::UiSnapshot;
+    use zenpie_gui_model::plugins::{
+        CatalogPluginRow, InstalledPluginRow, LocalPluginsSnapshot, PluginHost,
+        RemoteCatalogSnapshot,
+    };
+
+    let mk_installed = |id: &str, ver: &str| InstalledPluginRow {
+        id: id.into(),
+        name: id.into(),
+        version: ver.into(),
+        kind: "wasm".into(),
+        slots: vec!["provider".into()],
+        host: PluginHost::Gateway,
+        source: "official".into(),
+        enabled: true,
+        active: true,
+        state_label: "运行中".into(),
+        sha256: None,
+        update: None,
+        can_rollback: false,
+        pinned: false,
+        pending_reasons: Vec::new(),
+        capabilities: Default::default(),
+    };
+    let mk_catalog = |id: &str, ver: &str| CatalogPluginRow {
+        source_id: "official".into(),
+        entry: RegistryEntryInfo {
+            id: id.into(),
+            name: id.into(),
+            version: ver.into(),
+            kind: "wasm".into(),
+            slots: vec![RegistrySlot {
+                slot: "provider".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        host: PluginHost::Gateway,
+        installed: true,
+        new_in_registry: false,
+        incompatible: None,
+    };
+
+    let mut live = Live::default();
+    live.receive(Update::LocalPlugins(LocalPluginsSnapshot {
+        installed: vec![
+            mk_installed("provider-a", "0.1.0"),
+            mk_installed("provider-b", "0.2.0"),
+        ],
+        update_count: 1,
+        descriptions: BTreeMap::new(),
+        icons: BTreeMap::new(),
+    }));
+    live.receive(Update::RemoteCatalog(RemoteCatalogSnapshot {
+        catalog: vec![
+            mk_catalog("provider-a", "0.2.0"),
+            mk_catalog("provider-b", "0.2.0"),
+        ],
+        ..Default::default()
+    }));
+
+    live.receive(Update::SafePluginUpdatesRunning(true));
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    assert!(snap.plugins_updating);
+    assert!(
+        snap.plugins
+            .iter()
+            .find(|p| p.id == "provider-a")
+            .expect("provider-a present")
+            .updating
+    );
+    assert!(
+        !snap
+            .plugins
+            .iter()
+            .find(|p| p.id == "provider-b")
+            .expect("provider-b present")
+            .updating
+    );
+
+    live.receive(Update::PluginUpdating {
+        plugin_id: "provider-b".into(),
+        updating: true,
+    });
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    assert!(
+        snap.plugins
+            .iter()
+            .find(|p| p.id == "provider-b")
+            .expect("provider-b present")
+            .updating
+    );
+
+    live.receive(Update::SafePluginUpdatesRunning(false));
+    live.receive(Update::PluginUpdating {
+        plugin_id: "provider-b".into(),
+        updating: false,
+    });
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    assert!(!snap.plugins_updating);
+    assert!(snap.plugins.iter().all(|p| !p.updating));
 }
