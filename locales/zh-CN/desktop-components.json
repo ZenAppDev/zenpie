@@ -142,6 +142,7 @@
   "drawer.kit.searchAria": "搜索工具",
 
   "drawer.newAgent.installed": "已发现",
+  "drawer.newAgent.readyToAdd": "待加入",
   "drawer.newAgent.hidden": "已隐藏",
   "drawer.newAgent.other": "其他",
   "drawer.newAgent.title": "添加 Agent",

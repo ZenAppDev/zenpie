@@ -113,7 +113,7 @@ export function NewAgentDrawer({
               key={a.id}
               t={`a:${a.id}`}
               icon={<AgentPic id={a.canonicalId} icon={a.icon} w={24} />}
-              end={a.paused ? t('common.disabled') : undefined}
+              end={a.paused ? t('common.disabled') : t('drawer.newAgent.readyToAdd')}
               onClick={() => setChosen(a)}
             >
               {a.name}
