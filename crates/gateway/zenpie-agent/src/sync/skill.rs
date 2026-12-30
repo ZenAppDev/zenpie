@@ -9,6 +9,7 @@ use deser::{Deserialize, Serialize};
 use zenpie_decl::{SyncOp, SyncPlan};
 use zenpie_host::Capabilities;
 use zenpie_x::crypto::{Sha256Hasher, hex_lower, random_bytes, sha256_hex};
+use zenpie_x::skill_folder::{is_ignored_skill_runtime_entry, is_ignored_skill_runtime_path};
 
 use crate::HostError;
 use crate::skills_library::normalize_skill_rel_path;
@@ -424,7 +425,7 @@ enum DesiredSkillFile {
 fn should_skip_source_entry(name: &str) -> bool {
     name.is_empty()
         || name == ".git"
-        || name == ".DS_Store"
+        || is_ignored_skill_runtime_entry(name)
         || name.eq_ignore_ascii_case(SKILL_MANIFEST)
         || name.starts_with(".adopt-")
         || name.starts_with(".skill-")
@@ -572,6 +573,9 @@ impl super::SyncExecutor {
             if !is_safe_target_rel_path(rel) {
                 return Err(SyncError::Denied(format!("Skill 文件路径 {rel:?} 不合法")));
             }
+            if is_ignored_skill_runtime_path(rel) {
+                continue;
+            }
             desired.insert(rel.clone(), DesiredSkillFile::Inline(content.clone()));
         }
         self.plan_skill_desired(work, caps, agent, name, target, desired)
@@ -628,6 +632,9 @@ impl super::SyncExecutor {
             if !is_safe_target_rel_path(rel) {
                 return Err(SyncError::Denied(format!("Skill 文件路径 {rel:?} 不合法")));
             }
+            if is_ignored_skill_runtime_path(rel) {
+                continue;
+            }
             desired.insert(rel.clone(), DesiredSkillFile::Inline(content.clone()));
         }
 
@@ -674,6 +681,9 @@ impl super::SyncExecutor {
                     if !is_safe_target_rel_path(rel) {
                         return Err(SyncError::Drift(manifest_v));
                     }
+                    if is_ignored_skill_runtime_path(rel) {
+                        continue;
+                    }
                     let v = format!("{dir_v}/{rel}");
                     let real = resolve_under_skill_dir(&dir, rel, &v)?;
                     let Some((actual_sha, bytes, is_binary)) =
@@ -690,7 +700,11 @@ impl super::SyncExecutor {
                     existing_meta.insert(rel.clone(), (actual_sha, bytes, is_binary));
                 }
 
-                for rel in m.files.keys().filter(|r| !desired.contains_key(*r)) {
+                for rel in m
+                    .files
+                    .keys()
+                    .filter(|r| !desired.contains_key(*r) && !is_ignored_skill_runtime_path(r))
+                {
                     let v = format!("{dir_v}/{rel}");
                     let real = resolve_under_skill_dir(&dir, rel, &v)?;
                     let (before_sha, before_bytes, before_binary) = existing_meta

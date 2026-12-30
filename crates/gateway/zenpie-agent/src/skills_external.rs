@@ -290,7 +290,10 @@ impl DirWalk {
             };
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            if name_str == ".git" || name_str.eq_ignore_ascii_case(SKILL_MANIFEST) {
+            if name_str == ".git"
+                || name_str.eq_ignore_ascii_case(SKILL_MANIFEST)
+                || zenpie_x::skill_folder::is_ignored_skill_runtime_entry(&name_str)
+            {
                 continue;
             }
             let entry_count = want_count;

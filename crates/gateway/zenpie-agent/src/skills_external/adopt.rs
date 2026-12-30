@@ -97,7 +97,10 @@ fn copy_dir_recursive_walk(
         let entry = entry.map_err(io_err)?;
         let raw_name = entry.file_name();
         let name_str = raw_name.to_string_lossy();
-        if name_str == ".git" || name_str.eq_ignore_ascii_case(SKILL_MANIFEST) {
+        if name_str == ".git"
+            || name_str.eq_ignore_ascii_case(SKILL_MANIFEST)
+            || zenpie_x::skill_folder::is_ignored_skill_runtime_entry(&name_str)
+        {
             continue;
         }
         let from = entry.path();
@@ -556,7 +559,9 @@ pub(crate) fn import_skill_files_with(
     let mut total_bytes = 0usize;
     for (raw_rel, bytes) in &req.files {
         let norm_rel = normalize_inner_rel_path(raw_rel)?;
-        if norm_rel.eq_ignore_ascii_case(SKILL_MANIFEST) {
+        if norm_rel.eq_ignore_ascii_case(SKILL_MANIFEST)
+            || zenpie_x::skill_folder::is_ignored_skill_runtime_path(&norm_rel)
+        {
             continue;
         }
         if !lower_paths.insert(norm_rel.to_ascii_lowercase()) {
