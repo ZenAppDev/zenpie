@@ -172,21 +172,27 @@ pub async fn dispatch_ops_command(
                 }
             }
         }
-        Command::SetUpdatePrefs(prefs) => match rt.gui_ota.set_prefs(prefs.clone()) {
-            Ok(gui_snap) => {
-                let _ = tx.send(Update::GuiOta(gui_snap));
-                if let Some(local_admin) = rt.local_admin.clone() {
-                    let dto = crate::updater::ota_prefs_to_dto(&prefs);
-                    if let Ok(gw_dto) = local_admin.ota_set_prefs(&dto).await {
-                        let snap = crate::updater::ota_snapshot_from_dto(gw_dto);
-                        rt.last_gateway_ota = Some(snap.clone());
-                        let _ = tx.send(Update::GatewayOta(snap));
+        Command::SetUpdatePrefs(prefs) => {
+            let channel_changed = rt.gui_ota.snapshot().prefs.channel != prefs.channel;
+            match rt.gui_ota.set_prefs(prefs.clone()) {
+                Ok(gui_snap) => {
+                    let _ = tx.send(Update::GuiOta(gui_snap));
+                    if let Some(local_admin) = rt.local_admin.clone() {
+                        let dto = crate::updater::ota_prefs_to_dto(&prefs);
+                        if let Ok(gw_dto) = local_admin.ota_set_prefs(&dto).await {
+                            let snap = crate::updater::ota_snapshot_from_dto(gw_dto);
+                            rt.last_gateway_ota = Some(snap.clone());
+                            let _ = tx.send(Update::GatewayOta(snap));
+                        }
+                    }
+                    send_notice(tx, host_t(HostKey::OpsUpdatePrefsSaved));
+                    if channel_changed {
+                        dispatch_ota_check_both(rt, tx);
                     }
                 }
-                send_notice(tx, host_t(HostKey::OpsUpdatePrefsSaved));
+                Err(e) => send_err(tx, e),
             }
-            Err(e) => send_err(tx, e),
-        },
+        }
         Command::OtaCheck => dispatch_ota_check_both(rt, tx),
         Command::OtaCheckGui => dispatch_ota_check_gui(rt, tx),
         Command::OtaCheckGateway => dispatch_ota_check_gateway(rt, tx),
@@ -955,6 +961,45 @@ impl Drop for OtaActionGuard {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
+}
+
+pub(super) fn dispatch_gui_auto_ota(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
+    if crate::updater::DesktopUpdater::auto_disabled() {
+        return;
+    }
+    let prefs = rt.gui_ota.snapshot().prefs;
+    if !prefs.auto_check {
+        return;
+    }
+    if rt.ota_action_in_flight.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let guard = OtaActionGuard(Arc::clone(&rt.ota_action_in_flight));
+    let gui_ota = rt.gui_ota.clone();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let _guard = guard;
+        match gui_ota.check(false).await {
+            Ok((snap, offer)) => {
+                let _ = tx.send(Update::GuiOta(snap));
+                if prefs.should_auto_download()
+                    && let Some(offer) = offer
+                    && gui_ota.can_auto_attempt(&offer.version)
+                {
+                    let tx_progress = tx.clone();
+                    let _ = gui_ota
+                        .download(offer, false, move |s| {
+                            let _ = tx_progress.send(Update::GuiOta(s));
+                        })
+                        .await;
+                    let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
+                }
+            }
+            Err(_) => {
+                let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
+            }
+        }
+    });
 }
 
 fn dispatch_ota_check_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {

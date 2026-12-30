@@ -278,6 +278,14 @@ export const bridge = {
     switchImmediately: boolean;
   }) => act('workspace_connect_remote', args),
   otaCheck: () => act('ota_check'),
+  otaSetPrefs: (patch: {
+    channel?: 'stable' | 'prerelease';
+    autoCheck?: boolean;
+    autoDownload?: boolean;
+    autoApply?: boolean;
+    autoUpdatePlugins?: boolean;
+    autoUpdateSkills?: boolean;
+  }) => act('ota_set_prefs', patch),
   otaDownload: (target: 'gui' | 'gateway' | null = null) => act('ota_download', { target }),
   otaApply: (target: 'gui' | 'gateway' | null = null) => act('ota_apply', { target }),
   installLocalGateway: () => act('install_local_gateway'),

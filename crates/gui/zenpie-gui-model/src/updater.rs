@@ -241,6 +241,10 @@ impl GuiOtaManager {
         Self::snapshot_from(&driver)
     }
 
+    pub fn can_auto_attempt(&self, version: &str) -> bool {
+        self.lock_driver().can_auto_attempt(version)
+    }
+
     fn snapshot_from(driver: &OtaDriver) -> OtaSnapshot {
         let state = state_from_driver(driver);
         let locale = current_locale();

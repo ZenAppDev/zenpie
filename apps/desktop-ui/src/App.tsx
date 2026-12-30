@@ -122,6 +122,14 @@ const EMPTY_SNAPSHOT: UiSnapshot = {
     autoDisabled: false,
     downloadedBytes: 0,
     totalBytes: null,
+    prefs: {
+      channel: 'stable',
+      autoCheck: true,
+      autoDownload: true,
+      autoApply: true,
+      autoUpdatePlugins: true,
+      autoUpdateSkills: true,
+    },
   },
   prefs: {
     appearanceMode: 'light',
@@ -478,14 +486,27 @@ function DesktopShell() {
         else if (p === 'models' || p === 'vendors' || p === 'prov') setTab('prov');
         else if (p === 'live' || p === 'requests') setTab('live');
         else if (p === 'usage' || p === 'use') setTab('use');
-        else if (p === 'settings' || p === 'set' || p === 'plugins') setTab('set');
+        else if (p === 'settings:general' || p === 'general' || p === 'app') {
+          setTab('set');
+          setSettingsSection('general');
+        } else if (p === 'settings:network' || p === 'network') {
+          setTab('set');
+          setSettingsSection('network');
+        } else if (p === 'settings:sync' || p === 'sync') {
+          setTab('set');
+          setSettingsSection('sync');
+        } else if (p === 'update' || p === 'ota') {
+          setTab('set');
+          setSettingsSection('general');
+          void bridge.otaCheck().then(commitSnapshot);
+        } else if (p === 'settings' || p === 'set' || p === 'plugins') setTab('set');
       })
       .then((fn) => (gone ? fn() : (stop = fn)));
     return () => {
       gone = true;
       stop?.();
     };
-  }, []);
+  }, [commitSnapshot]);
 
   useEffect(() => {
     let stop: (() => void) | undefined;
@@ -957,6 +978,7 @@ function DesktopShell() {
                   onProbeRemote={(args) => bridge.workspaceProbeRemote(args).then(commitSnapshot)}
                   onConnectRemote={(args) => bridge.workspaceConnectRemote(args).then(commitSnapshot)}
                   onOtaCheck={() => apply(bridge.otaCheck())}
+                  onOtaSetPrefs={(patch) => apply(bridge.otaSetPrefs(patch))}
                   onOtaDownload={(target) => apply(bridge.otaDownload(target))}
                   onOtaApply={(target) => apply(bridge.otaApply(target))}
                   onInstallLocalGateway={() => apply(bridge.installLocalGateway())}

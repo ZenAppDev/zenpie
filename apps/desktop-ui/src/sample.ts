@@ -428,6 +428,14 @@ export const SAMPLE: UiSnapshot = {
     autoDisabled: false,
     downloadedBytes: 0,
     totalBytes: null,
+    prefs: {
+      channel: 'stable',
+      autoCheck: true,
+      autoDownload: true,
+      autoApply: true,
+      autoUpdatePlugins: true,
+      autoUpdateSkills: true,
+    },
   },
   prefs: {
     appearanceMode: 'light',

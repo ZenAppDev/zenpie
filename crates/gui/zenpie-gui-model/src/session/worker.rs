@@ -919,6 +919,7 @@ pub async fn run(
                         cur_gen,
                     );
                 }
+                super::commands_ops::dispatch_gui_auto_ota(&rt, tx);
             }
             Some((id, entry)) = probe_rx.recv() => {
                 rt.remote_health.entry(id).or_insert(entry);

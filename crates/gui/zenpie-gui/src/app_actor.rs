@@ -945,6 +945,55 @@ impl AppActor {
         self.mutate(|_| vec![Command::OtaCheck])
     }
 
+    pub fn ota_set_prefs(
+        &self,
+        channel: Option<&str>,
+        auto_check: Option<bool>,
+        auto_download: Option<bool>,
+        auto_apply: Option<bool>,
+        auto_update_plugins: Option<bool>,
+        auto_update_skills: Option<bool>,
+    ) -> UiSnapshot {
+        self.mutate(|st| {
+            let mut prefs = st
+                .live
+                .gui_ota
+                .as_ref()
+                .or(st.live.gateway_ota.as_ref())
+                .map(|o| o.prefs.clone())
+                .unwrap_or_default();
+            if let Some(ch) = channel {
+                prefs.channel = if ch == "prerelease" {
+                    zenpie_x::ota::UpdateChannel::Prerelease
+                } else {
+                    zenpie_x::ota::UpdateChannel::Stable
+                };
+            }
+            if let Some(v) = auto_check {
+                prefs.auto_check = v;
+            }
+            if let Some(v) = auto_download {
+                prefs.auto_download = v;
+            }
+            if let Some(v) = auto_apply {
+                prefs.auto_apply_when_idle = v;
+            }
+            if let Some(v) = auto_update_plugins {
+                prefs.auto_update_plugins = v;
+            }
+            if let Some(v) = auto_update_skills {
+                prefs.auto_update_skills = v;
+            }
+            if let Some(ota) = st.live.gui_ota.as_mut() {
+                ota.prefs = prefs.clone();
+            }
+            if let Some(ota) = st.live.gateway_ota.as_mut() {
+                ota.prefs = prefs.clone();
+            }
+            vec![Command::SetUpdatePrefs(prefs)]
+        })
+    }
+
     pub fn ota_download(&self, target: Option<&str>) -> Result<UiSnapshot, String> {
         let cmd = {
             let st = self.lock_state();

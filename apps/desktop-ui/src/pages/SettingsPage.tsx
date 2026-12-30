@@ -15,7 +15,7 @@ import { Switch } from '@/components/panelui/switch';
 import { BrandLogo } from '../art';
 import { Line, Notice, Seg, Sub } from '../components/shared';
 import { useI18n } from '../i18n';
-import type { LocalePreference, UiSnapshot } from '../types';
+import type { LocalePreference, UiOtaComponentState, UiOtaPrefs, UiSnapshot } from '../types';
 
 export type SettingsSection = 'plugins' | 'network' | 'sync' | 'general';
 
@@ -699,6 +699,135 @@ function SyncSection({
   );
 }
 
+function UpdateComponentRow({
+  title,
+  version,
+  emptyVersionLabel,
+  comp,
+  primaryAction,
+  actionTestId,
+  onDownload,
+  onApply,
+  onRetry,
+}: {
+  title: string;
+  version: string | null;
+  emptyVersionLabel?: string;
+  comp?: UiOtaComponentState;
+  primaryAction: boolean;
+  actionTestId?: string;
+  onDownload: () => void;
+  onApply: () => void;
+  onRetry: () => void;
+}) {
+  const { t } = useI18n();
+  const state = comp?.state ?? 'idle';
+  const pct =
+    comp && comp.totalBytes && comp.totalBytes > 0
+      ? Math.min(100, Math.round((comp.downloadedBytes / comp.totalBytes) * 100))
+      : null;
+  const targetVer = comp?.readyVersion ?? comp?.availableVersion ?? '';
+
+  return (
+    <div className="flex min-h-14 items-center justify-between gap-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">{title}</span>
+          <span className="font-mono text-[12px] text-muted-foreground">
+            {version ? `v${version}` : (emptyVersionLabel ?? '—')}
+          </span>
+          {state === 'available' && comp?.availableVersion ? (
+            <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[12px] font-medium text-foreground">
+              {t('settings.ota.badge.available', { version: comp.availableVersion })}
+            </span>
+          ) : state === 'ready' ? (
+            <span className="rounded-sm bg-success-soft px-1.5 py-0.5 text-[12px] text-success">
+              {targetVer
+                ? t('settings.ota.badge.readyVersion', { version: targetVer })
+                : t('settings.ota.badge.ready')}
+            </span>
+          ) : state === 'downloading' ? (
+            <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[12px] text-muted-foreground tabular-nums">
+              {pct !== null
+                ? t('settings.ota.badge.downloadingPct', { pct })
+                : targetVer
+                  ? t('settings.ota.badge.downloadingVersion', { version: targetVer })
+                  : t('settings.ota.badge.downloading')}
+            </span>
+          ) : state === 'applying' ? (
+            <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[12px] text-muted-foreground">
+              {t('settings.ota.badge.applying')}
+            </span>
+          ) : state === 'failed' ? (
+            <span className="rounded-sm bg-destructive-soft px-1.5 py-0.5 text-[12px] text-destructive">
+              {t('settings.ota.badge.failed')}
+            </span>
+          ) : null}
+        </div>
+        {state === 'downloading' && pct !== null ? (
+          <div
+            role="progressbar"
+            aria-valuenow={pct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={t('settings.ota.progressAria', { title })}
+            className="mt-1.5 h-1 w-48 max-w-full overflow-hidden rounded-full bg-foreground/10"
+          >
+            <div className="h-full bg-foreground transition-[width] duration-150" style={{ width: `${pct}%` }} />
+          </div>
+        ) : state === 'failed' && comp?.error ? (
+          <p className="mt-0.5 truncate text-[12px] text-destructive" title={comp.error}>
+            {comp.error}
+          </p>
+        ) : null}
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        {state === 'applying' ? (
+          <Button size="sm" loading disabled data-t={actionTestId}>
+            {t('settings.ota.action.applying')}
+          </Button>
+        ) : state === 'ready' ? (
+          <Button
+            size="sm"
+            variant={primaryAction ? 'default' : 'secondary'}
+            data-t={actionTestId}
+            onClick={onApply}
+          >
+            {t('settings.ota.action.apply')}
+          </Button>
+        ) : state === 'downloading' ? (
+          <Button size="sm" variant="secondary" loading disabled data-t={actionTestId}>
+            {t('settings.ota.action.downloading')}
+          </Button>
+        ) : state === 'available' ? (
+          <Button
+            size="sm"
+            variant={primaryAction ? 'default' : 'secondary'}
+            data-t={actionTestId}
+            onClick={onDownload}
+          >
+            {t('settings.ota.action.download')}
+          </Button>
+        ) : state === 'failed' ? (
+          <Button size="sm" variant="secondary" onClick={onRetry}>
+            {t('settings.ota.action.retry')}
+          </Button>
+        ) : state === 'checking' ? (
+          <span className="text-[12px] text-muted-foreground">{t('settings.ota.status.checking')}</span>
+        ) : state === 'up_to_date' ? (
+          <span className="text-[12px] text-muted-foreground">{t('settings.ota.status.upToDate')}</span>
+        ) : (
+          <span className="text-[12px] text-muted-foreground">
+            {version
+              ? t('settings.ota.status.pending')
+              : (emptyVersionLabel ?? t('settings.ota.status.notReady'))}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function GeneralSection({
   snapshot,
   themeMode,
@@ -709,6 +838,7 @@ function GeneralSection({
   onSetAutostart,
   onCliInstall,
   onOtaCheck,
+  onOtaSetPrefs,
   onOtaDownload,
   onOtaApply,
   onInstallLocalGateway,
@@ -726,6 +856,7 @@ function GeneralSection({
   onSetAutostart: (on: boolean) => void;
   onCliInstall: (install: boolean) => void;
   onOtaCheck: () => void;
+  onOtaSetPrefs: (patch: Partial<UiOtaPrefs>) => void;
   onOtaDownload: (target?: 'gui' | 'gateway' | null) => void;
   onOtaApply: (target?: 'gui' | 'gateway' | null) => void;
   onInstallLocalGateway: () => void;
@@ -737,16 +868,12 @@ function GeneralSection({
   const { t } = useI18n();
   const prefs = snapshot.prefs;
   const ota = snapshot.ota;
+  const otaPrefs = ota.prefs;
   const localGw = snapshot.workspace.localGateway;
   const isRemote = snapshot.workspace.active !== 'local';
   const activeRemoteName =
     snapshot.workspace.servers.find((s) => s.id === snapshot.workspace.active)?.name ??
     snapshot.workspace.active;
-
-  const downloadPct =
-    ota.totalBytes && ota.totalBytes > 0
-      ? Math.min(100, Math.round((ota.downloadedBytes / ota.totalBytes) * 100))
-      : null;
 
   const guiOta = ota.gui;
   const gwOta = ota.gateway;
@@ -754,144 +881,18 @@ function GeneralSection({
   const gwVer = gwOta?.currentVersion || (isRemote ? null : prefs.serviceVersion);
   const guiState = guiOta?.state ?? ota.state;
   const gwState = gwOta?.state ?? 'idle';
-  const guiReady = guiState === 'ready';
-  const gwReady = gwState === 'ready';
-  const guiAvailable = guiState === 'available';
-  const gwAvailable = gwState === 'available';
-  const bothReady = guiReady && gwReady;
-  const canApplyBoth =
-    !isRemote &&
-    ((guiReady && (gwReady || gwAvailable)) || (gwReady && (guiReady || guiAvailable)));
-  const downloadTarget: 'gui' | 'gateway' | null = guiAvailable
-    ? 'gui'
-    : gwAvailable
-      ? 'gateway'
-      : null;
-  const applyTarget: 'gui' | 'gateway' | null = canApplyBoth
-    ? null
-    : guiReady
-      ? 'gui'
-      : gwReady
-        ? 'gateway'
-        : null;
-  const secondaryOtaAction: {
-    label: string;
-    onClick: () => void;
-    testId: string;
-  } | null = (() => {
-    if (ota.state === 'applying' || ota.state === 'downloading') return null;
-    if (isRemote) {
-      if (guiReady && gwReady) {
-        return {
-          label: t('settings.ota.action.applyRemoteGateway'),
-          onClick: () => onOtaApply('gateway'),
-          testId: 'ota-action-gateway',
-        };
-      }
-      if (guiReady && gwAvailable) {
-        return {
-          label: t('settings.ota.action.downloadRemoteGateway', { version: gwOta?.availableVersion ?? '' }),
-          onClick: () => onOtaDownload('gateway'),
-          testId: 'ota-action-gateway',
-        };
-      }
-      if (gwReady && guiAvailable) {
-        return {
-          label: t('settings.ota.action.downloadDesktop', { version: guiOta?.availableVersion ?? '' }),
-          onClick: () => onOtaDownload('gui'),
-          testId: 'ota-action-gui',
-        };
-      }
-    }
-    if (guiAvailable && gwAvailable) {
-      return {
-        label: t('settings.ota.action.downloadGateway', { version: gwOta?.availableVersion ?? '' }),
-        onClick: () => onOtaDownload('gateway'),
-        testId: 'ota-action-gateway',
-      };
-    }
-    return null;
-  })();
-
-  const formatComponentSummary = (
-    label: string,
-    version: string | null,
-    comp: typeof guiOta,
-  ): string | null => {
-    if (!version && (!comp || comp.state === 'idle')) return null;
-    const base = version ? `${label} v${version}` : label;
-    if (!comp) return base;
-    switch (comp.state) {
-      case 'available':
-        return t('settings.ota.comp.available', { base, version: comp.availableVersion ?? '' });
-      case 'downloading': {
-        const pct =
-          comp.totalBytes && comp.totalBytes > 0
-            ? Math.min(100, Math.round((comp.downloadedBytes / comp.totalBytes) * 100))
-            : null;
-        return pct !== null
-          ? t('settings.ota.comp.downloadingPct', { base, pct })
-          : t('settings.ota.comp.downloading', { base, version: comp.availableVersion ?? '' });
-      }
-      case 'applying':
-        return t('settings.ota.comp.applying', { base });
-      case 'ready':
-        return t('settings.ota.comp.ready', {
-          base,
-          version: comp.readyVersion ?? comp.availableVersion ?? '',
-        });
-      case 'failed':
-        return t('settings.ota.comp.failed', {
-          base,
-          error: comp.error || t('settings.ota.checkFailedShort'),
-        });
-      default:
-        return base;
-    }
-  };
-
-  const versionParts = [
-    formatComponentSummary(t('settings.ota.component.desktop'), guiVer || null, guiOta),
-    formatComponentSummary(
-      isRemote ? t('settings.ota.component.remoteGateway') : t('settings.ota.component.gateway'),
-      gwVer || null,
-      gwOta,
-    ),
-  ].filter((part): part is string => Boolean(part));
-
-  const otaStatusText = (() => {
-    switch (ota.state) {
-      case 'checking':
-        return t('settings.ota.status.checking');
-      case 'up_to_date':
-        return t('settings.ota.status.upToDate');
-      case 'available':
-        return guiAvailable && gwAvailable
-          ? t('settings.ota.status.bothAvailable')
-          : t('settings.ota.status.available', { version: ota.availableVersion ?? '' });
-      case 'downloading':
-        return downloadPct !== null
-          ? t('settings.ota.status.downloadingPct', {
-              version: ota.availableVersion ?? '',
-              pct: downloadPct,
-            })
-          : t('settings.ota.status.downloading', { version: ota.availableVersion ?? '' });
-      case 'applying':
-        return t('settings.ota.status.applying', {
-          version: ota.readyVersion ?? ota.availableVersion ?? '',
-        });
-      case 'ready':
-        if (bothReady && !isRemote) return t('settings.ota.status.bothReady');
-        if (canApplyBoth) return t('settings.ota.status.applyBothReady');
-        return t('settings.ota.status.ready', {
-          version: ota.readyVersion ?? ota.availableVersion ?? '',
-        });
-      case 'failed':
-        return ota.error || t('settings.ota.status.checkFailed');
-      default:
-        return t('settings.ota.status.idle');
-    }
-  })();
+  const guiActionable = guiState === 'available' || guiState === 'ready';
+  const gwActionable = gwState === 'available' || gwState === 'ready';
+  const busyOta =
+    guiState === 'downloading' ||
+    guiState === 'applying' ||
+    gwState === 'downloading' ||
+    gwState === 'applying';
+  const canUpdateBoth = !isRemote && !busyOta && guiActionable && gwActionable;
+  const bothReady = guiState === 'ready' && gwState === 'ready';
+  const notesUrl = ota.notesUrl;
+  const autoCheckAndDownload = otaPrefs.autoCheck && otaPrefs.autoDownload;
+  const autoExt = otaPrefs.autoUpdatePlugins && otaPrefs.autoUpdateSkills;
   return (
     <div className="space-y-2">
       {isRemote ? (
@@ -999,61 +1000,136 @@ function GeneralSection({
             )}
           </Line>
         ) : null}
-        <Line n={t('settings.general.updates')}>
-          <div className="flex flex-wrap items-center gap-2">
-            {ota.state === 'applying' ? (
-              <Button size="sm" loading disabled data-t="ota-action">
-                {t('settings.ota.action.applying')}
-              </Button>
-            ) : ota.state === 'ready' ? (
-              <Button size="sm" data-t="ota-action" onClick={() => onOtaApply(applyTarget)}>
-                {t('settings.ota.action.applyNow')}
-              </Button>
-            ) : ota.state === 'available' ? (
-              <Button size="sm" data-t="ota-action" onClick={() => onOtaDownload(downloadTarget)}>
-                {t('settings.ota.action.download', { version: ota.availableVersion ?? '' })}
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="secondary"
-                data-t="ota-action"
-                loading={ota.state === 'checking' || ota.state === 'downloading'}
-                onClick={onOtaCheck}
-              >
-                {ota.state === 'downloading'
-                  ? t('settings.ota.action.downloading')
-                  : t('settings.ota.action.check')}
-              </Button>
-            )}
-            {secondaryOtaAction ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                data-t={secondaryOtaAction.testId}
-                onClick={secondaryOtaAction.onClick}
-              >
-                {secondaryOtaAction.label}
-              </Button>
-            ) : null}
-            <span
-              className={`text-[13px] ${ota.state === 'failed' ? 'text-destructive' : ota.state === 'ready' || ota.state === 'available' ? 'text-foreground' : 'text-muted-foreground'}`}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-5 pb-1">
+        <Sub flush>{isRemote ? t('settings.general.updatesRemote') : t('settings.general.updates')}</Sub>
+        <div className="flex items-center gap-2">
+          {canUpdateBoth ? (
+            <Button size="sm" data-t="ota-action" onClick={() => onOtaApply(null)}>
+              {bothReady ? t('settings.ota.action.applyAll') : t('settings.ota.action.updateAll')}
+            </Button>
+          ) : null}
+          {notesUrl ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-muted-foreground"
+              onClick={() => onOpenExternalUrl(notesUrl)}
             >
-              {versionParts.length > 0 ? `${versionParts.join(' · ')} · ` : ''}
-              {otaStatusText}
-            </span>
-            {ota.notesUrl ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-[12px] text-muted-foreground"
-                onClick={() => onOpenExternalUrl(ota.notesUrl!)}
-              >
-                <ExternalLinkIcon className="size-3.5" />
-                {t('settings.ota.releaseNotes')}
-              </Button>
-            ) : null}
-          </div>
+              <ExternalLinkIcon className="size-3.5" />
+              {t('settings.ota.releaseNotes')}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            data-t="ota-check"
+            loading={ota.state === 'checking'}
+            disabled={ota.state === 'applying'}
+            className="-mr-2.5 text-muted-foreground"
+            onClick={onOtaCheck}
+          >
+            <RefreshCwIcon className="size-3.5" />
+            {t('settings.ota.action.check')}
+          </Button>
+        </div>
+      </div>
+
+      <div className="divide-y border-y">
+        <UpdateComponentRow
+          title={t('settings.ota.component.desktop')}
+          version={guiVer || null}
+          comp={guiOta}
+          primaryAction={!canUpdateBoth && guiActionable}
+          actionTestId={!canUpdateBoth && guiActionable ? 'ota-action' : 'ota-action-gui'}
+          onDownload={() => onOtaDownload('gui')}
+          onApply={() => onOtaApply('gui')}
+          onRetry={onOtaCheck}
+        />
+        <UpdateComponentRow
+          title={
+            isRemote
+              ? t('settings.ota.component.remoteGateway')
+              : t('settings.ota.component.localGateway')
+          }
+          version={gwVer || null}
+          emptyVersionLabel={
+            isRemote ? t('settings.ota.empty.disconnected') : t('settings.ota.empty.stopped')
+          }
+          comp={gwOta}
+          primaryAction={!canUpdateBoth && !guiActionable && gwActionable}
+          actionTestId={
+            !canUpdateBoth && !guiActionable && gwActionable ? 'ota-action' : 'ota-action-gateway'
+          }
+          onDownload={() => onOtaDownload('gateway')}
+          onApply={() => onOtaApply('gateway')}
+          onRetry={onOtaCheck}
+        />
+      </div>
+
+      <div>
+        <Line n={t('settings.ota.prefs.channel')}>
+          <Seg
+            label={t('settings.ota.prefs.channel')}
+            t="ota-channel"
+            v={otaPrefs.channel}
+            opts={[
+              ['stable', t('settings.ota.prefs.channelStable')],
+              ['prerelease', t('settings.ota.prefs.channelPrerelease')],
+            ]}
+            on={(v) => onOtaSetPrefs({ channel: v === 'prerelease' ? 'prerelease' : 'stable' })}
+          />
+          <span className="text-[13px] text-muted-foreground">
+            {otaPrefs.channel === 'prerelease'
+              ? t('settings.ota.prefs.channelPrereleaseDesc')
+              : t('settings.ota.prefs.channelStableDesc')}
+          </span>
+        </Line>
+        <Line n={t('settings.ota.prefs.autoUpdate')}>
+          <Switch
+            data-t="ota-auto-update"
+            checked={autoCheckAndDownload}
+            disabled={ota.autoDisabled}
+            aria-label={t('settings.ota.prefs.autoUpdateAria')}
+            onCheckedChange={(on) =>
+              onOtaSetPrefs(
+                on
+                  ? { autoCheck: true, autoDownload: true }
+                  : { autoCheck: false, autoDownload: false, autoApply: false },
+              )
+            }
+          />
+          <span className="text-[13px] text-muted-foreground">
+            {ota.autoDisabled
+              ? t('settings.ota.prefs.autoUpdateDisabledDesc')
+              : t('settings.ota.prefs.autoUpdateDesc')}
+          </span>
+        </Line>
+        <Line n={t('settings.ota.prefs.autoApply')}>
+          <Switch
+            data-t="ota-auto-apply"
+            checked={otaPrefs.autoApply}
+            disabled={ota.autoDisabled || !autoCheckAndDownload}
+            aria-label={t('settings.ota.prefs.autoApplyAria')}
+            onCheckedChange={(on) => onOtaSetPrefs({ autoApply: on })}
+          />
+          <span className="text-[13px] text-muted-foreground">
+            {t('settings.ota.prefs.autoApplyDesc')}
+          </span>
+        </Line>
+        <Line n={t('settings.ota.prefs.autoExt')}>
+          <Switch
+            data-t="ota-auto-ext"
+            checked={autoExt}
+            aria-label={t('settings.ota.prefs.autoExtAria')}
+            onCheckedChange={(on) =>
+              onOtaSetPrefs({ autoUpdatePlugins: on, autoUpdateSkills: on })
+            }
+          />
+          <span className="text-[13px] text-muted-foreground">
+            {t('settings.ota.prefs.autoExtDesc')}
+          </span>
         </Line>
       </div>
 
@@ -1097,6 +1173,7 @@ export function SettingsPage({
   onProbeRemote,
   onConnectRemote,
   onOtaCheck,
+  onOtaSetPrefs,
   onOtaDownload,
   onOtaApply,
   onInstallLocalGateway,
@@ -1136,6 +1213,7 @@ export function SettingsPage({
     switchImmediately: boolean;
   }) => Promise<void>;
   onOtaCheck: () => void;
+  onOtaSetPrefs: (patch: Partial<UiOtaPrefs>) => void;
   onOtaDownload: (target?: 'gui' | 'gateway' | null) => void;
   onOtaApply: (target?: 'gui' | 'gateway' | null) => void;
   onInstallLocalGateway: () => void;
@@ -1219,6 +1297,7 @@ export function SettingsPage({
           onSetAutostart={onSetAutostart}
           onCliInstall={onCliInstall}
           onOtaCheck={onOtaCheck}
+          onOtaSetPrefs={onOtaSetPrefs}
           onOtaDownload={onOtaDownload}
           onOtaApply={onOtaApply}
           onInstallLocalGateway={onInstallLocalGateway}
