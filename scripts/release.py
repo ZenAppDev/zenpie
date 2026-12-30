@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import argparse, base64, binascii, datetime, gzip, hashlib, io, json, os, plistlib, re, secrets, shutil, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.parse, urllib.request, zipfile
+import argparse, base64, binascii, contextlib, datetime, gzip, hashlib, http.server, io, json, os, plistlib, re, secrets, shutil, subprocess, sys, tarfile, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -25,6 +25,7 @@ MODULE_PATHS: Mapping[str, Tuple[str, ...]] = {
         "crates/shared/zenpie-decl/",
         "crates/shared/zenpie-x/",
         "scripts/build/",
+        "assets/brand/icons/",
         "Cargo.toml",
         "Cargo.lock",
         "scripts/release.py",
@@ -117,6 +118,7 @@ REQ_SECRETS = ("APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_ID", "A
 NOTARY_SECRETS = ("APPLE_ID", "APPLE_TEAM_ID", "APPLE_APP_SPECIFIC_PASSWORD")
 KC_PREFIX = "zenpie-apple-sign-"
 DMG_BG = "ZenPie.app/Contents/Resources/installer-background.tiff"
+APPLE_TSA_URL = "http://timestamp.apple.com/ts01"
 Version = Tuple[int, int, int]
 Api = Callable[[str, str, Optional[dict]], dict]
 
@@ -1197,6 +1199,134 @@ def detach_volume(mp: Path) -> None:
         run_cmd(["hdiutil", "detach", "-force", "-quiet", str(mp)])
 
 
+def parse_env_proxy(env: Mapping[str, str], keys: Sequence[str]) -> Optional[Tuple[str, int]]:
+    for key in keys:
+        raw = env.get(key, "").strip()
+        if not raw:
+            continue
+        parsed = urllib.parse.urlparse(raw if "://" in raw else f"http://{raw}")
+        if parsed.hostname and parsed.port:
+            return parsed.hostname, parsed.port
+    return None
+
+
+def macos_system_proxy_enabled() -> bool:
+    proc = run_cmd(["scutil", "--proxy"], check=False)
+    if proc.returncode != 0:
+        return False
+    return "HTTPEnable : 1" in proc.stdout or "HTTPSEnable : 1" in proc.stdout
+
+
+def run_networksetup(args: Sequence[str]) -> bool:
+    if run_cmd(["networksetup", *args], check=False).returncode == 0:
+        return True
+    return run_cmd(["sudo", "-n", "networksetup", *args], check=False).returncode == 0
+
+
+def sync_macos_system_proxy(env: Mapping[str, str]) -> List[str]:
+    http_proxy = parse_env_proxy(env, ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"))
+    https_proxy = parse_env_proxy(env, ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"))
+    if not http_proxy and not https_proxy:
+        return []
+    if macos_system_proxy_enabled():
+        return []
+    proc = run_cmd(["networksetup", "-listallnetworkservices"], check=False)
+    if proc.returncode != 0:
+        return []
+    services = [
+        line.strip()
+        for line in proc.stdout.splitlines()[1:]
+        if line.strip() and not line.strip().startswith("*")
+    ]
+    configured: List[str] = []
+    for svc in services:
+        ok = False
+        if http_proxy:
+            h, p = http_proxy
+            if run_networksetup(["-setwebproxy", svc, h, str(p)]) and run_networksetup(["-setwebproxystate", svc, "on"]):
+                ok = True
+        if https_proxy:
+            h, p = https_proxy
+            if run_networksetup(["-setsecurewebproxy", svc, h, str(p)]) and run_networksetup(["-setsecurewebproxystate", svc, "on"]):
+                ok = True
+        if ok:
+            run_networksetup(["-setproxybypassdomains", svc, "localhost", "127.0.0.1", "::1"])
+            configured.append(svc)
+    return configured
+
+
+def clear_macos_system_proxy(services: Sequence[str]) -> None:
+    for svc in services:
+        if not svc:
+            continue
+        run_networksetup(["-setwebproxystate", svc, "off"])
+        run_networksetup(["-setsecurewebproxystate", svc, "off"])
+
+
+@contextlib.contextmanager
+def apple_tsa_relay():
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length) if length > 0 else b""
+            ctype = self.headers.get("Content-Type") or "application/timestamp-query"
+            last_err = ""
+            for attempt in range(1, 4):
+                req = urllib.request.Request(APPLE_TSA_URL, data=body, headers={"Content-Type": ctype}, method="POST")
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        data = resp.read()
+                        self.send_response(resp.status)
+                        self.send_header("Content-Type", resp.headers.get("Content-Type") or "application/timestamp-reply")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                except (urllib.error.URLError, OSError) as e:
+                    last_err = str(e)
+                    if attempt < 3:
+                        time.sleep(attempt)
+            msg = last_err.encode("utf-8", errors="replace")
+            self.send_response(502)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(msg)))
+            self.end_headers()
+            self.wfile.write(msg)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/ts01"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def retry_codesign(cmd_args: Sequence[str]) -> None:
+    if "--timestamp" not in cmd_args:
+        run_cmd(cmd_args)
+        return
+    has_env_proxy = parse_env_proxy(os.environ, ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY")) is not None
+    sys_proxy = macos_system_proxy_enabled()
+    last = ""
+    with (apple_tsa_relay() if has_env_proxy else contextlib.nullcontext(None)) as relay_url:
+        for attempt in range(1, 6):
+            use_relay = relay_url is not None and ((attempt == 1 and not sys_proxy) or attempt >= 2)
+            args = [f"--timestamp={relay_url}" if (use_relay and a == "--timestamp") else a for a in cmd_args]
+            proc = run_cmd(args, check=False)
+            if proc.returncode == 0:
+                return
+            last = (proc.stderr or proc.stdout or "").strip()
+            if attempt < 5:
+                print(f"codesign attempt {attempt}/5 failed, retrying: {last}", file=sys.stderr)
+                time.sleep(attempt * 2)
+    raise ReleaseError(f"command failed (1): {' '.join(cmd_args[:2])}\n{last}")
+
+
 def notarize_file(path: Path, env: Mapping[str, str], *, staple: bool, timeout: str = "20m") -> None:
     missing = [k for k in NOTARY_SECRETS if not env.get(k, "").strip()]
     if missing or not path.exists():
@@ -1213,10 +1343,12 @@ def notarize_file(path: Path, env: Mapping[str, str], *, staple: bool, timeout: 
         status, sid = str(payload.get("status", "")), str(payload.get("id", ""))
         if proc.returncode == 0 and status == "Accepted":
             break
+        detail = (proc.stderr or txt).strip()
         if status in ("Invalid", "Rejected") or i == 3:
             if sid:
                 print(run_cmd(["xcrun", "notarytool", "log", sid, "--apple-id", aid, "--team-id", tid, "--password", pw], check=False).stdout.strip())
-            raise ReleaseError(f"notarization failed (exit={proc.returncode}, status={status}, id={sid})")
+            raise ReleaseError(f"notarization failed (exit={proc.returncode}, status={status}, id={sid}): {detail}")
+        print(f"notarytool attempt {i}/3 failed, retrying: {detail}", file=sys.stderr)
         time.sleep(15 * i)
     if staple:
         for i in range(1, 6):
@@ -1283,9 +1415,9 @@ def cmd_dmg(args: argparse.Namespace) -> int:
         extra = ["--keychain", keychain] if keychain else []
         if identity:
             if gw_dst is not None:
-                run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(gw_dst)])
-            run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(helper)])
-            run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(app)])
+                retry_codesign(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(gw_dst)])
+            retry_codesign(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(helper)])
+            retry_codesign(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(app)])
             run_cmd(["codesign", "--verify", "--strict", "--deep", "--verbose=2", str(app)])
         else:
             if gw_dst is not None:
@@ -1312,7 +1444,7 @@ def cmd_dmg(args: argparse.Namespace) -> int:
         mp.mkdir(exist_ok=True)
         retry_hdiutil(["convert", "-quiet", str(rw), "-format", "UDZO", "-imagekey", "zlib-level=9", "-o", str(dmg_path)])
         if identity:
-            run_cmd(["codesign", "--force", "--timestamp", "--sign", identity, *extra, str(dmg_path)])
+            retry_codesign(["codesign", "--force", "--timestamp", "--sign", identity, *extra, str(dmg_path)])
             run_cmd(["codesign", "--verify", "--verbose=2", str(dmg_path)])
             if not args.skip_notarize and any(os.environ.get(k, "").strip() for k in NOTARY_SECRETS):
                 notarize_file(dmg_path, os.environ, staple=True)
@@ -1359,9 +1491,12 @@ def cmd_macos_sign(args: argparse.Namespace) -> int:
             matches = {m[1].upper(): m[2] for l in run_cmd(["security", "find-identity", "-v", "-p", "codesigning", kc_p]).stdout.splitlines() if (m := IDENTITY_RE.match(l)) and m[2].startswith("Developer ID Application:") and (not tid or f"({tid})" in m[2])}
             if len(matches) != 1:
                 raise ReleaseError(f"expected 1 Developer ID identity, got {list(matches.values())}")
+            proxy_services = sync_macos_system_proxy(env)
             if gh_env := env.get("GITHUB_ENV"):
                 with open(gh_env, "a", encoding="utf-8", newline="\n") as f:
                     f.write(f"APPLE_SIGNING_IDENTITY={next(iter(matches))}\nAPPLE_KEYCHAIN_PATH={kc_p}\n")
+                    if proxy_services:
+                        f.write(f"MACOS_PROXY_SERVICES={json.dumps(proxy_services)}\n")
         except Exception:
             subprocess.run(["security", "delete-keychain", kc_p], capture_output=True)
             shutil.rmtree(work, ignore_errors=True)
@@ -1374,7 +1509,7 @@ def cmd_macos_sign(args: argparse.Namespace) -> int:
         if not ident:
             return 0
         for p in args.paths:
-            run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", ident, *(["--keychain", kc] if kc else []), p])
+            retry_codesign(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", ident, *(["--keychain", kc] if kc else []), p])
             run_cmd(["codesign", "--verify", "--strict", "--verbose=2", p])
     elif act == "notarize-binaries":
         work = Path(tempfile.mkdtemp(prefix="zenpie-notary-bins-"))
@@ -1395,11 +1530,19 @@ def cmd_macos_sign(args: argparse.Namespace) -> int:
             dmg_path = Path(raw)
             notarize_file(dmg_path, env, staple=True)
             write_sidecar(dmg_path)
-    elif act == "cleanup" and (kc := env.get("APPLE_KEYCHAIN_PATH", "").strip()):
-        subprocess.run(["security", "delete-keychain", kc], capture_output=True)
-        parent = os.path.dirname(os.path.abspath(kc))
-        if os.path.basename(parent).startswith(KC_PREFIX):
-            shutil.rmtree(parent, ignore_errors=True)
+    elif act == "cleanup":
+        if raw_svcs := env.get("MACOS_PROXY_SERVICES", "").strip():
+            try:
+                svcs = json.loads(raw_svcs)
+                if isinstance(svcs, list):
+                    clear_macos_system_proxy([str(s) for s in svcs])
+            except json.JSONDecodeError:
+                pass
+        if kc := env.get("APPLE_KEYCHAIN_PATH", "").strip():
+            subprocess.run(["security", "delete-keychain", kc], capture_output=True)
+            parent = os.path.dirname(os.path.abspath(kc))
+            if os.path.basename(parent).startswith(KC_PREFIX):
+                shutil.rmtree(parent, ignore_errors=True)
     return 0
 
 

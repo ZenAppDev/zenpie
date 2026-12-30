@@ -247,6 +247,7 @@ export const bridge = {
     reduceMotion?: boolean;
     hideAccounts?: boolean;
     favoriteModels?: string[];
+    hiddenAgents?: string[];
   }) => act('prefs_save', patch),
   setAutostart: (enabled: boolean) => act('set_autostart', { enabled }),
   cliInstall: (install: boolean) => act('cli_install', { install }),

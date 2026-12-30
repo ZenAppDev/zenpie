@@ -466,7 +466,24 @@ impl AppActor {
     }
 
     pub fn plugin_confirm_install(&self) -> UiSnapshot {
-        self.mutate(|st| st.live.get_plugin())
+        self.mutate(|st| {
+            let mut cmds = Vec::new();
+            if let Some(id) = st.live.getting.as_ref().map(|g| g.id().to_string())
+                && st
+                    .live
+                    .prefs()
+                    .hidden_agents
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case(&id))
+            {
+                let mut prefs = st.live.prefs().clone();
+                prefs.hidden_agents.retain(|h| !h.eq_ignore_ascii_case(&id));
+                st.live.set_prefs(prefs.clone());
+                cmds.push(Command::SaveDesktopPrefs(prefs));
+            }
+            cmds.extend(st.live.get_plugin());
+            cmds
+        })
     }
 
     pub fn plugin_clear_getting(&self) -> UiSnapshot {
@@ -683,6 +700,7 @@ impl AppActor {
         reduce_motion: Option<bool>,
         hide_accounts: Option<bool>,
         favorite_models: Option<Vec<String>>,
+        hidden_agents: Option<Vec<String>>,
     ) -> UiSnapshot {
         self.mutate(|st| {
             let mut prefs = st.live.prefs().clone();
@@ -704,6 +722,10 @@ impl AppActor {
             }
             if let Some(favs) = favorite_models {
                 prefs.favorite_models = favs;
+            }
+            if let Some(hidden) = hidden_agents {
+                prefs.hidden_agents = hidden;
+                prefs.normalize();
             }
             st.live.set_prefs(prefs.clone());
             vec![Command::SaveDesktopPrefs(prefs)]

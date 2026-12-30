@@ -213,7 +213,9 @@ export function AgentsPage({
   snapshot,
   drawer,
   favorites,
+  hiddenAgents,
   onFavoritesChange,
+  onHideAgent,
   onOpenDrawer,
   onRestartDaemon,
   onTurn,
@@ -227,7 +229,9 @@ export function AgentsPage({
   snapshot: UiSnapshot;
   drawer: DrawerState;
   favorites: string[];
+  hiddenAgents: string[];
   onFavoritesChange: (favs: string[]) => void;
+  onHideAgent: (pluginId: string) => void;
   onOpenDrawer: (next: DrawerState) => void;
   onRestartDaemon: () => void;
   onTurn: (pluginId: string, on: boolean) => void;
@@ -239,8 +243,13 @@ export function AgentsPage({
   onSyncIndex: () => void;
 }) {
   useIndexOnce(snapshot, onSyncIndex);
-  const found = snapshot.newAgents.filter((a) => a.found);
-  const dense = snapshot.agents.length + found.length >= MANY;
+  const hiddenSet = new Set(hiddenAgents.map((id) => id.toLowerCase()));
+  const visibleAgents = snapshot.agents.filter((a) => a.on || !hiddenSet.has(a.id.toLowerCase()));
+  const allFound = snapshot.newAgents.filter((a) => a.found);
+  const found = allFound.filter((a) => !hiddenSet.has(a.id.toLowerCase()));
+  const hiddenCount =
+    snapshot.agents.length - visibleAgents.length + (allFound.length - found.length);
+  const dense = visibleAgents.length + found.length >= MANY;
   const size = dense ? { on: 32, off: 28 } : { on: 38, off: 34 };
   const adding = drawer?.kind === 'new-agent' ? drawer : null;
   const down = snapshot.service === 'stopped' || snapshot.service === 'disconnected';
@@ -278,7 +287,7 @@ export function AgentsPage({
 
   return (
     <div>
-      {snapshot.agents.map((agent) => {
+      {visibleAgents.map((agent) => {
         const active = drawer?.kind === 'agent' && drawer.id === agent.id;
         return (
           <AgentRow
@@ -315,14 +324,26 @@ export function AgentsPage({
               name={a.name}
               sub="已安装，待添加"
               action={
-                <Button
-                  size="sm"
-                  className="w-[42px] px-0"
-                  data-t={`add:${a.id}`}
-                  onClick={() => onOpenDrawer({ kind: 'new-agent', id: a.id })}
-                >
-                  添加
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-t={`hide:${a.id}`}
+                    aria-label={`隐藏 ${a.name}`}
+                    className="shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground"
+                    onClick={() => onHideAgent(a.id)}
+                  >
+                    隐藏
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="w-[42px] px-0"
+                    data-t={`add:${a.id}`}
+                    onClick={() => onOpenDrawer({ kind: 'new-agent', id: a.id })}
+                  >
+                    添加
+                  </Button>
+                </div>
               }
             />
           ))}
@@ -331,9 +352,16 @@ export function AgentsPage({
             active={adding !== null && !adding.id}
             onClick={() => onOpenDrawer(adding && !adding.id ? null : { kind: 'new-agent' })}
           >
-            {snapshot.agents.length + found.length > 0 ? '添加其他 Agent' : '添加 Agent'}
+            <span className="flex items-center gap-2">
+              <span>{visibleAgents.length + found.length > 0 ? '添加其他 Agent' : '添加 Agent'}</span>
+              {hiddenCount > 0 ? (
+                <span className="text-[13px] font-normal text-muted-foreground tabular-nums">
+                  已隐藏 {hiddenCount} 项
+                </span>
+              ) : null}
+            </span>
           </AddRow>
-          {snapshot.agents.length === 0 ? (
+          {visibleAgents.length === 0 && hiddenCount === 0 ? (
             <IndexState snapshot={snapshot} what=" Agent " onSyncIndex={onSyncIndex} />
           ) : null}
         </>

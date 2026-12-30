@@ -11,17 +11,17 @@ use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_SELECT,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT,
     NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON,
-    IDI_APPLICATION, LoadIconW, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
-    WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
-    WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, IDI_APPLICATION, LoadIconW,
+    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_CONTEXTMENU,
+    WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::w;
 
@@ -51,6 +51,31 @@ fn fill_tip(buf: &mut [u16; 128], tip: &str) {
     buf[..encoded.len()].copy_from_slice(&encoded);
 }
 
+fn load_tray_hicon(dpi: Option<u32>) -> (HICON, bool) {
+    let sm_icon = match dpi {
+        Some(d) => super::win_shell::system_icon_px_for_dpi(SM_CXSMICON, d),
+        None => super::win_shell::system_icon_px(SM_CXSMICON, None),
+    };
+    match super::win_shell::create_app_hicon(sm_icon) {
+        Some(h) => (h, true),
+        None => (
+            unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
+            false,
+        ),
+    }
+}
+
+fn refresh_tray_hicon(ctx: &mut TrayCtx, dpi: Option<u32>) {
+    let (next, owns_next) = load_tray_hicon(dpi);
+    if ctx.owns_icon {
+        unsafe {
+            let _ = DestroyIcon(ctx.hicon);
+        }
+    }
+    ctx.hicon = next;
+    ctx.owns_icon = owns_next;
+}
+
 fn add_notify_icon(hwnd: HWND, hicon: HICON) {
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -61,11 +86,28 @@ fn add_notify_icon(hwnd: HWND, hicon: HICON) {
         hIcon: hicon,
         ..Default::default()
     };
-    fill_tip(&mut nid.szTip, "ZenPie");
+    fill_tip(
+        &mut nid.szTip,
+        concat!("ZenPie v", env!("CARGO_PKG_VERSION")),
+    );
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
         nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
+    }
+}
+
+fn modify_notify_icon(hwnd: HWND, hicon: HICON) {
+    let nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON,
+        hIcon: hicon,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
 
@@ -133,12 +175,22 @@ unsafe extern "system" fn wnd_proc(
     } as *mut TrayCtx;
 
     if taskbar_msg != 0 && msg == taskbar_msg && !ptr.is_null() {
-        let ctx = unsafe { &*ptr };
+        let ctx = unsafe { &mut *ptr };
+        refresh_tray_hicon(ctx, None);
         add_notify_icon(hwnd, ctx.hicon);
         return LRESULT(0);
     }
 
     match msg {
+        WM_DPICHANGED => {
+            if !ptr.is_null() {
+                let ctx = unsafe { &mut *ptr };
+                let dpi = (wparam.0 & 0xFFFF) as u32;
+                refresh_tray_hicon(ctx, (dpi > 0).then_some(dpi));
+                modify_notify_icon(hwnd, ctx.hicon);
+            }
+            LRESULT(0)
+        }
         WM_TRAY_IPC_WAKE => {
             if !ptr.is_null() {
                 let ctx = unsafe { &mut *ptr };
@@ -251,14 +303,8 @@ pub(crate) fn run_windows_tray(home: Option<PathBuf>) {
         return;
     }
 
-    let sm_icon = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
-    let (hicon, owns_icon) = match super::win_shell::create_app_hicon(sm_icon) {
-        Some(h) => (h, true),
-        None => (
-            unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
-            false,
-        ),
-    };
+    super::win_shell::enable_per_monitor_dpi_awareness();
+    let (hicon, owns_icon) = load_tray_hicon(None);
 
     TASKBAR_CREATED_MSG.store(
         unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },

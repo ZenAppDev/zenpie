@@ -113,6 +113,9 @@ pub struct DesktopPrefs {
     #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub favorite_models: Vec<String>,
 
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    pub hidden_agents: Vec<String>,
+
     #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
     pub extra: BTreeMap<String, zenpie_x::json::Value>,
 }
@@ -160,6 +163,7 @@ impl Default for DesktopPrefs {
             quota_provider_order: Vec::new(),
             hidden_quota_providers: Vec::new(),
             favorite_models: Vec::new(),
+            hidden_agents: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -189,6 +193,7 @@ impl DesktopPrefs {
         }
         dedup_nonempty_keys(&mut self.quota_provider_order);
         dedup_nonempty_keys(&mut self.hidden_quota_providers);
+        dedup_nonempty_keys(&mut self.hidden_agents);
     }
 
     pub fn is_quota_provider_hidden_scoped(

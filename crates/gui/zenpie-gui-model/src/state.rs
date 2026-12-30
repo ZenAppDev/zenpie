@@ -165,7 +165,7 @@ pub enum UiSideEffect {
     GuiOtaUpdated { ota: Box<OtaSnapshot> },
     GatewayOtaUpdated { ota: Box<OtaSnapshot> },
     RequestQuit,
-    HydratePrefs(DesktopPrefs),
+    HydratePrefs(Box<DesktopPrefs>),
     CopyToClipboard { text: String, toast: String },
     ExternalSkills(Vec<zenpie_api::ExternalSkill>),
     ExternalSkillsLoading(bool),
@@ -859,7 +859,7 @@ impl LiveMatrix {
                 self.selected = prefs.selections.clone();
                 let snapshot_prefs = prefs.clone();
                 self.prefs = prefs;
-                effects.push(UiSideEffect::HydratePrefs(snapshot_prefs));
+                effects.push(UiSideEffect::HydratePrefs(Box::new(snapshot_prefs)));
             }
             Update::Approval(dialog) => {
                 self.approval = Some(ApprovalModalState::Ready(Box::new(dialog)))

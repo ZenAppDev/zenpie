@@ -82,6 +82,7 @@ function AgentDrawer({
   onSetEffort,
   onUpdatePolicy,
   onTurn,
+  onHide,
   onGoAddVendor,
   onGoTools,
 }: {
@@ -100,6 +101,7 @@ function AgentDrawer({
     syncRules?: boolean;
   }) => void;
   onTurn: (on: boolean) => void;
+  onHide?: () => void;
   onGoAddVendor: () => void;
   onGoTools: () => void;
 }) {
@@ -257,15 +259,27 @@ function AgentDrawer({
               <Undo2Icon className="size-3.5 shrink-0" />
               <span className="truncate">{backupNote(agent)}</span>
             </span>
-            <Button
-              className="ml-auto shrink-0"
-              data-t="turn-on"
-              disabled={!agent.detected || !hasAnyScope}
-              loading={agent.takeover === 'applying'}
-              onClick={() => onTurn(true)}
-            >
-              启用
-            </Button>
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              {onHide ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-t="hide-agent"
+                  className="text-muted-foreground hover:text-foreground"
+                  onClick={onHide}
+                >
+                  隐藏
+                </Button>
+              ) : null}
+              <Button
+                data-t="turn-on"
+                disabled={!agent.detected || !hasAnyScope}
+                loading={agent.takeover === 'applying'}
+                onClick={() => onTurn(true)}
+              >
+                启用
+              </Button>
+            </div>
           </>
         )
       }
@@ -1363,7 +1377,10 @@ export function DrawerHost({
   snapshot,
   forAgent,
   favorites,
+  hiddenAgents,
   onFavoritesChange,
+  onHideAgent,
+  onShowAgent,
   onClose,
   apply,
   onExtView,
@@ -1395,7 +1412,10 @@ export function DrawerHost({
   /** The agent that is waiting for its first vendor. */
   forAgent?: string;
   favorites: string[];
+  hiddenAgents: string[];
   onFavoritesChange: (favs: string[]) => void;
+  onHideAgent: (pluginId: string) => void;
+  onShowAgent: (pluginId: string) => void;
   onClose: () => void;
   apply: Apply;
   onExtView: (view: string) => void;
@@ -1479,6 +1499,7 @@ export function DrawerHost({
             onSetEffort={(effort) => onSetEffort(agent.id, effort)}
             onUpdatePolicy={(patch) => onUpdatePolicy(agent.id, patch)}
             onTurn={(on) => onTurn(agent.id, on)}
+            onHide={agent.on ? undefined : () => onHideAgent(agent.id)}
             onGoAddVendor={() => onOpenDrawer({ kind: 'new-vendor' })}
             onGoTools={onGoTools}
           />
@@ -1515,6 +1536,8 @@ export function DrawerHost({
           <NewAgentDrawer
             snapshot={snap}
             start={target.id}
+            hiddenAgents={hiddenAgents}
+            onShowAgent={onShowAgent}
             onSyncIndex={onSyncIndex}
             onLookInto={onLookInto}
             onConfirmInstall={onConfirmInstall}

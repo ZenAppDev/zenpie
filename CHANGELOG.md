@@ -4,6 +4,7 @@
 
 ### Added
 
+- 桌面端左侧栏顶部显示应用名称 `ZenPie` 与当前版本号（同步更新 Windows 托盘悬浮提示），并在 Agent 列表与配置抽屉中支持隐藏/恢复未接管或待添加的 Agent（持久化至 `desktop.json` 的 `hidden_agents`）。
 - 在双二进制分离架构上集成 v0.4 桌面端 UI/UX（`apps/desktop-ui` + Tauri 2 C2 三层混合宿主 `zenpie-gui`）：支持 macOS 原生 AppKit 菜单栏浮窗（`ZenPieTray.app`）与 Windows 原生托盘回退、网关/桌面独立双通道 OTA、本机网关自动定位（`local_gateway`）及远程节点供应商额度展示与刷新。
 
 ### Changed
@@ -13,6 +14,8 @@
 
 ### Security & Fixed
 
+- 统一 `zenpie` 与 `zenpie-gui` 的 11 档高分屏 Windows `.ico` 资源并补充 `build.rs` 变更监听，修复 Windows 托盘与窗口进程缺失 Per-Monitor V2 DPI 感知导致的托盘图标模糊与双端图标尺寸不一致问题。
+- 修复 macOS 代理环境自托管 Runner 上 `codesign --timestamp` 与 `notarytool` 忽略 `http_proxy`/`https_proxy` 导致的签名超时失败，补充系统代理同步、本地 RFC 3161 时间戳转发与签名重试机制。
 - 将 v0.4 安全加固完整移植至纯 `deser` 与原生网络栈：更新 `THREAT-MODEL.md`，落地 B1 会话态本机导入授权、I8 Wasm 沙箱持久化与流式配额、`PeerLocality` 节点归属校验、有界 HTTP 读取及 SVG / 危险环境变量加固。
 - 将 `tests/verify` 验证套件（`arch_guard` 架构与双向 IPC 守卫、`upgrade_compat` 离线数据升级测试、`z1`–`z4` 边界测试）全面适配双二进制分离架构。
 
