@@ -399,9 +399,11 @@ impl UiSnapshot {
             .into_iter()
             .map(project_remote_quota)
             .collect();
+        let active_remote_id = live.workspace_active.remote_id();
         let remote_quota_nodes = live
             .remote_quota_nodes
             .iter()
+            .filter(|n| !active_remote_id.is_some_and(|active| active == n.node_id))
             .map(|n| UiRemoteQuotaNode {
                 node_id: n.node_id.clone(),
                 node_name: n.node_name.clone(),

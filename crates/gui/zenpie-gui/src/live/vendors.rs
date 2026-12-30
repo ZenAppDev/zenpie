@@ -345,6 +345,7 @@ impl Live {
     }
 
     pub fn remote_quota_rows(&self) -> Vec<RemoteQuotaRow> {
+        let active_remote_id = self.workspace_active.remote_id();
         self.quotas
             .iter()
             .filter(|q| q.status == ProviderQuotaStatus::Ok)
@@ -355,6 +356,9 @@ impl Live {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())?
                     .to_string();
+                if active_remote_id.is_some_and(|active| active == node_id) {
+                    return None;
+                }
                 let node_name = entry
                     .node_name
                     .as_deref()

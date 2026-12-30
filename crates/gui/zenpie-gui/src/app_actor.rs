@@ -914,29 +914,14 @@ impl AppActor {
     }
 
     pub fn ota_apply(&self, target: Option<&str>) -> UiSnapshot {
-        let cmd = match target {
-            Some("gui") => Command::OtaRestartGui,
-            Some("gateway") => Command::OtaRestartGateway,
-            _ => {
-                let st = self.lock_state();
-                let gui_ready = matches!(
-                    st.live.gui_ota.as_ref().map(|o| &o.state),
-                    Some(zenpie_x::ota::UpdateState::Ready(_))
-                );
-                let gw_ready = matches!(
-                    st.live.gateway_ota.as_ref().map(|o| &o.state),
-                    Some(zenpie_x::ota::UpdateState::Ready(_))
-                );
-                if gui_ready && gw_ready {
-                    Command::OtaApplyBoth
-                } else if gui_ready {
-                    Command::OtaRestartGui
-                } else if gw_ready {
-                    Command::OtaRestartGateway
-                } else {
-                    Command::OtaApplyBoth
-                }
-            }
+        let cmd = {
+            let st = self.lock_state();
+            select_ota_apply_command(
+                target,
+                st.live.workspace_active.is_local(),
+                st.live.gui_ota.as_ref().map(|o| &o.state),
+                st.live.gateway_ota.as_ref().map(|o| &o.state),
+            )
         };
         self.mutate(|_| vec![cmd])
     }
@@ -1007,6 +992,37 @@ impl AppActor {
     }
 }
 
+fn select_ota_apply_command(
+    target: Option<&str>,
+    is_local: bool,
+    gui_state: Option<&zenpie_x::ota::UpdateState>,
+    gw_state: Option<&zenpie_x::ota::UpdateState>,
+) -> Command {
+    match target {
+        Some("gui") => Command::OtaRestartGui,
+        Some("gateway") => Command::OtaRestartGateway,
+        Some("both") => Command::OtaApplyBoth,
+        _ => {
+            let gui_ready = matches!(gui_state, Some(zenpie_x::ota::UpdateState::Ready(_)));
+            let gui_available = matches!(gui_state, Some(zenpie_x::ota::UpdateState::Available(_)));
+            let gw_ready = matches!(gw_state, Some(zenpie_x::ota::UpdateState::Ready(_)));
+            let gw_available = matches!(gw_state, Some(zenpie_x::ota::UpdateState::Available(_)));
+            if is_local
+                && ((gui_ready && (gw_ready || gw_available))
+                    || (gw_ready && (gui_ready || gui_available)))
+            {
+                Command::OtaApplyBoth
+            } else if gui_ready {
+                Command::OtaRestartGui
+            } else if gw_ready {
+                Command::OtaRestartGateway
+            } else {
+                Command::OtaApplyBoth
+            }
+        }
+    }
+}
+
 fn parse_plugin_host(host: &str) -> PluginHost {
     if host == "local" {
         PluginHost::Local
@@ -1027,4 +1043,69 @@ fn snapshot_locked(st: &State) -> UiSnapshot {
         })
         .collect();
     UiSnapshot::from_live(&st.live, st.last_error.clone(), pending_undos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenpie_x::ota::{AssetFamily, PendingManifest, PreparedUpdate, ReleaseOffer, UpdateState};
+
+    fn ready(family: AssetFamily) -> UpdateState {
+        UpdateState::Ready(PreparedUpdate {
+            version: "0.4.0-rc.12".into(),
+            manifest_path: std::path::PathBuf::from("/tmp/manifest.json"),
+            manifest: PendingManifest {
+                version: "0.4.0-rc.12".into(),
+                family,
+                entries: Vec::new(),
+                app_bundle: None,
+                relaunch_target: None,
+                relaunch_args: Vec::new(),
+                release_notes: None,
+                notes_url: None,
+            },
+        })
+    }
+
+    fn available() -> UpdateState {
+        UpdateState::Available(ReleaseOffer {
+            version: "0.4.0-rc.12".into(),
+            tag: "v0.4.0-rc.12".into(),
+            asset_name: "asset.zip".into(),
+            download_url: "https://example.com/asset.zip".into(),
+            checksum_url: "https://example.com/asset.zip.sha256".into(),
+            notes_url: None,
+            release_notes: None,
+            is_zip: true,
+            is_prerelease: true,
+        })
+    }
+
+    #[test]
+    fn ota_apply_selects_apply_both_when_local_and_both_ready_or_one_ready_one_available() {
+        let g_ready = ready(AssetFamily::Gui);
+        let gw_ready = ready(AssetFamily::Gateway);
+        let avail = available();
+
+        assert!(matches!(
+            select_ota_apply_command(None, true, Some(&g_ready), Some(&gw_ready)),
+            Command::OtaApplyBoth
+        ));
+        assert!(matches!(
+            select_ota_apply_command(None, true, Some(&g_ready), Some(&avail)),
+            Command::OtaApplyBoth
+        ));
+        assert!(matches!(
+            select_ota_apply_command(None, true, Some(&avail), Some(&gw_ready)),
+            Command::OtaApplyBoth
+        ));
+        assert!(matches!(
+            select_ota_apply_command(None, true, Some(&g_ready), Some(&UpdateState::UpToDate)),
+            Command::OtaRestartGui
+        ));
+        assert!(matches!(
+            select_ota_apply_command(None, false, Some(&g_ready), Some(&avail)),
+            Command::OtaRestartGui
+        ));
+    }
 }

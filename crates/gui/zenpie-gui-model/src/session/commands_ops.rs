@@ -996,16 +996,16 @@ fn dispatch_ota_download_gui(
             .await
         {
             Ok((snap, _)) => {
-                let ready = matches!(snap.state, zenpie_x::ota::UpdateState::Ready(_));
+                let ready_ver = match &snap.state {
+                    zenpie_x::ota::UpdateState::Ready(p) => Some(p.version.clone()),
+                    _ => None,
+                };
                 let _ = tx.send(Update::GuiOta(snap));
-                if ready {
-                    apply_gui_update_and_quit(
-                        &gui_ota,
+                if let Some(ver) = ready_ver {
+                    send_notice(
                         &tx,
-                        "客户端更新包已校验完成，正在重启并安装…",
-                        "重启更新客户端失败",
-                    )
-                    .await;
+                        format!("客户端更新包 v{ver} 已校验就绪，点击「立即重启更新」应用"),
+                    );
                 }
             }
             Err(e) => {
@@ -1041,13 +1041,16 @@ fn dispatch_ota_download_gateway(
         {
             Ok(snap_dto) => {
                 let snap = crate::updater::ota_snapshot_from_dto(snap_dto);
-                let ready = matches!(snap.state, zenpie_x::ota::UpdateState::Ready(_));
+                let ready_ver = match &snap.state {
+                    zenpie_x::ota::UpdateState::Ready(p) => Some(p.version.clone()),
+                    _ => None,
+                };
                 let _ = tx.send(Update::GatewayOta(snap));
-                if ready {
-                    send_notice(&tx, "服务更新包已校验完成，正在重启服务…");
-                    if let Err(e) = admin.ota_apply(&OtaApplyRequest {}).await {
-                        send_err(&tx, format!("触发服务重启更新失败：{e}"));
-                    }
+                if let Some(ver) = ready_ver {
+                    send_notice(
+                        &tx,
+                        format!("服务更新包 v{ver} 已校验就绪，点击「立即重启更新」应用"),
+                    );
                 }
             }
             Err(e) => send_err(&tx, format!("下载服务更新失败：{e}")),

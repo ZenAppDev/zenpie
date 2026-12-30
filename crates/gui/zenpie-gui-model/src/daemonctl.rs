@@ -306,7 +306,15 @@ impl DaemonCtl {
         let IpcProbe::Ready(status) = probe_ipc_state(&ep).await else {
             return Ok(None);
         };
-        let bin = Self::locate_binary(dirs, None).unwrap_or_default();
+        let bin = Self::locate_binary(dirs, None)
+            .or_else(|| {
+                status
+                    .get("exe")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_default();
         Self::finalize_connected(dirs, &bin, &ep, None, true, Some(status))
             .await
             .map(Some)
@@ -516,6 +524,9 @@ impl DaemonCtl {
 
     pub fn admin(&self) -> &AdminClient {
         &self.admin
+    }
+    pub fn bin_path(&self) -> &Path {
+        &self.bin
     }
     pub fn inference_url(&self) -> &str {
         &self.inference

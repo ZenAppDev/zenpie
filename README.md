@@ -23,17 +23,17 @@
 
 ### Install ZenPie
 
-**Windows** and **macOS** ship as a single `zenpie` binary split into independent process modes: `zenpie serve` runs the pure headless gateway and plugins, `zenpie --tray` runs the resident system tray icon and on-demand popover (macOS: menu bar only, no Dock icon), and `zenpie --gui` runs the main window connected to the local gateway (closing the window saves the current page and window position and exits the GUI process, releasing its memory and GPU memory while the tray and gateway stay running).
+**macOS**, **Windows**, and **Linux** ship as a split dual-binary architecture: `zenpie` (`zenpie-gateway`) runs the pure-Rust headless gateway, plugins, and CLI (`zenpie serve`), while `zenpie-gui` runs the desktop host in two independent process modes — `zenpie-gui --tray` for the resident native menu bar / system tray (macOS: menu bar only, no Dock icon) and `zenpie-gui` for the on-demand main window (closing the window flushes pending actions and exits the GUI process, reclaiming WebView memory while the tray and gateway stay running).
 
-**Linux** ships both as static musl headless binaries (`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, CLI + `zenpie serve` with no X11, Wayland, or glibc version dependencies) and as the official multi-arch Docker image `ghcr.io/zenappdev/zenpie` for `linux/amd64` and `linux/arm64`.
+Desktop installers bundle both `zenpie-gui` and `zenpie` out of the box; standalone headless gateway archives (`zenpie-gateway`, including static Linux musl binaries with zero X11/Wayland/glibc dependencies) and the official multi-arch Docker image `ghcr.io/zenappdev/zenpie` (`linux/amd64`, `linux/arm64`) are also published for server deployments.
 
 [Official website](https://zenappdev.com/) · [GitHub Releases](https://github.com/ZenAppDev/zenpie/releases)
 
-| Platform | Package / Image | How to launch |
-| --- | --- | --- |
-| **macOS** (Apple Silicon) | `zenpie-v<ver>-aarch64-apple-darwin.dmg`<br>`zenpie-v<ver>-aarch64-apple-darwin.tar.gz` | **Desktop app and CLI.** Drag `ZenPie.app` into Applications and open it (sets `ZENPIE_GUI=1` automatically). In a terminal, run `./zenpie --gui` or `./zenpie serve`. |
-| **Windows** (x64 or ARM64) | `zenpie-v<ver>-*-pc-windows-msvc.zip` | **Desktop app and CLI.** Extract the ZIP and double-click `zenpie.exe`, or run `.\zenpie.exe --gui`. On first launch, a release build installs itself to `%USERPROFILE%\.zenpie\bin\zenpie.exe` and creates Desktop and Start Menu shortcuts. Set `ZENPIE_NO_INSTALL=1` for portable mode. |
-| **Linux** (x64 or ARM64) | `zenpie-v<ver>-*-unknown-linux-musl.tar.gz`<br>`ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | **Headless server and CLI.** Extract the static musl archive and run `./zenpie serve --headless` (supports `./zenpie update apply --yes` and idle auto-updates), or run the Docker image without X11 or Wayland. Pair it with the desktop app on Windows or macOS using a `zenpie://connect?...` pairing URI. |
+| Platform | Desktop (All-in-One) | Gateway (Headless & CLI) | How to launch |
+| --- | --- | --- | --- |
+| **macOS** (Apple Silicon) | `zenpie-desktop-v<ver>-aarch64-apple-darwin.dmg` | `zenpie-gateway-v<ver>-aarch64-apple-darwin.zip` | Drag `ZenPie.app` into Applications and open it (bundles both `zenpie-gui` and `zenpie`). From a terminal, run `zenpie-gui`, `zenpie-gui --tray`, or `zenpie serve`. |
+| **Windows** (x64 or ARM64) | `zenpie-desktop-v<ver>-*-pc-windows-msvc-setup.exe` | `zenpie-gateway-v<ver>-*-pc-windows-msvc.zip` | Run the NSIS installer (installs `zenpie-gui.exe` + `zenpie.exe` and creates shortcuts), or extract the gateway ZIP and run `.\zenpie.exe serve`. |
+| **Linux** (x64 or ARM64) | `zenpie-desktop-v<ver>-*-unknown-linux-gnu.deb`<br>`zenpie-desktop-v<ver>-*-unknown-linux-gnu.rpm` | `zenpie-gateway-v<ver>-*-unknown-linux-musl.zip`<br>`ghcr.io/zenappdev/zenpie:latest` | Install the `.deb` / `.rpm` desktop package and launch `zenpie-gui`, or extract the static musl gateway ZIP and run `./zenpie serve --headless` (or run Docker). Pair remote servers with any desktop app using `zenpie://connect?...`. |
 
 ### Connect your first AI coding tool
 
@@ -84,20 +84,20 @@ zenpie key rotate <key-id>
 
 | Runtime mode | Responsibilities |
 | --- | --- |
-| **`zenpie --tray`** (`zenpie-desktop`) | Standalone resident tray process: hosts only the native tray icon and on-demand popover/quick-menu views, ensures and supervises the local `zenpie serve` gateway, registers login autostart as `--tray`, and launches or focuses a separate `zenpie --gui` process on demand. On macOS it runs as Accessory (menu bar only, no Dock icon). |
-| **`zenpie --gui`** (`zenpie-desktop`) | Standalone Tauri 2 main-window process (macOS Regular with Dock icon): hosts `AppActor` + `UiSnapshot` (keeping business state, 8s undo timers, and key redaction in Rust) over `zenpie-agent` for local `skills` and `agent` plugins, renders the 6 management pages (**Agents**, **Vendors**, **Tools**, **Live**, **Usage**, **Settings**), applies format-preserving config diffs with backups, and attaches to the local `zenpie serve` gateway (starting it if needed). Closing the main window flushes pending deletions and exits the process so all WebKit XPC helpers are fully reclaimed while the tray and gateway stay running. |
-| **`zenpie serve`** (`zenpie-gateway`) | Serves AI inference APIs and `/mcp` on `:3625` and the key-authenticated management API on `:3626`. The host keeps only foundational primitives: a dynamic protocol table, direct `{provider}/{model}` calls, an `enc:v1:` encrypted KeyPool per provider, and zero-copy passthrough when formats match. Routing, protocol translation, model catalog enrichment, usage recording, and sync merge planning all run in plugins. |
+| **`zenpie-gui --tray`** (`zenpie-gui`) | Standalone resident tray process: hosts only the native tray icon and on-demand popover/quick-menu views, ensures and supervises the local `zenpie serve` gateway, registers login autostart as `--tray`, and launches or focuses a separate `zenpie-gui` window process on demand. On macOS it runs as Accessory (`ZenPieTray.app`, menu bar only, no Dock icon). |
+| **`zenpie-gui`** (`zenpie-gui`) | Standalone Tauri 2 main-window process (macOS Regular with Dock icon): hosts `AppActor` + `UiSnapshot` (keeping business state, 8s undo timers, and key redaction in Rust), communicates with local or remote gateways exclusively through `zenpie-client`, renders the 6 management pages (**Agents**, **Vendors**, **Tools**, **Live**, **Usage**, **Settings**), and attaches to the local `zenpie serve` gateway (starting it if needed). Closing the main window flushes pending deletions and exits the process so all WebKit XPC helpers are fully reclaimed while the tray and gateway stay running. |
+| **`zenpie serve`** (`zenpie-gateway`) | Pure-Rust headless gateway and CLI with zero GUI/WebView dependencies: serves AI inference APIs and `/mcp` on `:3625` and the key-authenticated management API on `:3626`, manages local `skills` and `agent` config diffs with backups, and runs all plugins in a `wasmi` sandbox. The host keeps only foundational primitives: a dynamic protocol table, direct `{provider}/{model}` calls, an `enc:v1:` encrypted KeyPool per provider, and zero-copy passthrough when formats match. |
 
 ## Plugin ecosystem
 
 - **Installed, Marketplace, and permission diffs.** Switch between **Installed** and **Plugin Marketplace** across seven categories: **All**, **Core Components**, **Model Providers**, **AI Tools**, **Utilities**, **Request Processing**, and **Usage & Analytics**. Every installation and every newly added permission must be explicitly confirmed against a source-bound SHA-256 digest. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins)
-- **Wasm sandbox with a declarative UI contract.** Runnable plugins compile to Core Wasm (`.wasm`) and execute inside a `wasmi` sandbox. Instead of shipping custom GUI code, plugins declare their settings fields, actions, and status views through the `zenpie-decl` contract ([`crates/zenpie-decl/src/lib.rs`](crates/zenpie-decl/src/lib.rs)) so the desktop app renders them natively. [Changelog](CHANGELOG.md)
+- **Wasm sandbox with a declarative UI contract.** Runnable plugins compile to Core Wasm (`.wasm`) and execute inside a `wasmi` sandbox. Instead of shipping custom GUI code, plugins declare their settings fields, actions, and status views through the `zenpie-decl` contract ([`crates/shared/zenpie-decl/src/lib.rs`](crates/shared/zenpie-decl/src/lib.rs)) so the desktop app renders them natively. [Changelog](CHANGELOG.md)
 
 ## Development guide
 
-Install Rust `stable` (`1.100.1+`) via `rustup` and Node.js `22+` (for `apps/desktop-ui`). Run `./scripts/dev.sh check` locally (UI wording guard, `oxlint`, `tsc -b`, `vite build`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo nextest run --workspace --locked`); PR CI additionally runs `cargo fmt --all --check`, Linux/Windows workspace tests, and a macOS cross-check.
+Install Rust `stable` (`1.100.1+`) via `rustup` and Node.js `22+` (for `apps/desktop-ui`). Run `./scripts/dev.sh check` locally (docs check, UI wording guard, `oxlint`, `tsc -b`, `vite build`, crate isolation guard, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo nextest run --workspace --locked`); PR CI additionally runs `cargo fmt --all --check`, Linux/Windows workspace tests, and a macOS cross-check.
 
-Build the desktop frontend once (`cd apps/desktop-ui && npm ci && npm run build`), then launch the desktop app with `cargo run --locked -p zenpie -- --gui`, or run the pure-Rust headless gateway without Node/WebView dependencies via `cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve`.
+For isolated local development (ports `4625/4626` under `/tmp/zenpie-lab/dev`), run `make dev`. Or build the desktop frontend once (`cd apps/desktop-ui && npm ci && npm run build`), then start the headless gateway via `cargo run --locked -p zenpie-gateway --bin zenpie -- --home target/dev-gateway serve` and launch the desktop window via `cargo run --locked -p zenpie-gui --bin zenpie-gui -- --home target/dev-gateway` (or `--tray` for the native menu bar).
 
 ## License
 

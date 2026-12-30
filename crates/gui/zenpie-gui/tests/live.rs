@@ -1375,3 +1375,170 @@ fn remote_node_quotas_do_not_overwrite_local_vendor_quotas() {
     let tray = TraySummary::from_snapshot_with_range(&snap, UsageRange::Today);
     assert!(tray.vendors.iter().any(|v| v.name.contains("Mac Studio")));
 }
+
+#[test]
+fn project_ota_does_not_fake_gateway_version_when_uninstalled_and_keeps_component_states() {
+    use zenpie_gui::snapshot::UiSnapshot;
+    use zenpie_gui_model::session::{InstanceConnectionState, OtaSnapshot};
+    use zenpie_x::ota::{OtaStatus, ReleaseOffer, UpdatePreferences, UpdateState};
+
+    let mut live = live();
+    live.receive(Update::LocalServiceState {
+        state: InstanceConnectionState::NotInstalled,
+        version: None,
+    });
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    assert!(snap.ota.gateway.current_version.is_empty());
+    assert!(!snap.ota.gui.current_version.is_empty());
+
+    // When both components have independent states/versions, both are preserved faithfully.
+    live.receive(Update::LocalServiceState {
+        state: InstanceConnectionState::Running,
+        version: Some("0.3.9".into()),
+    });
+    live.receive(Update::GuiOta(OtaSnapshot {
+        prefs: UpdatePreferences::default(),
+        state: UpdateState::UpToDate,
+        status: OtaStatus::default(),
+        topbar_hint: None,
+        auto_disabled: false,
+    }));
+    live.receive(Update::GatewayOta(OtaSnapshot {
+        prefs: UpdatePreferences::default(),
+        state: UpdateState::Available(ReleaseOffer {
+            version: "0.4.0-rc.12".into(),
+            tag: "v0.4.0-rc.12".into(),
+            asset_name: "zenpie-gateway-v0.4.0-rc.12-aarch64-apple-darwin.zip".into(),
+            download_url: "https://example.com/gw.zip".into(),
+            checksum_url: "https://example.com/gw.zip.sha256".into(),
+            notes_url: Some("https://example.com/releases/v0.4.0-rc.12".into()),
+            release_notes: None,
+            is_zip: true,
+            is_prerelease: true,
+        }),
+        status: OtaStatus::default(),
+        topbar_hint: None,
+        auto_disabled: false,
+    }));
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    assert_eq!(snap.ota.gateway.current_version, "0.3.9");
+    assert_eq!(snap.ota.gui.state, "up_to_date");
+    assert_eq!(snap.ota.gateway.state, "available");
+    assert_eq!(snap.ota.state, "available");
+    assert_eq!(snap.ota.available_version.as_deref(), Some("0.4.0-rc.12"));
+}
+
+#[test]
+fn workspace_switch_clears_quotas_and_gateway_ota_and_filters_active_remote_node() {
+    use zenpie_api::{
+        NetworkZone, ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot,
+        ProviderQuotaStatus, ProviderQuotaWindow, RemoteQuotaNodeStatus,
+    };
+    use zenpie_gui::snapshot::UiSnapshot;
+    use zenpie_gui_model::session::{OtaSnapshot, WorkspaceServerSummary, WorkspaceTarget};
+    use zenpie_x::ota::{OtaStatus, UpdatePreferences, UpdateState};
+
+    let mut live = live();
+    live.receive(Update::GatewayOta(OtaSnapshot {
+        prefs: UpdatePreferences::default(),
+        state: UpdateState::UpToDate,
+        status: OtaStatus::default(),
+        topbar_hint: None,
+        auto_disabled: false,
+    }));
+    live.receive(Update::ProviderQuotas(ProviderQuotaResponse {
+        fetched_at: 100,
+        entries: vec![ProviderQuotaEntry {
+            plugin_id: "provider-anthropic".into(),
+            provider_id: "anthropic".into(),
+            label: "Anthropic".into(),
+            status: ProviderQuotaStatus::Ok,
+            node_id: Some("mac-studio".into()),
+            node_name: Some("Mac Studio".into()),
+            node_zone: Some(NetworkZone::Intranet),
+            quota: Some(ProviderQuotaSnapshot {
+                windows: vec![ProviderQuotaWindow {
+                    name: "5h".into(),
+                    usage_percent: Some(40.0),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        remote_nodes: vec![RemoteQuotaNodeStatus {
+            node_id: "mac-studio".into(),
+            node_name: "Mac Studio".into(),
+            zone: NetworkZone::Intranet,
+            reachable: true,
+            fetched_at: 100,
+            error: None,
+        }],
+    }));
+
+    // Switching workspace to remote node clears stale quotas, remote_quota_nodes, and gateway_ota.
+    live.receive(Update::WorkspaceState {
+        active: WorkspaceTarget::Remote("mac-studio".into()),
+        local_inference_url: "http://127.0.0.1:3625".into(),
+        servers: vec![WorkspaceServerSummary {
+            id: "mac-studio".into(),
+            name: "Mac Studio".into(),
+            zone: NetworkZone::Intranet,
+            env: None,
+            inference_url: "http://192.168.1.10:3625".into(),
+            admin_url: Some("http://192.168.1.10:3626".into()),
+            manageable: true,
+            online: Some(true),
+            latency_ms: Some(12),
+            version: Some("0.4.0-rc.11".into()),
+            last_error: None,
+        }],
+    });
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    assert!(snap.remote_quotas.is_empty());
+    assert!(snap.remote_quota_nodes.is_empty());
+    assert_eq!(snap.ota.gateway.state, "idle");
+    assert_eq!(snap.ota.gateway.current_version, "0.4.0-rc.11");
+
+    // ProviderQuotaEntryUpdated upserts entries, and entries for the active remote node are filtered out.
+    live.receive(Update::ProviderQuotaEntryUpdated(ProviderQuotaEntry {
+        plugin_id: "provider-anthropic".into(),
+        provider_id: "anthropic".into(),
+        label: "Anthropic".into(),
+        status: ProviderQuotaStatus::Ok,
+        node_id: Some("mac-studio".into()),
+        node_name: Some("Mac Studio".into()),
+        node_zone: Some(NetworkZone::Intranet),
+        quota: Some(ProviderQuotaSnapshot {
+            windows: vec![ProviderQuotaWindow {
+                name: "5h".into(),
+                usage_percent: Some(55.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    live.receive(Update::ProviderQuotaEntryUpdated(ProviderQuotaEntry {
+        plugin_id: "provider-openai".into(),
+        provider_id: "openai".into(),
+        label: "OpenAI".into(),
+        status: ProviderQuotaStatus::Ok,
+        node_id: Some("gpu-box".into()),
+        node_name: Some("GPU Box".into()),
+        node_zone: Some(NetworkZone::Intranet),
+        quota: Some(ProviderQuotaSnapshot {
+            windows: vec![ProviderQuotaWindow {
+                name: "5h".into(),
+                usage_percent: Some(30.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    assert_eq!(snap.remote_quotas.len(), 1);
+    assert_eq!(snap.remote_quotas[0].node_id, "gpu-box");
+    assert_eq!(snap.remote_quotas[0].quota.used, Some(30.0));
+}

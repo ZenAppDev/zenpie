@@ -809,7 +809,7 @@ pub fn project_workspace(live: &Live) -> UiWorkspaceState {
     let local_gateway = match &live.local_gateway {
         LocalGatewayAvailability::Available(loc) => UiLocalGatewayState {
             status: "available",
-            path: Some(loc.path.display().to_string()),
+            path: (!loc.path.as_os_str().is_empty()).then(|| loc.path.display().to_string()),
             error: None,
         },
         LocalGatewayAvailability::NotInstalled => UiLocalGatewayState {
@@ -934,10 +934,15 @@ fn ota_state_priority(state: &str) -> u8 {
 
 pub fn project_ota(live: &Live) -> UiOtaState {
     let gui_version = env!("CARGO_PKG_VERSION").to_string();
-    let gw_version = live
-        .service_version
-        .clone()
-        .unwrap_or_else(|| gui_version.clone());
+    let gw_version = match &live.workspace_active {
+        WorkspaceTarget::Local => live.service_version.clone().unwrap_or_default(),
+        WorkspaceTarget::Remote(id) => live
+            .workspace_servers
+            .iter()
+            .find(|s| s.id == *id)
+            .and_then(|s| s.version.clone())
+            .unwrap_or_default(),
+    };
     let gui = project_ota_component(gui_version.clone(), live.gui_ota.as_ref());
     let gateway = project_ota_component(gw_version, live.gateway_ota.as_ref());
     let primary = if ota_state_priority(gateway.state) > ota_state_priority(gui.state) {
@@ -950,7 +955,11 @@ pub fn project_ota(live: &Live) -> UiOtaState {
         state: primary.state,
         available_version: primary.available_version.clone(),
         ready_version: primary.ready_version.clone(),
-        notes_url: primary.notes_url.clone(),
+        notes_url: primary
+            .notes_url
+            .clone()
+            .or_else(|| gui.notes_url.clone())
+            .or_else(|| gateway.notes_url.clone()),
         error: primary.error.clone(),
         auto_disabled: gui.auto_disabled && gateway.auto_disabled,
         downloaded_bytes: primary.downloaded_bytes,

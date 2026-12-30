@@ -36,7 +36,10 @@ use super::{
 use crate::client::{AdminClient, ClientError, EventStream};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, FederationError, parse_pairing_uri};
-use crate::local_gateway::{LocalGatewayAvailability, LocalGatewayLocator, inspect_gateway_cli};
+use crate::local_gateway::{
+    LocalGatewayAvailability, LocalGatewayLocation, LocalGatewayLocator, LocalGatewaySource,
+    inspect_gateway_cli,
+};
 use crate::matrix::Matrix;
 use crate::oauth_loopback::OAuthLoopbackManager;
 use crate::plugins::PluginCenter;
@@ -453,12 +456,11 @@ async fn try_boot_local_gateway(
         }
     }
     if let Ok(Some(ctl)) = DaemonCtl::attach_running(dirs).await {
-        return (
-            LocalGatewayAvailability::NotInstalled,
-            Some(ctl),
-            InstanceConnectionState::Running,
-            None,
-        );
+        let avail = LocalGatewayAvailability::Available(LocalGatewayLocation {
+            path: ctl.bin_path().to_path_buf(),
+            source: LocalGatewaySource::Attached,
+        });
+        return (avail, Some(ctl), InstanceConnectionState::Running, None);
     }
     (
         LocalGatewayAvailability::NotInstalled,

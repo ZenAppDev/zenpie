@@ -164,7 +164,9 @@ impl Live {
         match update {
             Update::LocalServiceState { state, version } => {
                 self.service = state;
-                if version.is_some() {
+                if state == InstanceConnectionState::NotInstalled {
+                    self.service_version = None;
+                } else if version.is_some() {
                     self.service_version = version;
                 }
             }
@@ -209,9 +211,15 @@ impl Live {
                 local_inference_url,
                 servers,
             } => {
+                let changed = self.workspace_active != active;
                 self.workspace_active = active;
                 self.workspace_local_url = local_inference_url;
                 self.workspace_servers = servers;
+                if changed {
+                    self.quotas.clear();
+                    self.remote_quota_nodes.clear();
+                    self.gateway_ota = None;
+                }
             }
             Update::RemoteProbeTesting(testing) => self.remote_probe_testing = testing,
             Update::RemoteProbeResult(res) => {
@@ -242,6 +250,25 @@ impl Live {
             Update::ProviderQuotas(all) => {
                 self.quotas = all.entries;
                 self.remote_quota_nodes = all.remote_nodes;
+            }
+            Update::ProviderQuotaEntryUpdated(entry) => {
+                if let Some(existing) = self.quotas.iter_mut().find(|e| {
+                    e.node_id == entry.node_id
+                        && e.plugin_id == entry.plugin_id
+                        && e.provider_id == entry.provider_id
+                }) {
+                    *existing = entry;
+                } else {
+                    self.quotas.push(entry);
+                    self.quotas.sort_by(|a, b| {
+                        a.node_id
+                            .is_some()
+                            .cmp(&b.node_id.is_some())
+                            .then_with(|| a.node_id.cmp(&b.node_id))
+                            .then_with(|| a.plugin_id.cmp(&b.plugin_id))
+                            .then_with(|| a.provider_id.cmp(&b.provider_id))
+                    });
+                }
             }
             Update::ProviderStdSettings(addresses) => {
                 self.addresses = addresses;

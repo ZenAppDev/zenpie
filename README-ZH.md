@@ -23,17 +23,17 @@
 
 ### 安装 ZenPie
 
-**Windows** 与 **macOS** 只提供一个 `zenpie` 程序，按三种独立进程模式运行：`zenpie serve` 纯无头后台运行网关与插件；`zenpie --tray` 常驻系统托盘图标与按需浮窗（macOS 仅菜单栏图标，不占 Dock）；`zenpie --gui` 运行主界面并连接本地网关，关闭窗口即保存当前页与窗口位置并退出主界面进程，释放内存与显存，托盘和网关继续在后台常驻。
+**macOS**、**Windows** 与 **Linux** 采用双二进制分离架构：`zenpie`（`zenpie-gateway`）是纯 Rust 无头网关与命令行程序（`zenpie serve`），`zenpie-gui` 是独立桌面宿主，按两种进程模式运行——`zenpie-gui --tray` 常驻原生菜单栏/系统托盘（macOS 仅菜单栏图标，不占 Dock），`zenpie-gui` 按需启动主窗口（关闭窗口即提交待执行操作并退出主界面进程，彻底回收 WebView 内存，托盘与网关继续在后台运行）。
 
-**Linux** 同时提供静态链接的 musl 无头单二进制归档（`x86_64-unknown-linux-musl` 与 `aarch64-unknown-linux-musl`，包含命令行与 `zenpie serve`，无 X11/Wayland 与 glibc 版本依赖）以及官方多架构 Docker 镜像 `ghcr.io/zenappdev/zenpie`（支持 `linux/amd64` 与 `linux/arm64`）。
+桌面端安装包默认同时内置 `zenpie-gui` 与 `zenpie`；同时提供独立的无头网关归档（`zenpie-gateway`，Linux 版为静态链接 musl 二进制，无 X11/Wayland 与 glibc 版本依赖）以及官方多架构 Docker 镜像 `ghcr.io/zenappdev/zenpie`（支持 `linux/amd64` 与 `linux/arm64`）。
 
 [官方网站](https://zenappdev.com/) · [GitHub 发布页](https://github.com/ZenAppDev/zenpie/releases)
 
-| 平台 | 安装包 / 镜像 | 怎么装、怎么开 |
-| --- | --- | --- |
-| **macOS**（Apple 芯片） | `zenpie-v<ver>-aarch64-apple-darwin.dmg`<br>`zenpie-v<ver>-aarch64-apple-darwin.tar.gz` | **桌面端 + 命令行。** 把 `ZenPie.app` 拖进「应用程序」再打开，它会自动设好 `ZENPIE_GUI=1`。也可以在终端运行 `./zenpie --gui` 或 `./zenpie serve`。 |
-| **Windows**（x64 或 ARM64） | `zenpie-v<ver>-*-pc-windows-msvc.zip` | **桌面端 + 命令行。** 解压后双击 `zenpie.exe`，或运行 `.\zenpie.exe --gui`。发布版首次打开会自动安装到 `%USERPROFILE%\.zenpie\bin\zenpie.exe`，并创建桌面与开始菜单快捷方式。设置 `ZENPIE_NO_INSTALL=1` 可开启便携模式。 |
-| **Linux**（x64 或 ARM64） | `zenpie-v<ver>-*-unknown-linux-musl.tar.gz`<br>`ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | **无头服务器 + 命令行。** 解压静态 musl 归档后运行 `./zenpie serve --headless`（支持 `./zenpie update apply --yes` 与空闲自动更新），或直接用 Docker 运行，不需要 X11 或 Wayland。用 `zenpie://connect?...` 配对码连到 Windows 或 macOS 桌面端。 |
+| 平台 | 桌面端一体包（含网关） | 独立无头网关 / 镜像 | 怎么装、怎么开 |
+| --- | --- | --- | --- |
+| **macOS**（Apple 芯片） | `zenpie-desktop-v<ver>-aarch64-apple-darwin.dmg` | `zenpie-gateway-v<ver>-aarch64-apple-darwin.zip` | 把 `ZenPie.app` 拖进「应用程序」再打开（已内置 `zenpie-gui` 与 `zenpie`）。也可在终端运行 `zenpie-gui`、`zenpie-gui --tray` 或 `zenpie serve`。 |
+| **Windows**（x64 或 ARM64） | `zenpie-desktop-v<ver>-*-pc-windows-msvc-setup.exe` | `zenpie-gateway-v<ver>-*-pc-windows-msvc.zip` | 运行 NSIS 安装程序（同时安装 `zenpie-gui.exe` 与 `zenpie.exe` 并创建快捷方式），或解压网关 ZIP 后运行 `.\zenpie.exe serve`。 |
+| **Linux**（x64 或 ARM64） | `zenpie-desktop-v<ver>-*-unknown-linux-gnu.deb`<br>`zenpie-desktop-v<ver>-*-unknown-linux-gnu.rpm` | `zenpie-gateway-v<ver>-*-unknown-linux-musl.zip`<br>`ghcr.io/zenappdev/zenpie:latest` | 安装 `.deb` / `.rpm` 桌面端包后运行 `zenpie-gui`，或解压静态 musl 网关 ZIP 运行 `./zenpie serve --headless`（或直接用 Docker 运行）。通过 `zenpie://connect?...` 配对码连到任意桌面端。 |
 
 ### 接入第一款 AI 工具
 
@@ -84,20 +84,20 @@ zenpie key rotate <key-id>
 
 | 运行模式 | 职责范围 |
 | --- | --- |
-| **`zenpie --tray`**（`zenpie-desktop`） | 独立常驻托盘进程：只运行原生托盘图标与按需弹出的浮窗/快捷菜单，确保本地 `zenpie serve` 网关运行并处理托盘侧更新；开机自启注册为 `--tray`；点击浮窗入口时拉起或聚焦独立 `zenpie --gui` 进程。macOS 下为 Accessory 模式（仅菜单栏，不占 Dock）。 |
-| **`zenpie --gui`**（`zenpie-desktop`） | 独立 Tauri 2 主界面进程（macOS Regular 模式，打开时显示 Dock 图标）：由 Rust 侧 `AppActor` 与 `UiSnapshot` 托管业务状态、8 秒撤销定时与密钥脱敏，调用 `zenpie-agent` 管理本机技能与配置无损差异写入，承载 6 个管理页面（**Agent、供应商、工具、实时、用量、设置**）并连接本地 `zenpie serve`（未运行时自动拉起）。关闭主窗口先同步提交待执行删除再退出进程，彻底回收 WebKit XPC 辅助进程，不停止托盘和网关。 |
-| **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 推理接口与 `/mcp`，在 `:3626` 提供带密钥鉴权的管理接口。宿主只保留底层基础能力：动态协议表、`{provider}/{model}` 直连、基于 `enc:v1:` 加密的供应商密钥池，以及同格式零改写透传。路由选路、协议转换、模型目录补全、用量记录与同步合并规划均交由插件承担。 |
+| **`zenpie-gui --tray`**（`zenpie-gui`） | 独立常驻托盘进程：只运行原生托盘图标与按需弹出的浮窗/快捷菜单，确保本地 `zenpie serve` 网关运行并处理托盘侧更新；开机自启注册为 `--tray`；点击浮窗入口时拉起或聚焦独立 `zenpie-gui` 主界面进程。macOS 下为 Accessory 模式（`ZenPieTray.app`，仅菜单栏，不占 Dock）。 |
+| **`zenpie-gui`**（`zenpie-gui`） | 独立 Tauri 2 主界面进程（macOS Regular 模式，打开时显示 Dock 图标）：由 Rust 侧 `AppActor` 与 `UiSnapshot` 托管业务状态、8 秒撤销定时与密钥脱敏，仅通过 `zenpie-client` 与本地或远程网关通信，承载 6 个管理页面（**Agent、供应商、工具、实时、用量、设置**）并自动连接本地 `zenpie serve`（未运行时自动拉起）。关闭主窗口先同步提交待执行删除再退出进程，彻底回收 WebKit XPC 辅助进程，不停止托盘和网关。 |
+| **`zenpie serve`**（`zenpie-gateway`） | 纯 Rust 无头网关与命令行程序（零 GUI/WebView 依赖）：在 `:3625` 提供 AI 推理接口与 `/mcp`，在 `:3626` 提供带密钥鉴权的管理接口，负责本机技能库与配置无损差异写入备份，并在 `wasmi` 沙箱中运行各类插件。宿主只保留底层基础能力：动态协议表、`{provider}/{model}` 直连、基于 `enc:v1:` 加密的供应商密钥池，以及同格式零改写透传。 |
 
 ## 插件生态
 
 - **已安装、插件市场与权限变更确认。** 提供**已安装**与**插件市场**两个视图，按**全部**、**核心组件**、**模型供应商**、**AI 工具**、**实用工具**、**请求处理**和**用量统计**七类筛选。每次安装以及每次新增权限，都需要核对取自插件源码的 SHA-256 摘要并逐项确认。[官方插件仓库](https://github.com/ZenAppDev/zenpie-plugins)
-- **Wasm 沙箱与声明式界面契约。** 可执行插件编译为 `.wasm` 文件，在 `wasmi` 沙箱中运行。插件不自带任意界面代码，而是通过 `zenpie-decl` 契约（[`crates/zenpie-decl/src/lib.rs`](crates/zenpie-decl/src/lib.rs)）声明设置字段、快捷动作与状态条目，由桌面端统一原生绘制。[变更日志](CHANGELOG.md)
+- **Wasm 沙箱与声明式界面契约。** 可执行插件编译为 `.wasm` 文件，在 `wasmi` 沙箱中运行。插件不自带任意界面代码，而是通过 `zenpie-decl` 契约（[`crates/shared/zenpie-decl/src/lib.rs`](crates/shared/zenpie-decl/src/lib.rs)）声明设置字段、快捷动作与状态条目，由桌面端统一原生绘制。[变更日志](CHANGELOG.md)
 
 ## 开发指引
 
-通过 `rustup` 安装 Rust `stable`（`1.100.1+`）并安装 Node.js `22+`（用于构建 `apps/desktop-ui`）。本地快环检查运行 `./scripts/dev.sh check`（文案词表校验、`oxlint`、`tsc -b`、`vite build`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 与全 workspace `cargo nextest`）；PR CI 额外执行 `cargo fmt --all --check`、Linux/Windows 全量测试及 macOS 交叉检查。
+通过 `rustup` 安装 Rust `stable`（`1.100.1+`）并安装 Node.js `22+`（用于构建 `apps/desktop-ui`）。本地快环检查运行 `./scripts/dev.sh check`（文档链路检查、文案词表校验、`oxlint`、`tsc -b`、`vite build`、双二进制依赖隔离守卫、`cargo clippy --workspace --all-targets --locked -- -D warnings` 与全 workspace `cargo nextest`）；PR CI 额外执行 `cargo fmt --all --check`、Linux/Windows 全量测试及 macOS 交叉检查。
 
-首次启动桌面端前先构建前端产物（`cd apps/desktop-ui && npm ci && npm run build`），再运行 `cargo run --locked -p zenpie -- --gui`；仅启动无头后台服务（零 Node/WebView 依赖）运行 `cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve`。
+本地隔离开发（使用 `/tmp/zenpie-lab/dev` 与 `4625/4626` 隔离端口）直接运行 `make dev`。也可手动先构建前端产物（`cd apps/desktop-ui && npm ci && npm run build`），再分别启动无头网关 `cargo run --locked -p zenpie-gateway --bin zenpie -- --home target/dev-gateway serve` 与桌面端主窗口 `cargo run --locked -p zenpie-gui --bin zenpie-gui -- --home target/dev-gateway`（加 `--tray` 启动原生菜单栏）。
 
 ## 许可证
 

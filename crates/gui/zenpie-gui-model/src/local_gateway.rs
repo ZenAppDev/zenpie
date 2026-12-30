@@ -15,6 +15,7 @@ pub enum LocalGatewaySource {
     Sibling,
     HomeBin,
     Path,
+    Attached,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +179,17 @@ impl LocalGatewayLocator {
     }
 }
 
+pub fn resolve_install_channel(
+    prefs_channel: UpdateChannel,
+    current_version: &str,
+) -> UpdateChannel {
+    if SemVer::parse(current_version).is_some_and(|v| v.is_prerelease()) {
+        UpdateChannel::Prerelease
+    } else {
+        prefs_channel
+    }
+}
+
 pub async fn install_local_gateway(
     dirs: &Dirs,
     channel: UpdateChannel,
@@ -219,4 +231,33 @@ pub fn uninstall_gateway_cli(
 ) -> Result<CliInstallInfoDto, String> {
     let target = LocalGatewayLocator::locate(dirs, explicit).map(|l| l.path);
     zenpie_x::cli_install::uninstall(zenpie_x::cli_install::GATEWAY_CLI_NAME, target.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_install_channel_uses_prerelease_for_rc_builds() {
+        assert_eq!(
+            resolve_install_channel(UpdateChannel::Stable, "0.4.0-rc.1"),
+            UpdateChannel::Prerelease
+        );
+        assert_eq!(
+            resolve_install_channel(UpdateChannel::Prerelease, "0.4.0-rc.1"),
+            UpdateChannel::Prerelease
+        );
+    }
+
+    #[test]
+    fn resolve_install_channel_respects_prefs_for_stable_builds() {
+        assert_eq!(
+            resolve_install_channel(UpdateChannel::Stable, "0.4.0"),
+            UpdateChannel::Stable
+        );
+        assert_eq!(
+            resolve_install_channel(UpdateChannel::Prerelease, "0.4.0"),
+            UpdateChannel::Prerelease
+        );
+    }
 }

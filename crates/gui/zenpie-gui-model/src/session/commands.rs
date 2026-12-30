@@ -26,7 +26,9 @@ use super::views::{
 use super::worker::{ActiveGateway, BgWorkerMsg, WorkspaceRuntime};
 use super::{Command, ConnectRemoteRequest, InstanceConnectionState, Update, WorkspaceTarget};
 use crate::federation::{DesktopNodeStore, parse_pairing_uri};
-use crate::local_gateway::{LocalGatewayAvailability, install_local_gateway};
+use crate::local_gateway::{
+    LocalGatewayAvailability, install_local_gateway, resolve_install_channel,
+};
 use crate::plugins::{LocalPluginsSnapshot, dialog_allows_safe_auto_update};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,7 +338,10 @@ pub async fn dispatch_command(
             rt.emit_workspace_state(tx);
             send_notice(tx, "正在下载并安装本地 ZenPie 服务…");
             let dirs = rt.dirs.clone();
-            let channel = rt.gui_ota.snapshot().prefs.channel;
+            let channel = resolve_install_channel(
+                rt.gui_ota.snapshot().prefs.channel,
+                env!("CARGO_PKG_VERSION"),
+            );
             let bg_tx = rt.bg_tx.clone();
             tokio::spawn(async move {
                 let res = install_local_gateway(&dirs, channel).await;

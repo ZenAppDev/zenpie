@@ -32,6 +32,9 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 let stdio_mcp = s.allow_stdio_mcp;
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("pid".into(), json!(std::process::id()));
+                    if let Ok(exe) = std::env::current_exe() {
+                        obj.insert("exe".into(), json!(exe.display().to_string()));
+                    }
                     obj.insert("headless".into(), json!(headless));
                     obj.insert("allow_stdio_mcp".into(), json!(stdio_mcp));
                 }
