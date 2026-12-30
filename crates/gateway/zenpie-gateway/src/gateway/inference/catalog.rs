@@ -35,6 +35,7 @@ use crate::gateway::{Json, Query, Shared};
 #[derive(Debug, Clone)]
 struct LocalModelEntry {
     id: String,
+    display_name: Option<String>,
     protocols: Vec<String>,
     allow_protocol_translation: bool,
     providers: Vec<ModelProviderOrigin>,
@@ -297,6 +298,12 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 extract_raw_origins(m, exact_route.as_deref(), id);
 
             let mut enabled_providers = Vec::new();
+            let mut merged_display_name: Option<String> = exact_route
+                .as_ref()
+                .and_then(|r| r.display_name.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             let mut merged_limit = None;
             let mut merged_efforts = Vec::new();
             let mut default_effort = None;
@@ -349,6 +356,16 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                         .or_else(|| provider_only_labels.get(o.provider.as_str()))
                         .copied()
                         .unwrap_or(&o.provider);
+                    if merged_display_name.is_none()
+                        && let Some(meta) =
+                            model_meta.get(&(eff_plugin, o.provider.as_str(), o.up_model.as_str()))
+                    {
+                        let title =
+                            zenpie_api::model_names::agent_title(&o.up_model, Some(meta), label);
+                        if !title.trim().is_empty() && title != id {
+                            merged_display_name = Some(title);
+                        }
+                    }
                     push_unique_origin(&mut enabled_providers, eff_plugin, &o.provider, label);
                 }
                 if enabled_providers.is_empty() && !has_peer_candidates {
@@ -445,6 +462,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             if seen_ids.insert(id.to_string()) {
                 out.push(LocalModelEntry {
                     id: id.to_string(),
+                    display_name: merged_display_name,
                     protocols,
                     allow_protocol_translation,
                     providers: enabled_providers,
@@ -482,8 +500,11 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 protocols.push("openai_chat".to_string());
             }
             let pure = is_pure_passthrough_slice(&protocols);
+            let title = zenpie_api::model_names::agent_title(&item.id, Some(item), label);
+            let display_name = (!title.trim().is_empty() && title != qualified).then_some(title);
             out.push(LocalModelEntry {
                 id: qualified,
+                display_name,
                 protocols,
                 allow_protocol_translation: !pure,
                 providers: vec![ModelProviderOrigin {
@@ -742,6 +763,7 @@ pub(super) async fn federation_catalog(
         .into_iter()
         .map(|m| FederationModel {
             id: m.id,
+            display_name: m.display_name,
             protocols: m.protocols,
             health: "healthy".into(),
             upstream_summary: None,
@@ -1196,6 +1218,7 @@ pub(crate) async fn detailed_models_for_admin(
         if seen.insert(m.id.clone()) {
             out.push(zenpie_api::InferenceModelItem {
                 id: m.id,
+                display_name: m.display_name,
                 owned_by,
                 zone: Some(local_zone.as_str().to_string()),
                 env: cfg.env.clone(),
@@ -1239,6 +1262,7 @@ pub(crate) async fn detailed_models_for_admin(
             });
             out.push(zenpie_api::InferenceModelItem {
                 id: qualified,
+                display_name: m.display_name.clone(),
                 owned_by: owner.clone(),
                 zone: Some(peer.zone.as_str().to_string()),
                 env: peer.env.clone(),

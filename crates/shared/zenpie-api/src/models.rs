@@ -476,6 +476,8 @@ pub struct ModelProviderOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct InferenceModelItem {
     pub id: String,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub display_name: Option<String>,
     #[deser(default)]
     pub owned_by: String,
     #[deser(default, skip_serializing_if = Option::is_none)]

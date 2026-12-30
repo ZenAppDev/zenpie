@@ -484,6 +484,7 @@ mod tests {
     fn peer_model(id: &str) -> InferenceModelItem {
         InferenceModelItem {
             id: id.into(),
+            display_name: None,
             owned_by: "peer:vm-us-0-5".into(),
             zone: Some("external".into()),
             env: None,

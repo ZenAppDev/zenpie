@@ -738,7 +738,13 @@ fn project_direct_models(live: &Live) -> Vec<UiDirectModel> {
                 continue;
             }
             let bare = bare_id(&id, &vendor_id);
-            let name = agent_title(bare, None, &vendor_name);
+            let name = m
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| agent_title(bare, None, &vendor_name));
             let enabled = !disabled.is_some_and(|set| set.contains(&id));
             out.push(UiDirectModel {
                 id,
@@ -1330,6 +1336,7 @@ mod tests {
             model_count: 1,
             models: vec![FederationModel {
                 id: "kimi-cn/kimi-k2.5".into(),
+                display_name: Some("Kimi K2.5".into()),
                 protocols: vec!["openai_chat".into()],
                 health: "healthy".into(),
                 upstream_summary: None,
@@ -1357,6 +1364,7 @@ mod tests {
         assert!(!router.direct_models[0].is_peer);
 
         assert_eq!(router.direct_models[1].id, "vm-us-0-5/kimi-cn/kimi-k2.5");
+        assert_eq!(router.direct_models[1].name, "Kimi K2.5");
         assert!(router.direct_models[1].enabled);
         assert!(router.direct_models[1].is_peer);
     }

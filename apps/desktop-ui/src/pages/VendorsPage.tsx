@@ -56,8 +56,12 @@ function vendorState(row: UiVendorRow, t: TranslateFn, plural: PluralFn): { text
 }
 
 function candidateVendorHint(model: string, provider: string | null): string {
-  if (provider) return provider;
-  return model.includes('/') ? model.split('/')[0]! : model;
+  if (provider && !provider.startsWith('peer:')) return provider;
+  if (provider?.startsWith('peer:')) {
+    const peerPrefix = `${provider.slice('peer:'.length)}/`;
+    return model.startsWith(peerPrefix) ? model.slice(peerPrefix.length) : model;
+  }
+  return model;
 }
 
 interface CandidateOption {
@@ -812,7 +816,7 @@ function RoutesPanel({
                             className={`flex min-w-0 items-center gap-2.5 ${model.enabled ? '' : 'opacity-60'}`}
                           >
                             <BrandLogo
-                              hint={candidateVendorHint(model.id, model.isPeer ? null : model.vendorId)}
+                              hint={candidateVendorHint(model.id, model.vendorId)}
                               w={15}
                               marks={snapshot.marks}
                             />

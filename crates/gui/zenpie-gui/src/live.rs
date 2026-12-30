@@ -759,9 +759,16 @@ impl Live {
                     .filter(|p| p.provider_id == vendor.id)
                     .flat_map(|p| &p.models)
                     .find(|i| i.id.trim() == bare);
+                let name = m
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| agent_title(bare, item, &vendor.name));
                 Choice {
                     id: m.id.clone(),
-                    name: agent_title(bare, item, &vendor.name),
+                    name,
                     context: m.limit.as_ref().and_then(|l| l.context),
                     sees_images: item
                         .and_then(|i| cap_images(&i.capabilities))
