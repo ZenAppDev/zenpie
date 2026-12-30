@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
 ### Added
 
 - 桌面端左侧栏顶部显示应用名称 `ZenPie` 与当前版本号（同步更新 Windows 托盘悬浮提示），并在 Agent 列表与配置抽屉中支持隐藏/恢复未接管或待添加的 Agent（持久化至 `desktop.json` 的 `hidden_agents`）。
@@ -703,7 +705,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.8...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.4.0
 [0.2.8]: https://github.com/ZenAppDev/zenpie/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/ZenAppDev/zenpie/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/ZenAppDev/zenpie/compare/v0.2.5...v0.2.6
