@@ -28,6 +28,7 @@ struct CliArgs {
     trace: Option<String>,
     page: Option<String>,
     theme: Option<String>,
+    lang: Option<String>,
     exit_after_ms: Option<u64>,
 }
 
@@ -52,6 +53,8 @@ Options:\n\
   --agent <ID>             Focus specific agent on startup\n\
   --trace <ID>             Focus specific request trace on startup\n\
   --theme <light|dark>     Override initial theme\n\
+  --lang <system|zh-CN|en-US>\n\
+                           Override display language\n\
   --exit-after-ms <MS>     Exit automatically after delay\n\
   -h, --help               Print help\n\
   -V, --version            Print version\n";
@@ -130,6 +133,14 @@ fn parse_cli(raw: &[OsString]) -> Result<ParseOutcome, String> {
             "--trace" => cli.trace = Some(take_val(&args, &mut idx, f, v)?),
             "--page" => cli.page = Some(take_val(&args, &mut idx, f, v)?),
             "--theme" => cli.theme = Some(take_val(&args, &mut idx, f, v)?),
+            "--lang" => {
+                let raw = take_val(&args, &mut idx, f, v)?;
+                let pref =
+                    zenpie_gui_model::i18n::LocalePreference::parse(&raw).ok_or_else(|| {
+                        format!("invalid --lang (expected system|zh-CN|en-US): {raw}")
+                    })?;
+                cli.lang = Some(pref.as_key().to_string());
+            }
             "--exit-after-ms" => {
                 cli.exit_after_ms = Some(
                     take_val(&args, &mut idx, f, v)?
@@ -164,6 +175,14 @@ fn apply_standard_unix_path_env() {}
 )]
 fn apply_explicit_home_env(home: &std::path::Path) {
     unsafe { std::env::set_var("ZENPIE_HOME", home) };
+}
+
+#[expect(
+    unsafe_code,
+    reason = "Sync explicit --lang to ZENPIE_LANG before spawning background threads or tray helper"
+)]
+fn apply_explicit_lang_env(lang: &str) {
+    unsafe { std::env::set_var("ZENPIE_LANG", lang) };
 }
 
 fn run_gui_ota_apply(apply: &zenpie_x::ota::replace::ApplyArgs) -> ExitCode {
@@ -226,6 +245,10 @@ fn main() -> ExitCode {
     if let Some(ref home) = parsed.home {
         apply_explicit_home_env(home);
     }
+    if let Some(ref lang) = parsed.lang {
+        apply_explicit_lang_env(lang);
+        zenpie_gui::locale::set_cli_lang_override(Some(lang));
+    }
     apply_standard_unix_path_env();
 
     #[cfg(target_os = "macos")]
@@ -257,6 +280,9 @@ fn main() -> ExitCode {
                     if let Some(ref home) = parsed.home {
                         cmd.arg("--home").arg(home);
                     }
+                    if let Some(ref lang) = parsed.lang {
+                        cmd.arg("--lang").arg(lang);
+                    }
                 })
                 .is_ok()
             {
@@ -273,6 +299,7 @@ fn main() -> ExitCode {
         agent: parsed.agent,
         trace: parsed.trace,
         theme: parsed.theme,
+        lang: parsed.lang,
         exit_after_ms: parsed.exit_after_ms,
         session: SessionStartOptions {
             gateway_bin: parsed.gateway_bin,

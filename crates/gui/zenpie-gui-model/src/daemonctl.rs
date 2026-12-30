@@ -29,6 +29,7 @@ pub use self::version::{
 };
 use self::version::{evaluate_version_alignment, mark_upgrade_attempted};
 use crate::client::AdminClient;
+use crate::i18n::{HostKey, host_f, host_t};
 
 pub const ADMIN_KEY_FILE: &str = zenpie_x::daemon::LOCAL_ADMIN_KEY_FILE;
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -50,11 +51,11 @@ pub enum DaemonError {
 impl std::fmt::Display for DaemonError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Spawn(v) => write!(f, "无法启动 zenpie 网关：{v}"),
-            Self::NotReady(v) => write!(f, "zenpie 网关未就绪：{v}"),
-            Self::Ipc(v) => write!(f, "本机 IPC 失败：{v}"),
-            Self::Api(v) => write!(f, "管理 API 失败：{v}"),
-            Self::Io(v) => write!(f, "IO 失败：{v}"),
+            Self::Spawn(v) => f.write_str(&host_f(HostKey::DaemonSpawnFailed, &[("detail", v)])),
+            Self::NotReady(v) => f.write_str(&host_f(HostKey::DaemonNotReady, &[("detail", v)])),
+            Self::Ipc(v) => f.write_str(&host_f(HostKey::DaemonIpcFailed, &[("detail", v)])),
+            Self::Api(v) => f.write_str(&host_f(HostKey::DaemonApiFailed, &[("detail", v)])),
+            Self::Io(v) => f.write_str(&host_f(HostKey::DaemonIoFailed, &[("detail", v)])),
         }
     }
 }
@@ -197,7 +198,7 @@ async fn spawn(
         child
             .stdout
             .take()
-            .ok_or_else(|| DaemonError::Spawn("拿不到 stdout".into()))?,
+            .ok_or_else(|| DaemonError::Spawn(host_t(HostKey::DaemonMissingStdout).into()))?,
     )
     .lines();
     let ready = tokio::time::timeout(opts.ready_timeout, async {
@@ -346,10 +347,9 @@ impl DaemonCtl {
             }
         };
         let addr = |k: &str| {
-            status[k]
-                .as_str()
-                .map(str::to_string)
-                .ok_or_else(|| DaemonError::Ipc(format!("status 缺少 {k}")))
+            status[k].as_str().map(str::to_string).ok_or_else(|| {
+                DaemonError::Ipc(host_f(HostKey::DaemonStatusMissingField, &[("field", k)]))
+            })
         };
         let (admin_base, inference) = (
             format!("http://{}", addr("admin_addr")?),
@@ -429,7 +429,9 @@ impl DaemonCtl {
                         wait_for_starting_daemon(&ep, opts.ready_timeout).await,
                         StartingWait::TimedOut
                     ) {
-                        return Err(DaemonError::NotReady("等待已有 zenpie 启动超时".into()));
+                        return Err(DaemonError::NotReady(
+                            host_t(HostKey::DaemonWaitExistingTimeout).into(),
+                        ));
                     }
                 }
                 IpcProbe::Stopping | IpcProbe::Busy => {
@@ -486,7 +488,7 @@ impl DaemonCtl {
                         }
                         SpawnOutcome::TimedOut(tail) => {
                             return Err(DaemonError::NotReady(if tail.trim().is_empty() {
-                                "等待 zenpie 就绪超时".into()
+                                host_t(HostKey::DaemonWaitReadyTimeout).into()
                             } else {
                                 tail
                             }));
@@ -496,7 +498,7 @@ impl DaemonCtl {
             }
         }
         Err(DaemonError::NotReady(
-            "多次重试后仍无法连接或启动本机 zenpie".into(),
+            host_t(HostKey::DaemonRetryExhausted).into(),
         ))
     }
 
@@ -602,7 +604,11 @@ impl DaemonCtl {
                     && let Some(s) = st
                     && !s.success()
                 {
-                    return Err(DaemonError::Spawn(format!("zenpie 网关退出码 {s}")));
+                    let code = s.to_string();
+                    return Err(DaemonError::Spawn(host_f(
+                        HostKey::DaemonExitCode,
+                        &[("code", &code)],
+                    )));
                 }
                 waited_child = true;
             }

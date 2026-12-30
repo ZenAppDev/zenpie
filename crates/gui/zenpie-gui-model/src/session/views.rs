@@ -18,6 +18,7 @@ pub use super::runtime_views::{
 use super::{LiveAgentRow, Update};
 use crate::client::AdminClient;
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore};
+use crate::i18n::{HostKey, host_f, host_t};
 use crate::matrix::{Capability, Matrix, MatrixRow};
 use crate::shell::CapabilityPlugin;
 
@@ -123,7 +124,7 @@ pub async fn snapshot(admin: &AdminClient, matrix: &Matrix) -> Result<Update, St
         && !caps.iter().any(|c| c.slot == "skills")
     {
         caps.push(CapabilityPlugin {
-            label: "技能库".into(),
+            label: host_t(HostKey::MatrixSkills).into(),
             plugin_id: id,
             slot: "skills".into(),
             layout: PageLayout::MasterDetail,
@@ -176,7 +177,7 @@ pub fn read_gui_log_tail(logs_dir: &Path, file: &str, max_lines: usize) -> io::R
     if !is_gui_log_filename(file) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "仅允许读取桌面端日志文件",
+            host_t(HostKey::ViewsGuiLogsOnly),
         ));
     }
     zenpie_x::logging::read_log_tail(logs_dir, Path::new(file), max_lines)
@@ -223,9 +224,21 @@ pub async fn load_gateway_log_files(admin: &AdminClient) -> Vec<LogFileInfo> {
 }
 
 pub fn open_directory_in_explorer(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}：{e}", dir.display()))?;
-    zenpie_x::process::open_path_in_file_manager(dir)
-        .map_err(|e| format!("无法打开目录 {}：{e}", dir.display()))
+    let dir_s = dir.display().to_string();
+    std::fs::create_dir_all(dir).map_err(|e| {
+        let detail = e.to_string();
+        host_f(
+            HostKey::ViewsCreateDirFailed,
+            &[("dir", &dir_s), ("detail", &detail)],
+        )
+    })?;
+    zenpie_x::process::open_path_in_file_manager(dir).map_err(|e| {
+        let detail = e.to_string();
+        host_f(
+            HostKey::ViewsOpenDirFailed,
+            &[("dir", &dir_s), ("detail", &detail)],
+        )
+    })
 }
 
 fn parse_status_view_owned(
@@ -342,29 +355,45 @@ pub fn manual_ota_check_feedback(
     auto_downloading: bool,
 ) -> Option<Update> {
     match state {
-        UpdateState::UpToDate => Some(Update::Notice(format!("{label}已是最新版本"))),
+        UpdateState::UpToDate => Some(Update::Notice(host_f(
+            HostKey::ViewsOtaUpToDate,
+            &[("label", label)],
+        ))),
         UpdateState::Available(offer) => {
             let kind = if offer.is_prerelease {
-                "预发布版本"
+                host_t(HostKey::ViewsOtaPrerelease)
             } else {
-                "新版本"
+                host_t(HostKey::ViewsOtaNewVersion)
             };
-            Some(Update::Notice(if auto_downloading {
-                format!("发现{label}{kind} v{}，正在后台自动下载…", offer.version)
+            let key = if auto_downloading {
+                HostKey::ViewsOtaFoundAutoDownload
             } else {
-                format!("发现{label}{kind} v{}，可前往设置页下载更新", offer.version)
-            }))
+                HostKey::ViewsOtaFoundManual
+            };
+            Some(Update::Notice(host_f(
+                key,
+                &[
+                    ("label", label),
+                    ("kind", kind),
+                    ("version", &offer.version),
+                ],
+            )))
         }
-        UpdateState::Failed(err) => Some(Update::Error(format!("检查{label}更新失败：{err}"))),
-        UpdateState::Ready(prep) => Some(Update::Notice(format!(
-            "{label}更新包 v{} 已校验就绪，点击「立即重启更新」应用",
-            prep.version
+        UpdateState::Failed(err) => Some(Update::Error(host_f(
+            HostKey::ViewsOtaCheckFailed,
+            &[("label", label), ("detail", err)],
         ))),
-        UpdateState::Downloading { version } => {
-            Some(Update::Notice(format!("正在下载并校验{label} v{version}…")))
-        }
-        UpdateState::Applying { version } => Some(Update::Notice(format!(
-            "正在应用{label}更新 v{version}，请稍候…"
+        UpdateState::Ready(prep) => Some(Update::Notice(host_f(
+            HostKey::ViewsOtaReady,
+            &[("label", label), ("version", &prep.version)],
+        ))),
+        UpdateState::Downloading { version } => Some(Update::Notice(host_f(
+            HostKey::ViewsOtaDownloading,
+            &[("label", label), ("version", version)],
+        ))),
+        UpdateState::Applying { version } => Some(Update::Notice(host_f(
+            HostKey::ViewsOtaApplying,
+            &[("label", label), ("version", version)],
         ))),
         UpdateState::Idle | UpdateState::Checking => None,
     }

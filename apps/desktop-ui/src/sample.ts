@@ -5,6 +5,7 @@ export const SAMPLE: UiSnapshot = {
   loaded: true,
   service: 'connected',
   themeOverride: null,
+  localeOverride: null,
   agents: [
     {
       id: 'agent-claude-code',
@@ -438,6 +439,8 @@ export const SAMPLE: UiSnapshot = {
   },
   prefs: {
     appearanceMode: 'light',
+    locale: 'system',
+    resolvedLocale: 'zh-CN',
     closeToTray: true,
     reduceMotion: false,
     hideAccounts: false,

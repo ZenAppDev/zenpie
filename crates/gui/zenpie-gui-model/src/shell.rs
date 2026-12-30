@@ -1,37 +1,95 @@
 use deser::{Deserialize, Serialize};
 use zenpie_decl::PageLayout;
 
-const SETTINGS_META: &[(SettingsSection, &str, &str)] = &[
-    (SettingsSection::General, "general", "系统与常规"),
-    (SettingsSection::Appearance, "appearance", "外观与字体"),
-    (SettingsSection::Network, "network", "网络与代理"),
-    (SettingsSection::Sync, "sync", "备份与同步"),
-    (SettingsSection::RemoteServers, "remote", "远程服务器"),
-    (SettingsSection::About, "about", "关于"),
+use crate::i18n::{HostKey, Locale, current_locale, host_f, host_t, host_text};
+
+const SETTINGS_META: &[(SettingsSection, &str, HostKey)] = &[
+    (
+        SettingsSection::General,
+        "general",
+        HostKey::ShellSettingsGeneral,
+    ),
+    (
+        SettingsSection::Appearance,
+        "appearance",
+        HostKey::ShellSettingsAppearance,
+    ),
+    (
+        SettingsSection::Network,
+        "network",
+        HostKey::ShellSettingsNetwork,
+    ),
+    (SettingsSection::Sync, "sync", HostKey::ShellSettingsSync),
+    (
+        SettingsSection::RemoteServers,
+        "remote",
+        HostKey::ShellSettingsRemote,
+    ),
+    (SettingsSection::About, "about", HostKey::ShellSettingsAbout),
 ];
 
-const CATEGORY_META: &[(PluginCategory, &str, &str)] = &[
-    (PluginCategory::All, "all", "全部"),
-    (PluginCategory::Core, "core", "核心组件"),
-    (PluginCategory::Provider, "provider", "模型供应商"),
-    (PluginCategory::Agent, "agent", "AI 工具"),
-    (PluginCategory::Tools, "tools", "实用工具"),
-    (PluginCategory::Middleware, "middleware", "请求处理"),
-    (PluginCategory::Observer, "observer", "用量统计"),
+const CATEGORY_META: &[(PluginCategory, &str, HostKey)] = &[
+    (PluginCategory::All, "all", HostKey::ShellCatAll),
+    (PluginCategory::Core, "core", HostKey::ShellCatCore),
+    (
+        PluginCategory::Provider,
+        "provider",
+        HostKey::ShellCatProvider,
+    ),
+    (PluginCategory::Agent, "agent", HostKey::ShellCatAgent),
+    (PluginCategory::Tools, "tools", HostKey::ShellCatTools),
+    (
+        PluginCategory::Middleware,
+        "middleware",
+        HostKey::ShellCatMiddleware,
+    ),
+    (
+        PluginCategory::Observer,
+        "observer",
+        HostKey::ShellCatObserver,
+    ),
 ];
 
-const SLOT_META: &[(&str, PluginCategory, &str)] = &[
-    ("mcp", PluginCategory::Core, "MCPs"),
-    ("skills", PluginCategory::Core, "技能库"),
-    ("router", PluginCategory::Core, "模型路由"),
-    ("protocol", PluginCategory::Core, "接口协议转换"),
-    ("catalog", PluginCategory::Core, "模型目录"),
-    ("provider", PluginCategory::Provider, "模型供应商"),
-    ("agent", PluginCategory::Agent, "AI 工具"),
-    ("tools", PluginCategory::Tools, "实用工具"),
-    ("tool", PluginCategory::Tools, "实用工具"),
-    ("middleware", PluginCategory::Middleware, "请求处理"),
-    ("observer", PluginCategory::Observer, "用量统计"),
+const SLOT_META: &[(&str, PluginCategory, Option<HostKey>)] = &[
+    ("mcp", PluginCategory::Core, None),
+    (
+        "skills",
+        PluginCategory::Core,
+        Some(HostKey::ShellSlotSkills),
+    ),
+    (
+        "router",
+        PluginCategory::Core,
+        Some(HostKey::ShellSlotRouter),
+    ),
+    (
+        "protocol",
+        PluginCategory::Core,
+        Some(HostKey::ShellSlotProtocol),
+    ),
+    (
+        "catalog",
+        PluginCategory::Core,
+        Some(HostKey::ShellSlotCatalog),
+    ),
+    (
+        "provider",
+        PluginCategory::Provider,
+        Some(HostKey::ShellCatProvider),
+    ),
+    ("agent", PluginCategory::Agent, Some(HostKey::ShellCatAgent)),
+    ("tools", PluginCategory::Tools, Some(HostKey::ShellCatTools)),
+    ("tool", PluginCategory::Tools, Some(HostKey::ShellCatTools)),
+    (
+        "middleware",
+        PluginCategory::Middleware,
+        Some(HostKey::ShellCatMiddleware),
+    ),
+    (
+        "observer",
+        PluginCategory::Observer,
+        Some(HostKey::ShellCatObserver),
+    ),
 ];
 
 #[derive(
@@ -60,8 +118,11 @@ impl SettingsSection {
     pub const fn as_key(self) -> &'static str {
         SETTINGS_META[self as usize].1
     }
-    pub const fn label(self) -> &'static str {
-        SETTINGS_META[self as usize].2
+    pub const fn label_for(self, locale: Locale) -> &'static str {
+        host_text(locale, SETTINGS_META[self as usize].2)
+    }
+    pub fn label(self) -> &'static str {
+        self.label_for(current_locale())
     }
     pub fn parse(key: &str) -> Option<Self> {
         if key == "servers" {
@@ -127,8 +188,11 @@ impl PluginCategory {
     pub const fn key(self) -> &'static str {
         self.as_key()
     }
-    pub const fn label(self) -> &'static str {
-        CATEGORY_META[self as usize].2
+    pub const fn label_for(self, locale: Locale) -> &'static str {
+        host_text(locale, CATEGORY_META[self as usize].2)
+    }
+    pub fn label(self) -> &'static str {
+        self.label_for(current_locale())
     }
 
     pub fn from_slot(slot: &str) -> Self {
@@ -162,24 +226,36 @@ impl PluginCategory {
         }
     }
 
-    pub fn slot_label(slots: &[String]) -> &'static str {
+    pub fn slot_label_for(slots: &[String], locale: Locale) -> &'static str {
         slots
             .iter()
             .find_map(|s| {
                 SLOT_META
                     .iter()
                     .find(|&&(k, _, _)| k == s.trim())
-                    .map(|&(_, _, l)| l)
+                    .map(|&(_, _, key)| key.map_or("MCPs", |k| host_text(locale, k)))
             })
-            .unwrap_or("扩展插件")
+            .unwrap_or_else(|| host_text(locale, HostKey::ShellSlotFallback))
+    }
+
+    pub fn slot_label(slots: &[String]) -> &'static str {
+        Self::slot_label_for(slots, current_locale())
+    }
+
+    pub fn plugin_slot_label_for(
+        plugin_id: &str,
+        slots: &[String],
+        locale: Locale,
+    ) -> &'static str {
+        if Self::is_catalog(plugin_id, slots) {
+            host_text(locale, HostKey::ShellSlotCatalog)
+        } else {
+            Self::slot_label_for(slots, locale)
+        }
     }
 
     pub fn plugin_slot_label(plugin_id: &str, slots: &[String]) -> &'static str {
-        if Self::is_catalog(plugin_id, slots) {
-            "模型目录"
-        } else {
-            Self::slot_label(slots)
-        }
+        Self::plugin_slot_label_for(plugin_id, slots, current_locale())
     }
 }
 
@@ -204,19 +280,19 @@ pub enum PageId {
 
 fn static_page_meta(page: &PageId) -> Option<(&'static str, &'static str)> {
     Some(match page {
-        PageId::Overview => ("overview", "总览"),
-        PageId::Agents => ("agents", "工具配置"),
-        PageId::AgentDefaults => ("agents:defaults", "默认策略"),
+        PageId::Overview => ("overview", host_t(HostKey::ShellPageOverview)),
+        PageId::Agents => ("agents", host_t(HostKey::ShellPageAgents)),
+        PageId::AgentDefaults => ("agents:defaults", host_t(HostKey::ShellPageAgentDefaults)),
         PageId::Mcp => ("mcp", "MCPs"),
-        PageId::Skills => ("skills", "技能库"),
-        PageId::GlobalRules => ("rules", "全局规则"),
-        PageId::Providers => ("providers", "模型供应商"),
-        PageId::Routing => ("routing", "路由与转发"),
-        PageId::Gateway => ("gateway", "服务与密钥"),
-        PageId::Usage => ("usage", "用量与额度"),
-        PageId::Requests => ("requests", "请求与详情"),
-        PageId::Logs => ("logs", "日志与存储"),
-        PageId::Plugins => ("plugins", "插件管理"),
+        PageId::Skills => ("skills", host_t(HostKey::ShellSlotSkills)),
+        PageId::GlobalRules => ("rules", host_t(HostKey::ShellPageGlobalRules)),
+        PageId::Providers => ("providers", host_t(HostKey::ShellCatProvider)),
+        PageId::Routing => ("routing", host_t(HostKey::ShellPageRouting)),
+        PageId::Gateway => ("gateway", host_t(HostKey::ShellPageGateway)),
+        PageId::Usage => ("usage", host_t(HostKey::ShellPageUsage)),
+        PageId::Requests => ("requests", host_t(HostKey::ShellPageRequests)),
+        PageId::Logs => ("logs", host_t(HostKey::ShellPageLogs)),
+        PageId::Plugins => ("plugins", host_t(HostKey::ShellPagePlugins)),
         PageId::Capability(_) | PageId::Settings(_) => return None,
     })
 }
@@ -464,7 +540,7 @@ impl NavModel {
         caps.sort_by(|a, b| a.slot.cmp(&b.slot).then(a.plugin_id.cmp(&b.plugin_id)));
         let (mut seen, mut ignored, mut extra) =
             (std::collections::BTreeSet::new(), Vec::new(), Vec::new());
-        let mut skills_label = "技能库".to_string();
+        let mut skills_label = host_t(HostKey::ShellSlotSkills).to_string();
         for cap in caps {
             if !seen.insert(cap.slot.as_str()) {
                 ignored.push(cap.plugin_id.clone());
@@ -493,31 +569,35 @@ impl NavModel {
         if skills_enabled {
             cap_children.push(leaf(PageId::Skills, &skills_label, "S", NavSection::Work));
         }
+        let global_rules_lbl = host_t(HostKey::ShellPageGlobalRules);
         cap_children.push(leaf(
             PageId::GlobalRules,
-            "全局规则",
-            "规",
+            global_rules_lbl,
+            &first_glyph(global_rules_lbl),
             NavSection::Work,
         ));
         cap_children.extend(extra);
+        let providers_lbl = host_t(HostKey::ShellCatProvider);
         let mut gw = vec![leaf(
             PageId::Providers,
-            "模型供应商",
-            "供",
+            providers_lbl,
+            &first_glyph(providers_lbl),
             NavSection::ModelsGateway,
         )];
         if router_enabled {
+            let routing_lbl = host_t(HostKey::ShellPageRouting);
             gw.push(leaf(
                 PageId::Routing,
-                "路由与转发",
-                "路",
+                routing_lbl,
+                &first_glyph(routing_lbl),
                 NavSection::ModelsGateway,
             ));
         }
+        let gateway_lbl = host_t(HostKey::ShellPageGateway);
         gw.push(leaf(
             PageId::Gateway,
-            "服务与密钥",
-            "服",
+            gateway_lbl,
+            &first_glyph(gateway_lbl),
             NavSection::ModelsGateway,
         ));
         let mut settings: Vec<NavItem> = SettingsSection::ALL
@@ -531,27 +611,54 @@ impl NavModel {
                 )
             })
             .collect();
+        let logs_lbl = host_t(HostKey::ShellPageLogs);
         settings.insert(
             settings.len() - 1,
-            leaf(PageId::Logs, "日志与存储", "日", NavSection::Footer),
+            leaf(
+                PageId::Logs,
+                logs_lbl,
+                &first_glyph(logs_lbl),
+                NavSection::Footer,
+            ),
         );
+        let overview_lbl = host_t(HostKey::ShellPageOverview);
+        let agents_lbl = host_t(HostKey::ShellPageAgents);
+        let defaults_lbl = host_t(HostKey::ShellPageAgentDefaults);
+        let usage_lbl = host_t(HostKey::ShellPageUsage);
+        let requests_lbl = host_t(HostKey::ShellPageRequests);
+        let plugins_lbl = host_t(HostKey::ShellPagePlugins);
         let mut nodes = vec![
-            NavNode::Item(leaf(PageId::Overview, "总览", "总", NavSection::Top)),
+            NavNode::Item(leaf(
+                PageId::Overview,
+                overview_lbl,
+                &first_glyph(overview_lbl),
+                NavSection::Top,
+            )),
             group(
                 NavGroupId::Agents,
-                "AI 工具",
+                host_t(HostKey::ShellCatAgent),
                 NavSection::Work,
                 PageId::Agents,
                 vec![
-                    leaf(PageId::Agents, "工具配置", "工", NavSection::Work),
-                    leaf(PageId::AgentDefaults, "默认策略", "策", NavSection::Work),
+                    leaf(
+                        PageId::Agents,
+                        agents_lbl,
+                        &first_glyph(agents_lbl),
+                        NavSection::Work,
+                    ),
+                    leaf(
+                        PageId::AgentDefaults,
+                        defaults_lbl,
+                        &first_glyph(defaults_lbl),
+                        NavSection::Work,
+                    ),
                 ],
             ),
         ];
         if let Some(first) = cap_children.first() {
             nodes.push(group(
                 NavGroupId::Capabilities,
-                "工具与技能",
+                host_t(HostKey::ShellGroupToolsAndSkills),
                 NavSection::Work,
                 first.page.clone(),
                 cap_children,
@@ -560,25 +667,40 @@ impl NavModel {
         nodes.extend([
             group(
                 NavGroupId::ModelsGateway,
-                "模型与服务",
+                host_t(HostKey::ShellGroupModelsAndServices),
                 NavSection::ModelsGateway,
                 PageId::Providers,
                 gw,
             ),
             group(
                 NavGroupId::Insights,
-                "使用情况",
+                host_t(HostKey::ShellGroupInsights),
                 NavSection::Insights,
                 PageId::Usage,
                 vec![
-                    leaf(PageId::Usage, "用量与额度", "用", NavSection::Insights),
-                    leaf(PageId::Requests, "请求与详情", "请", NavSection::Insights),
+                    leaf(
+                        PageId::Usage,
+                        usage_lbl,
+                        &first_glyph(usage_lbl),
+                        NavSection::Insights,
+                    ),
+                    leaf(
+                        PageId::Requests,
+                        requests_lbl,
+                        &first_glyph(requests_lbl),
+                        NavSection::Insights,
+                    ),
                 ],
             ),
-            NavNode::Item(leaf(PageId::Plugins, "插件管理", "插", NavSection::Extend)),
+            NavNode::Item(leaf(
+                PageId::Plugins,
+                plugins_lbl,
+                &first_glyph(plugins_lbl),
+                NavSection::Extend,
+            )),
             group(
                 NavGroupId::Settings,
-                "设置",
+                host_t(HostKey::ShellPageSettings),
                 NavSection::Footer,
                 PageId::Settings(SettingsSection::General),
                 settings,
@@ -619,8 +741,8 @@ pub fn title_for(page: &PageId, nav: &NavModel) -> String {
         return t.into();
     }
     match page {
-        PageId::Settings(s) => format!("设置 · {}", s.label()),
-        PageId::Capability(_) => "未知页面".into(),
+        PageId::Settings(s) => host_f(HostKey::ShellPageSettingsSub, &[("section", s.label())]),
+        PageId::Capability(_) => host_t(HostKey::ShellPageUnknown).into(),
         _ => unreachable!(),
     }
 }

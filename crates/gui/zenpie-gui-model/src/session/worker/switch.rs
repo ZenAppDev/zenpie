@@ -23,6 +23,7 @@ use super::super::views::{
 use super::super::{InstanceConnectionState, Update, WorkspaceTarget};
 use crate::client::AdminClient;
 use crate::federation::DesktopNodeRecord;
+use crate::i18n::{HostKey, host_f, host_t};
 use crate::local_gateway::LocalGatewayLocation;
 use crate::matrix::Matrix;
 use crate::plugins::PluginCenter;
@@ -105,9 +106,13 @@ fn send_bootstrap_err(p: &SwitchJobParams, err_msg: String) {
         return;
     }
     let error = (!p.target.is_local()).then(|| {
-        format!(
-            "无法连接远程服务器「{}」：{err_msg}",
-            p.remote_name.as_deref().unwrap_or("远程")
+        let name = p
+            .remote_name
+            .as_deref()
+            .unwrap_or_else(|| host_t(HostKey::SessionRemoteLabel));
+        host_f(
+            HostKey::SessionRemoteConnectFailed,
+            &[("name", name), ("detail", &err_msg)],
         )
     });
     let _ = p.bg_tx.send(BgWorkerMsg::BootstrapFinished {
@@ -151,10 +156,7 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
             Ok(Ok(dto)) => dto,
             Ok(Err(e)) => return send_bootstrap_err(&p, e.to_string()),
             Err(_) => {
-                return send_bootstrap_err(
-                    &p,
-                    "连接远程服务器超时（15 秒），请检查网络与防火墙设置".into(),
-                );
+                return send_bootstrap_err(&p, host_t(HostKey::SessionRemoteTimeout15s).into());
             }
         };
         if !is_current(&p.workspace_gen, p.ws_gen) {
@@ -217,12 +219,16 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
         );
         let notice = p.announce.then(|| {
             if is_local {
-                "已切回本机服务".into()
+                host_t(HostKey::SessionSwitchedLocal).into()
             } else {
-                format!(
-                    "已切换到远程服务器「{}」（{} ms）",
-                    p.remote_name.as_deref().unwrap_or("远程"),
-                    latency_ms
+                let name = p
+                    .remote_name
+                    .as_deref()
+                    .unwrap_or_else(|| host_t(HostKey::SessionRemoteLabel));
+                let ms = latency_ms.to_string();
+                host_f(
+                    HostKey::SessionSwitchedRemote,
+                    &[("name", name), ("ms", &ms)],
                 )
             }
         });

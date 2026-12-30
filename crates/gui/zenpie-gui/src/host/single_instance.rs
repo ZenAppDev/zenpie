@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use deser::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
+use zenpie_gui_model::i18n::{HostKey, host_t};
 
 pub(crate) const GUI_INSTANCE_NAME: &str = "zenpie-gui";
 pub(crate) const TRAY_INSTANCE_NAME: &str = "zenpie-tray";
@@ -112,6 +113,7 @@ pub(crate) enum GuiCommand {
 pub(crate) enum TrayCommand {
     Quit,
     QuiesceForUpdate,
+    ReloadPrefs,
 }
 
 fn is_ipc_ping(req: &[u8]) -> bool {
@@ -193,6 +195,10 @@ fn handle_tray_ipc(req: &[u8], tx: &UnboundedSender<TrayCommand>) -> Vec<u8> {
             let _ = tx.send(TrayCommand::Quit);
             br#"{"ok":"quitting"}"#.to_vec()
         }
+        Some("reload_prefs") => {
+            let _ = tx.send(TrayCommand::ReloadPrefs);
+            br#"{"ok":"reloading"}"#.to_vec()
+        }
         _ => br#"{"ok":"ignored"}"#.to_vec(),
     }
 }
@@ -216,7 +222,9 @@ fn acquire_instance(
                 .enable_all()
                 .build()
             else {
-                let _ = ready_tx.send(Err(std::io::Error::other("创建单实例运行时失败")));
+                let _ = ready_tx.send(Err(std::io::Error::other(host_t(
+                    HostKey::HostSingleInstanceRtFailed,
+                ))));
                 return;
             };
             rt.block_on(async move {
@@ -262,7 +270,9 @@ fn acquire_instance(
         }
         Err(_) => {
             let _ = thread.join();
-            Err(std::io::Error::other("单实例监听线程提前退出"))
+            Err(std::io::Error::other(host_t(
+                HostKey::HostSingleInstanceThreadExited,
+            )))
         }
     }
 }
@@ -295,7 +305,10 @@ pub(crate) fn acquire_tray_instance(
         br#"{"cmd":"ping"}"#.to_vec(),
         Arc::new(move |req| {
             let reply = handle_tray_ipc(req, &tx);
-            if reply == br#"{"ok":"quitting"}"# || reply == br#"{"ok":"quiescing"}"# {
+            if reply == br#"{"ok":"quitting"}"#
+                || reply == br#"{"ok":"quiescing"}"#
+                || reply == br#"{"ok":"reloading"}"#
+            {
                 on_wake();
             }
             reply
@@ -337,6 +350,14 @@ pub(crate) fn signal_tray_quiesce(runtime: &Path) -> bool {
     )
 }
 
+pub(crate) fn notify_tray_reload_prefs(runtime: &Path) -> bool {
+    call_tray_blocking(
+        runtime,
+        br#"{"cmd":"reload_prefs"}"#,
+        Duration::from_millis(600),
+    )
+}
+
 pub(crate) fn align_running_tray_version(runtime: &Path) {
     if !cfg!(any(target_os = "windows", target_os = "macos")) {
         return;
@@ -364,5 +385,19 @@ pub(crate) fn align_running_tray_version(runtime: &Path) {
     if st.pid != 0 && st.pid != std::process::id() && zenpie_x::ota::replace::is_pid_alive(st.pid) {
         let _ = zenpie_x::process::force_terminate_pid(st.pid);
         std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+#[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
+mod tests {
+    use super::{TrayCommand, handle_tray_ipc};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    #[test]
+    fn tray_ipc_dispatches_reload_prefs() {
+        let (tx, mut rx) = unbounded_channel();
+        let reply = handle_tray_ipc(br#"{"cmd":"reload_prefs"}"#, &tx);
+        assert_eq!(reply, br#"{"ok":"reloading"}"#);
+        assert_eq!(rx.try_recv().ok(), Some(TrayCommand::ReloadPrefs));
     }
 }

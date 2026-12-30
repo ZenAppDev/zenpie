@@ -16,6 +16,7 @@ use super::{
     Capability, MatrixRow, assignment_for_entry, assignment_is_unassigned, default_assignment,
     rows_with_peers_and_tools,
 };
+use crate::i18n::{HostKey, Locale, current_locale, host_f, host_t};
 
 pub fn peer_display_name(peer: &PeerInfo) -> &str {
     non_empty_or(&peer.name, &peer.id)
@@ -45,7 +46,7 @@ fn single_tool_name(t: &ReflectedToolInfo) -> String {
 
 pub fn reflected_tool_summary(_plugin_id: &str, tools: &[&ReflectedToolInfo]) -> String {
     if tools.is_empty() {
-        return "所属扩展工具插件当前未启用，可在右侧详情中打开插件配置或移除旧条目".into();
+        return host_t(HostKey::MatrixDetachedPluginHint).into();
     }
     if let Some(d) = tools
         .iter()
@@ -59,14 +60,23 @@ pub fn reflected_tool_summary(_plugin_id: &str, tools: &[&ReflectedToolInfo]) ->
             let sn = single_tool_name(s);
             non_empty_or(&s.description, non_empty_or(&s.plugin_name, &sn)).into()
         }
-        many => format!(
-            "包含 {} 等 {} 项能力，一次分配同步生效",
-            many.iter()
+        many => {
+            let sep = if current_locale() == Locale::ZhCn {
+                "、"
+            } else {
+                ", "
+            };
+            let preview = many
+                .iter()
                 .map(|t| single_tool_name(t))
                 .collect::<Vec<_>>()
-                .join("、"),
-            many.len()
-        ),
+                .join(sep);
+            let count = many.len().to_string();
+            host_f(
+                HostKey::MatrixGroupSummary,
+                &[("preview", &preview), ("count", &count)],
+            )
+        }
     }
 }
 
@@ -165,7 +175,12 @@ pub fn active_mcp_capabilities(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map_or_else(
-                    || format!("远程服务器 · {}", peer_display_name(peer)),
+                    || {
+                        host_f(
+                            HostKey::MatrixRemotePeerPrefix,
+                            &[("name", peer_display_name(peer))],
+                        )
+                    },
                     str::to_string,
                 );
             out.push(ActiveMcpCapability {

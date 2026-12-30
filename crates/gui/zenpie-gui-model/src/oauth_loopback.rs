@@ -10,11 +10,29 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use zenpie_x::json::Value;
 
+use crate::i18n::{HostKey, Locale, current_locale, host_f, host_t, host_text};
+
 pub const CALLBACK_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_ACTIVE_SESSIONS: usize = 16;
 
-const CALLBACK_SUCCESS_HTML: &str = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>ZenPie 授权成功</title><style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#0f172a;color:#f8fafc}.card{padding:28px 36px;border-radius:14px;background:#1e293b;box-shadow:0 12px 32px rgba(0,0,0,.35);text-align:center}h1{margin:0 0 8px;font-size:20px}p{margin:0;color:#94a3b8;font-size:14px}</style></head><body><div class=\"card\"><h1>登录成功，请返回 ZenPie</h1><p>授权回调已自动提交，现在可以关闭此浏览器标签页。</p></div></body></html>";
-const CALLBACK_ERROR_HTML: &str = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>ZenPie 授权未完成</title><style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#0f172a;color:#f8fafc}.card{padding:28px 36px;border-radius:14px;background:#1e293b;border:1px solid #ef4444;box-shadow:0 12px 32px rgba(0,0,0,.35);text-align:center}h1{margin:0 0 8px;font-size:20px;color:#fca5a5}p{margin:0;color:#cbd5e1;font-size:14px}</style></head><body><div class=\"card\"><h1>授权未完成，请返回 ZenPie</h1><p>服务端返回了授权拒绝或错误，详情已在 ZenPie 窗口中展示，可关闭此标签页。</p></div></body></html>";
+pub fn callback_html(locale: Locale, is_err: bool) -> String {
+    let lang = locale.code();
+    if is_err {
+        let title = host_text(locale, HostKey::OauthErrorTitle);
+        let heading = host_text(locale, HostKey::OauthErrorHeading);
+        let body = host_text(locale, HostKey::OauthErrorBody);
+        format!(
+            "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{title}</title><style>body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#0f172a;color:#f8fafc}}.card{{padding:28px 36px;border-radius:14px;background:#1e293b;border:1px solid #ef4444;box-shadow:0 12px 32px rgba(0,0,0,.35);text-align:center}}h1{{margin:0 0 8px;font-size:20px;color:#fca5a5}}p{{margin:0;color:#cbd5e1;font-size:14px}}</style></head><body><div class=\"card\"><h1>{heading}</h1><p>{body}</p></div></body></html>"
+        )
+    } else {
+        let title = host_text(locale, HostKey::OauthSuccessTitle);
+        let heading = host_text(locale, HostKey::OauthSuccessHeading);
+        let body = host_text(locale, HostKey::OauthSuccessBody);
+        format!(
+            "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{title}</title><style>body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#0f172a;color:#f8fafc}}.card{{padding:28px 36px;border-radius:14px;background:#1e293b;box-shadow:0 12px 32px rgba(0,0,0,.35);text-align:center}}h1{{margin:0 0 8px;font-size:20px}}p{{margin:0;color:#94a3b8;font-size:14px}}</style></head><body><div class=\"card\"><h1>{heading}</h1><p>{body}</p></div></body></html>"
+        )
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[deser(default)]
@@ -158,7 +176,9 @@ impl OAuthLoopbackHandle {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
                 self.disconnected = true;
-                Some(OAuthLoopbackEvent::Error("授权回调监听已意外断开".into()))
+                Some(OAuthLoopbackEvent::Error(
+                    host_t(HostKey::OauthListenerDisconnected).into(),
+                ))
             }
         }
     }
@@ -204,9 +224,14 @@ impl OAuthLoopbackManager {
     ) -> Result<(), String> {
         let port = req.port;
         let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let listener = TcpListener::bind(bind_addr)
-            .await
-            .map_err(|e| format!("无法监听本机回调端口 {port}：{e}"))?;
+        let listener = TcpListener::bind(bind_addr).await.map_err(|e| {
+            let port_s = port.to_string();
+            let detail = e.to_string();
+            host_f(
+                HostKey::OauthBindPortFailed,
+                &[("port", &port_s), ("detail", &detail)],
+            )
+        })?;
         let bound_port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let listener_v6 = if req.use_localhost {
             TcpListener::bind(SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], bound_port)))
@@ -249,7 +274,7 @@ impl OAuthLoopbackManager {
         {
             let mut sessions = self.lock();
             if sessions.len() >= MAX_ACTIVE_SESSIONS {
-                return Err("当前进行的 OAuth 回调监听过多，请先关闭旧窗口".into());
+                return Err(host_t(HostKey::OauthTooManyListeners).into());
             }
             sessions.insert(session_id.clone(), cancel_tx);
         }
@@ -369,7 +394,7 @@ async fn accept_callback(
 ) -> OAuthLoopbackEvent {
     loop {
         let Ok(mut stream) = accept_next(&listener, listener_v6.as_ref()).await else {
-            return OAuthLoopbackEvent::Error("本机回调监听器异常关闭".into());
+            return OAuthLoopbackEvent::Error(host_t(HostKey::OauthListenerClosed).into());
         };
         let Some(first_line) = read_request_line(&mut stream).await else {
             write_http_response(
@@ -416,13 +441,9 @@ async fn accept_callback(
             .await;
             continue;
         }
-        let html = if is_err {
-            CALLBACK_ERROR_HTML
-        } else {
-            CALLBACK_SUCCESS_HTML
-        };
+        let html = callback_html(current_locale(), is_err);
         let status_line = if is_err { "400 Bad Request" } else { "200 OK" };
-        write_http_response(&mut stream, status_line, "text/html; charset=utf-8", html).await;
+        write_http_response(&mut stream, status_line, "text/html; charset=utf-8", &html).await;
         let full_url = if target.starts_with('/') {
             format!("{origin}{target}")
         } else {

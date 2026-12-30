@@ -6,6 +6,7 @@ use deser::{Deserialize, Serialize};
 use zenpie_api::{NetworkZone, RequestTrace, TraceHop};
 
 use crate::client::NodeTrace;
+use crate::i18n::{HostKey, Locale, current_locale, host_f, host_t, host_text};
 pub use uri::{
     compact_host_port, derive_endpoints, infer_network_zone, looks_like_pairing_uri,
     mask_secret_preview, normalize_http_url, parse_connect_input, parse_pairing_uri,
@@ -23,13 +24,16 @@ pub enum FederationError {
 impl std::fmt::Display for FederationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnknownNode(v) => write!(f, "未找到远程服务器 {v}"),
-            Self::ReadOnlyNode(v) => write!(
-                f,
-                "远程服务器 {v} 未填写管理密钥（当前为只读调用模式），无法修改该服务器设置"
-            ),
-            Self::Io(v) => write!(f, "远程服务器列表读写失败：{v}"),
-            Self::Json(v) => write!(f, "远程服务器列表解析失败：{v}"),
+            Self::UnknownNode(v) => f.write_str(&host_f(HostKey::FedUnknownNode, &[("id", v)])),
+            Self::ReadOnlyNode(v) => f.write_str(&host_f(HostKey::FedReadOnlyNode, &[("id", v)])),
+            Self::Io(v) => {
+                let detail = v.to_string();
+                f.write_str(&host_f(HostKey::FedIoFailed, &[("detail", &detail)]))
+            }
+            Self::Json(v) => {
+                let detail = v.to_string();
+                f.write_str(&host_f(HostKey::FedJsonFailed, &[("detail", &detail)]))
+            }
         }
     }
 }
@@ -101,13 +105,18 @@ impl DesktopNodeStore {
     }
 }
 
+pub const fn zone_label_for(zone: NetworkZone, locale: Locale) -> &'static str {
+    let key = match zone {
+        NetworkZone::Local => HostKey::FedZoneLocal,
+        NetworkZone::Intranet => HostKey::FedZoneIntranet,
+        NetworkZone::External => HostKey::FedZoneExternal,
+        _ => HostKey::FedZoneUnknown,
+    };
+    host_text(locale, key)
+}
+
 pub fn zone_label(zone: NetworkZone) -> &'static str {
-    match zone {
-        NetworkZone::Local => "本机",
-        NetworkZone::Intranet => "局域网",
-        NetworkZone::External => "公网",
-        _ => "未知",
-    }
+    zone_label_for(zone, current_locale())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -182,12 +191,24 @@ fn hop_label(h: &TraceHop) -> String {
         ),
     };
     let note = |lbl: &str| match h.detail.as_deref() {
-        Some(d) => format!("{what}（{lbl}：{d}）"),
-        None => format!("{what}（{lbl}）"),
+        Some(d) => {
+            if current_locale() == Locale::ZhCn {
+                format!("{what}（{lbl}：{d}）")
+            } else {
+                format!("{what} ({lbl}: {d})")
+            }
+        }
+        None => {
+            if current_locale() == Locale::ZhCn {
+                format!("{what}（{lbl}）")
+            } else {
+                format!("{what} ({lbl})")
+            }
+        }
     };
     match h.outcome.as_str() {
-        "skipped" => note("跳过"),
-        "blocked" => note("拦截"),
+        "skipped" => note(host_t(HostKey::FedHopSkipped)),
+        "blocked" => note(host_t(HostKey::FedHopBlocked)),
         _ => {
             let mut label = format!(
                 "{what} {}·{}ms",
@@ -200,9 +221,10 @@ fn hop_label(h: &TraceHop) -> String {
                 if h.translation_warnings.is_empty() {
                     label.push_str(&format!(" [⇄{tp}]"));
                 } else {
-                    label.push_str(&format!(
-                        " [⇄{tp} · 告警:{}]",
-                        h.translation_warnings.join(",")
+                    let warnings = h.translation_warnings.join(",");
+                    label.push_str(&host_f(
+                        HostKey::FedHopWarning,
+                        &[("proto", tp), ("warnings", &warnings)],
                     ));
                 }
             }
@@ -233,7 +255,7 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         entry
             .agent
             .clone()
-            .unwrap_or_else(|| "（未识别工具）".into()),
+            .unwrap_or_else(|| host_t(HostKey::FedHopUnknownTool).into()),
     ];
     let (mut used, mut any_linked) = (vec![false; downstream.len()], false);
     for h in &entry.hops {

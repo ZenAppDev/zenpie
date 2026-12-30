@@ -89,13 +89,14 @@ impl InstanceConnectionState {
         }
     }
     pub fn label(self) -> &'static str {
+        use crate::i18n::{HostKey, host_t};
         match self {
-            Self::Running => "运行中",
-            Self::SafeMode => "运行受限",
-            Self::Connecting => "连接中",
-            Self::Stopped => "已停止",
-            Self::Disconnected => "未连接",
-            Self::NotInstalled => "未安装",
+            Self::Running => host_t(HostKey::ConnRunning),
+            Self::SafeMode => host_t(HostKey::ConnSafeMode),
+            Self::Connecting => host_t(HostKey::ConnConnecting),
+            Self::Stopped => host_t(HostKey::ConnStopped),
+            Self::Disconnected => host_t(HostKey::ConnDisconnected),
+            Self::NotInstalled => host_t(HostKey::ConnNotInstalled),
         }
     }
     pub fn is_online(self) -> bool {

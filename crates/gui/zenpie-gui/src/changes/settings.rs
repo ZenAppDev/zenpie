@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+use zenpie_gui_model::i18n::{HostKey, host_f, host_plural};
 
 use crate::secrets::{HIDDEN, LineMask, is_secret_name, without_keys};
 
@@ -81,7 +82,8 @@ fn compare(
                 let before = a.map(|v| shown(v, secret));
                 let mut after = b.map(|v| shown(v, secret));
                 if !secret && before == after {
-                    after = after.map(|text| format!("{text}，内容已更新"));
+                    after = after
+                        .map(|text| host_f(HostKey::ChangesContentUpdated, &[("text", &text)]));
                 }
                 out.push(UiSetting {
                     group,
@@ -101,7 +103,12 @@ fn shown(value: &Value, secret: bool) -> String {
         _ if secret => HIDDEN.into(),
         Value::String(text) => without_keys(text),
         // The entries themselves are for the raw lines.
-        Value::Array(list) if list.iter().any(Value::is_object) => format!("{} 项", list.len()),
+        Value::Array(list) if list.iter().any(Value::is_object) => host_plural(
+            HostKey::ChangesItemCountOne,
+            HostKey::ChangesItemCountOther,
+            list.len() as u64,
+            &[],
+        ),
         other => LineMask::default().show(&other.to_string()),
     };
     text.chars().take(MAX_VALUE).collect()

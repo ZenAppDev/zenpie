@@ -18,6 +18,7 @@ import {
   formatTps,
   formatUsd,
 } from '../format';
+import { useI18n } from '../i18n';
 import type { UiInFlight, UiSnapshot, UiTraceRow } from '../types';
 
 function contextUsedTokens(trace: UiTraceRow): number {
@@ -66,6 +67,7 @@ function TelemetryCell({
 }
 
 function InFlightRow({ item, compact }: { item: UiInFlight; compact: boolean }) {
+  const { t } = useI18n();
   const cachePct =
     item.inputTokens && item.inputTokens > 0 && item.cacheReadTokens && item.cacheReadTokens > 0
       ? Math.min(100, Math.round((item.cacheReadTokens / item.inputTokens) * 100))
@@ -84,11 +86,11 @@ function InFlightRow({ item, compact }: { item: UiInFlight; compact: boolean }) 
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate font-semibold">{item.agentName}</span>
             <span className="rounded-sm border bg-muted/50 px-1.5 py-0.5 text-[12px] font-medium text-foreground">
-              {item.activeTool ? `调用 ${item.activeTool}` : item.phaseText}
+              {item.activeTool ? t('live.inflight.callingTool', { tool: item.activeTool }) : item.phaseText}
             </span>
             {item.contextWindow ? (
               <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
-                {formatContext(item.contextWindow)} 上下文
+                {t('live.inflight.context', { size: formatContext(item.contextWindow) })}
               </span>
             ) : null}
           </div>
@@ -97,33 +99,33 @@ function InFlightRow({ item, compact }: { item: UiInFlight; compact: boolean }) 
             {item.provider ? <span className="truncate">{item.provider}</span> : null}
             {item.inputTokens ? (
               <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
-                输入 {formatTokens(item.inputTokens)}
-                {cachePct != null ? ` · 缓存 ${cachePct}%` : ''}
+                {t('live.inflight.input', { tokens: formatTokens(item.inputTokens) })}
+                {cachePct != null ? ` · ${t('live.inflight.cache', { pct: cachePct })}` : ''}
               </span>
             ) : null}
           </div>
         </div>
       </div>
 
-      <div className="grid shrink-0 grid-cols-[64px_86px_54px_44px] gap-x-4 text-right tabular-nums">
+      <div className="grid shrink-0 grid-cols-[72px_90px_62px_56px] gap-x-4 text-right tabular-nums">
         <div>
-          <div className="text-[12px] text-muted-foreground">首字延迟</div>
+          <div className="text-[12px] text-muted-foreground">{t('live.metric.ttft')}</div>
           <div className="text-[13px] font-medium text-foreground">
-            {item.ttftMs != null ? formatDuration(item.ttftMs) : '等待中'}
+            {item.ttftMs != null ? formatDuration(item.ttftMs) : t('live.inflight.waiting')}
           </div>
         </div>
         <div>
-          <div className="text-[12px] text-muted-foreground">生成速度</div>
+          <div className="text-[12px] text-muted-foreground">{t('live.metric.speed')}</div>
           <div className="text-[13px] font-medium text-foreground">{formatTps(item.liveTps)}</div>
         </div>
         <div>
-          <div className="text-[12px] text-muted-foreground">已输出</div>
+          <div className="text-[12px] text-muted-foreground">{t('live.inflight.output')}</div>
           <div className="text-[13px] font-medium text-foreground">
             {item.outputTokensEst != null ? `~${formatTokens(item.outputTokensEst)}` : '—'}
           </div>
         </div>
         <div>
-          <div className="text-[12px] text-muted-foreground">耗时</div>
+          <div className="text-[12px] text-muted-foreground">{t('live.inflight.elapsed')}</div>
           <div className="text-[13px] font-semibold text-foreground">{item.elapsedSecs}s</div>
         </div>
       </div>
@@ -132,7 +134,7 @@ function InFlightRow({ item, compact }: { item: UiInFlight; compact: boolean }) 
 }
 
 const TRACE_COLS =
-  'grid-cols-[62px_minmax(180px,1.35fr)_minmax(96px,0.72fr)_minmax(168px,1.1fr)_minmax(118px,0.8fr)_74px]';
+  'grid-cols-[62px_minmax(180px,1.35fr)_minmax(96px,0.72fr)_minmax(168px,1.1fr)_minmax(118px,0.8fr)_82px]';
 
 function TraceItem({
   trace,
@@ -145,6 +147,7 @@ function TraceItem({
   open: boolean;
   onToggle: () => void;
 }) {
+  const { locale, t, plural } = useI18n();
   const failed = trace.status >= 400 || Boolean(trace.errorSummary);
   const rerouted = trace.hopsCount > 1;
   const cachePct = cacheRatePct(trace);
@@ -177,7 +180,12 @@ function TraceItem({
             {trace.status}
           </span>
           {rerouted ? (
-            <span title={`经 ${trace.hopsCount} 次上游尝试`}>
+            <span
+              title={plural(trace.hopsCount, {
+                one: 'live.trace.hopsOne',
+                other: 'live.trace.hopsOther',
+              })}
+            >
               <RotateCcwIcon className="size-3 text-muted-foreground" />
             </span>
           ) : null}
@@ -189,7 +197,7 @@ function TraceItem({
           </span>
           <span className="min-w-0 flex-1">
             <span className="block truncate font-mono text-[12.5px] font-medium text-foreground" title={trace.model}>
-              {trace.model || '未指定模型'}
+              {trace.model || t('live.trace.unspecifiedModel')}
             </span>
             <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
               <span className="shrink-0">{trace.agent}</span>
@@ -214,11 +222,15 @@ function TraceItem({
 
         <span className="min-w-0 tabular-nums">
           <span className="flex items-center gap-2.5 text-[12.5px] text-foreground">
-            <span>输入 {formatTokens(ctxUsed > 0 ? ctxUsed : trace.inputTokens)}</span>
-            <span className="text-muted-foreground">输出 {formatTokens(trace.outputTokens)}</span>
+            <span>{t('live.trace.input', { tokens: formatTokens(ctxUsed > 0 ? ctxUsed : trace.inputTokens) })}</span>
+            <span className="text-muted-foreground">
+              {t('live.trace.output', { tokens: formatTokens(trace.outputTokens) })}
+            </span>
           </span>
           <span className="mt-0.5 flex items-center gap-2.5 text-[12px] text-muted-foreground">
-            {cachePct != null ? <span className="text-foreground/75">缓存 {cachePct}%</span> : null}
+            {cachePct != null ? (
+              <span className="text-foreground/75">{t('live.trace.cache', { pct: cachePct })}</span>
+            ) : null}
             {ctxPct != null && trace.contextWindow ? (
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-1 w-10 overflow-hidden rounded-[1px] bg-foreground/12">
@@ -238,13 +250,19 @@ function TraceItem({
             {trace.tps ? formatTps(trace.tps) : formatDuration(trace.totalMs)}
           </span>
           <span className="block truncate text-[12px] text-muted-foreground">
-            {trace.ttftMs != null ? `首字延迟 ${formatDuration(trace.ttftMs)}` : failed ? '请求失败' : '—'}
+            {trace.ttftMs != null
+              ? t('live.trace.ttftValue', { duration: formatDuration(trace.ttftMs) })
+              : failed
+                ? t('live.trace.failed')
+                : '—'}
           </span>
         </span>
 
         <span className="text-right tabular-nums">
           <span className="block text-[12.5px] text-foreground">{formatUsd(trace.billedCostUsd)}</span>
-          <span className="block font-mono text-[12px] text-muted-foreground">{formatClock(trace.startedAtMs)}</span>
+          <span className="block font-mono text-[12px] text-muted-foreground">
+            {formatClock(trace.startedAtMs, locale)}
+          </span>
         </span>
       </button>
 
@@ -255,11 +273,11 @@ function TraceItem({
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div className="rounded-lg border bg-background p-3">
               <div className="flex items-center justify-between text-[12px] font-medium text-muted-foreground">
-                <span>Token 与上下文窗口</span>
+                <span>{t('live.detail.tokensAndContext')}</span>
                 {trace.contextWindow ? (
                   <span className="font-mono tabular-nums">
                     {formatTokens(ctxUsed)} / {formatContext(trace.contextWindow)}
-                    {ctxPct != null ? `（${ctxPct}%）` : ''}
+                    {ctxPct != null ? t('live.detail.pctParen', { pct: ctxPct }) : ''}
                   </span>
                 ) : null}
               </div>
@@ -269,7 +287,7 @@ function TraceItem({
                   {trace.cacheReadTokens ? (
                     <span
                       className="h-full bg-foreground/85"
-                      title={`缓存读取 ${formatTokens(trace.cacheReadTokens)}`}
+                      title={t('live.detail.cacheReadTitle', { tokens: formatTokens(trace.cacheReadTokens) })}
                       style={{
                         width: `${Math.min(100, (trace.cacheReadTokens / trace.contextWindow) * 100)}%`,
                       }}
@@ -278,7 +296,7 @@ function TraceItem({
                   {nonCachedInput > 0 ? (
                     <span
                       className="h-full bg-foreground/40"
-                      title={`新增输入 ${formatTokens(freshInput)}`}
+                      title={t('live.detail.freshInputTitle', { tokens: formatTokens(freshInput) })}
                       style={{
                         width: `${Math.min(100, (nonCachedInput / trace.contextWindow) * 100)}%`,
                       }}
@@ -289,31 +307,35 @@ function TraceItem({
 
               <dl className="mt-2.5 divide-y text-[12px] tabular-nums">
                 <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">新增输入</dt>
+                  <dt className="text-muted-foreground">{t('live.detail.freshInput')}</dt>
                   <dd className="font-mono">{formatTokens(freshInput)}</dd>
                 </div>
                 <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">缓存读取 / 写入</dt>
+                  <dt className="text-muted-foreground">{t('live.detail.cacheReadWrite')}</dt>
                   <dd className="font-mono">
                     {formatTokens(trace.cacheReadTokens)} / {formatTokens(trace.cacheWriteTokens)}
-                    {cachePct != null ? `（${cachePct}%）` : ''}
+                    {cachePct != null ? t('live.detail.pctParen', { pct: cachePct }) : ''}
                   </dd>
                 </div>
                 <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">输出</dt>
+                  <dt className="text-muted-foreground">{t('live.detail.output')}</dt>
                   <dd className="flex items-center gap-2 font-mono">
                     <span>{formatTokens(trace.outputTokens)}</span>
                     {trace.reasoningTokens ? (
-                      <span className="text-muted-foreground">含思考 {formatTokens(trace.reasoningTokens)}</span>
+                      <span className="text-muted-foreground">
+                        {t('live.detail.reasoning', { tokens: formatTokens(trace.reasoningTokens) })}
+                      </span>
                     ) : null}
                   </dd>
                 </div>
                 <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">费用</dt>
+                  <dt className="text-muted-foreground">{t('live.detail.cost')}</dt>
                   <dd className="flex items-center gap-2 font-mono">
                     <span>{formatUsd(trace.billedCostUsd)}</span>
                     {trace.cacheSavedUsd > 0 ? (
-                      <span className="text-success">节省 {formatUsd(trace.cacheSavedUsd)}</span>
+                      <span className="text-success">
+                        {t('live.detail.saved', { amount: formatUsd(trace.cacheSavedUsd) })}
+                      </span>
                     ) : null}
                   </dd>
                 </div>
@@ -322,22 +344,22 @@ function TraceItem({
 
             <div className="rounded-lg border bg-background p-3">
               <div className="flex items-center justify-between text-[12px] font-medium text-muted-foreground">
-                <span>延迟与路由尝试</span>
+                <span>{t('live.detail.latencyAndRouting')}</span>
                 {trace.stopReason ? <span className="font-mono">{trace.stopReason}</span> : null}
               </div>
               <dl className="mt-2 divide-y text-[12px] tabular-nums">
                 <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">生成速度</dt>
+                  <dt className="text-muted-foreground">{t('live.detail.speed')}</dt>
                   <dd className="font-mono font-medium">{formatTps(trace.tps)}</dd>
                 </div>
                 <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">首字延迟 / 总耗时</dt>
+                  <dt className="text-muted-foreground">{t('live.detail.ttftTotal')}</dt>
                   <dd className="font-mono">
                     {trace.ttftMs != null ? formatDuration(trace.ttftMs) : '—'} / {formatDuration(trace.totalMs)}
                   </dd>
                 </div>
                 <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">请求 ID</dt>
+                  <dt className="text-muted-foreground">{t('live.detail.requestId')}</dt>
                   <dd
                     className="selectable truncate pl-4 font-mono text-[12px] text-muted-foreground"
                     title={trace.requestId}
@@ -381,7 +403,7 @@ function TraceItem({
 
           {trace.toolCalls.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[12px] text-muted-foreground">调用工具</span>
+              <span className="text-[12px] text-muted-foreground">{t('live.detail.toolCalls')}</span>
               {trace.toolCalls.map((name, i) => (
                 <span
                   key={`${name}-${i}`}
@@ -411,6 +433,7 @@ export function LivePage({
   onRefresh: () => void;
   onInstallUsage: (pluginId: string | null) => void;
 }) {
+  const { t, plural } = useI18n();
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [agentFilter, setAgentFilter] = useState('all');
   const [query, setQuery] = useState('');
@@ -472,35 +495,50 @@ export function LivePage({
       : snapshot.inflight.slice(0, INFLIGHT_LIMIT);
 
   const statusOpts: [string, string][] = [
-    ['all', '全部'],
-    ['failed', failedCount > 0 ? `失败 ${failedCount}` : '失败'],
-    ...(reroutedCount > 0 ? [['rerouted', `已回退 ${reroutedCount}`] as [string, string]] : []),
+    ['all', t('live.filter.all')],
+    ['failed', failedCount > 0 ? t('live.filter.failedCount', { count: failedCount }) : t('live.filter.failed')],
+    ...(reroutedCount > 0
+      ? [['rerouted', t('live.filter.reroutedCount', { count: reroutedCount })] as [string, string]]
+      : []),
   ];
 
   return (
     <div className="space-y-2 pt-3">
       <div className="grid grid-cols-2 divide-y rounded-xl border sm:grid-cols-4 sm:divide-x sm:divide-y-0">
         <TelemetryCell
-          label="进行中"
-          value={`${snapshot.inflight.length} 个请求`}
+          label={t('live.kpi.inFlight')}
+          value={plural(snapshot.inflight.length, {
+            one: 'live.kpi.requestsOne',
+            other: 'live.kpi.requestsOther',
+          })}
           tone={snapshot.inflight.length > 0 ? 'active' : 'muted'}
         />
         <TelemetryCell
-          label="生成速度"
+          label={t('live.kpi.speed')}
           value={flow && flow.tokPerSec > 0 ? `${flow.tokPerSec.toFixed(1)} tok/s` : '—'}
           tone={flow && flow.tokPerSec > 0 ? undefined : 'muted'}
         />
         <TelemetryCell
-          label="首字延迟（P50）"
+          label={t('live.kpi.ttftP50')}
           value={flow?.p50TtftMs != null ? formatDuration(flow.p50TtftMs) : '—'}
           tone={flow?.p50TtftMs != null ? undefined : 'muted'}
         />
         <TelemetryCell
-          label="近 1 分钟"
-          value={flow ? `${flow.requestsLastMin} 次` : '—'}
+          label={t('live.kpi.lastMin')}
+          value={
+            flow
+              ? plural(flow.requestsLastMin, {
+                  one: 'live.kpi.countOne',
+                  other: 'live.kpi.countOther',
+                })
+              : '—'
+          }
           sub={
             flow && flow.requestsLastMin > 0 && recentFailedCount > 0
-              ? `${recentFailedCount} 次异常`
+              ? plural(recentFailedCount, {
+                  one: 'live.kpi.errorsOne',
+                  other: 'live.kpi.errorsOther',
+                })
               : undefined
           }
           tone={flow ? undefined : 'muted'}
@@ -510,7 +548,7 @@ export function LivePage({
       <section>
         <div className="flex items-center justify-between pt-5 pb-2">
           <Sub flush>
-            进行中的请求
+            {t('live.inflight.title')}
             {snapshot.inflight.length > 0 ? (
               <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">{snapshot.inflight.length}</span>
             ) : null}
@@ -523,7 +561,7 @@ export function LivePage({
             onClick={onRefresh}
           >
             <RefreshCwIcon className="size-3.5" />
-            刷新
+            {t('live.action.refresh')}
           </Button>
         </div>
         {snapshot.inflight.length > 0 ? (
@@ -537,8 +575,11 @@ export function LivePage({
               <div className="flex items-center justify-between border-t bg-muted/20 px-4 py-2 text-[12px] text-muted-foreground tabular-nums">
                 <span>
                   {inflightExpanded
-                    ? `已显示全部 ${snapshot.inflight.length} 个请求`
-                    : `显示前 ${INFLIGHT_LIMIT} 个，共 ${snapshot.inflight.length} 个进行中`}
+                    ? t('live.inflight.showingAll', { count: snapshot.inflight.length })
+                    : t('live.inflight.showingSome', {
+                        shown: INFLIGHT_LIMIT,
+                        total: snapshot.inflight.length,
+                      })}
                 </span>
                 <Button
                   size="sm"
@@ -547,14 +588,16 @@ export function LivePage({
                   className="-mr-2 h-7 px-2 text-[12px]"
                   onClick={() => setInflightExpanded((v) => !v)}
                 >
-                  {inflightExpanded ? '收起' : `展开其余 ${snapshot.inflight.length - INFLIGHT_LIMIT} 个`}
+                  {inflightExpanded
+                    ? t('live.action.collapse')
+                    : t('live.inflight.expandMore', { count: snapshot.inflight.length - INFLIGHT_LIMIT })}
                 </Button>
               </div>
             ) : null}
           </div>
         ) : (
           <p className="rounded-xl border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground">
-            当前无进行中的请求
+            {t('live.inflight.empty')}
           </p>
         )}
       </section>
@@ -562,13 +605,13 @@ export function LivePage({
       <section>
         <div className="flex flex-wrap items-center justify-between gap-2 pt-5 pb-2">
           <Sub flush>
-            请求日志
+            {t('live.traces.title')}
             {filteredTraces.length > 0 ? (
               <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">{filteredTraces.length}</span>
             ) : null}
           </Sub>
           <Seg
-            label="请求筛选"
+            label={t('live.filter.label')}
             t="live-filter"
             v={activeFilter}
             opts={statusOpts}
@@ -592,16 +635,16 @@ export function LivePage({
                   setQuery(e.target.value);
                   setPage(1);
                 }}
-                placeholder="搜索模型、供应商或请求 ID"
+                placeholder={t('live.search.placeholder')}
               />
             </Input.Group>
             {distinctAgents.length >= 2 ? (
               <Pick
-                label="按 Agent 筛选"
+                label={t('live.agentFilter.label')}
                 t="live-agent-filter"
                 size="sm"
                 v={activeAgent}
-                opts={[['all', '全部 Agent'], ...distinctAgents.map((a) => [a, a] as [string, string])]}
+                opts={[['all', t('live.agentFilter.all')], ...distinctAgents.map((a) => [a, a] as [string, string])]}
                 on={(v) => {
                   setAgentFilter(v);
                   setPage(1);
@@ -618,21 +661,21 @@ export function LivePage({
               <div
                 className={`grid ${TRACE_COLS} items-center gap-x-3 border-b bg-muted/35 px-3.5 py-2 text-[12px] font-medium text-muted-foreground`}
               >
-                <span>状态</span>
-                <span>模型与 Agent</span>
-                <span>供应商</span>
-                <span>Token 与上下文</span>
-                <span>速度与延迟</span>
-                <span className="text-right">费用 / 时间</span>
+                <span>{t('live.table.status')}</span>
+                <span>{t('live.table.modelAgent')}</span>
+                <span>{t('live.table.provider')}</span>
+                <span>{t('live.table.tokensContext')}</span>
+                <span>{t('live.table.speedLatency')}</span>
+                <span className="text-right">{t('live.table.costTime')}</span>
               </div>
               <div className="divide-y">
-                {visibleTraces.map((t) => (
+                {visibleTraces.map((tr) => (
                   <TraceItem
-                    key={t.requestId}
-                    trace={t}
+                    key={tr.requestId}
+                    trace={tr}
                     marks={snapshot.marks}
-                    open={expandedId === t.requestId}
-                    onToggle={() => setExpandedId((cur) => (cur === t.requestId ? null : t.requestId))}
+                    open={expandedId === tr.requestId}
+                    onToggle={() => setExpandedId((cur) => (cur === tr.requestId ? null : tr.requestId))}
                   />
                 ))}
               </div>
@@ -640,16 +683,16 @@ export function LivePage({
               {filteredTraces.length > 15 ? (
                 <div className="flex items-center justify-between border-t bg-muted/20 px-3.5 py-2 text-[12px] text-muted-foreground tabular-nums">
                   <div className="flex items-center gap-2">
-                    <span>每页显示</span>
+                    <span>{t('live.page.perPage')}</span>
                     <Pick
-                      label="每页显示条数"
+                      label={t('live.page.perPageLabel')}
                       t="live-page-size"
                       size="sm"
                       v={String(pageSize)}
                       opts={[
-                        ['15', '15 条'],
-                        ['30', '30 条'],
-                        ['60', '60 条'],
+                        ['15', t('live.page.sizeOption', { count: 15 })],
+                        ['30', t('live.page.sizeOption', { count: 30 })],
+                        ['60', t('live.page.sizeOption', { count: 60 })],
                       ]}
                       on={(v) => {
                         setPageSize(Number(v) || 15);
@@ -660,13 +703,13 @@ export function LivePage({
                   </div>
                   <div className="flex items-center gap-2">
                     <span>
-                      第 {currentPage} / {totalPages} 页
+                      {t('live.page.indicator', { current: currentPage, total: totalPages })}
                     </span>
                     <Button
                       size="icon-sm"
                       variant="ghost"
                       data-t="live-prev"
-                      aria-label="上一页"
+                      aria-label={t('live.page.prev')}
                       disabled={currentPage <= 1}
                       onClick={() => setPage((p) => Math.max(1, p - 1))}
                     >
@@ -676,7 +719,7 @@ export function LivePage({
                       size="icon-sm"
                       variant="ghost"
                       data-t="live-next"
-                      aria-label="下一页"
+                      aria-label={t('live.page.next')}
                       disabled={currentPage >= totalPages}
                       onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                     >
@@ -697,17 +740,17 @@ export function LivePage({
                 data-t="install-usage"
                 onClick={() => onInstallUsage(snapshot.usageStatus?.pluginId ?? null)}
               >
-                {snapshot.usageStatus?.pluginId ? '安装用量插件' : '前往插件管理'}
+                {snapshot.usageStatus?.pluginId ? t('live.usage.installPlugin') : t('live.usage.managePlugins')}
               </Button>
             }
           >
-            安装用量记录插件后，可在此查看历史请求日志、延迟分布与回退记录
+            {t('live.usage.pluginRequired')}
           </Notice>
         ) : (
           <p className="rounded-xl border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground">
             {query.trim() || activeAgent !== 'all' || activeFilter !== 'all'
-              ? '无匹配的请求记录'
-              : '暂无历史请求记录'}
+              ? t('live.traces.emptyFiltered')
+              : t('live.traces.empty')}
           </p>
         )}
       </section>

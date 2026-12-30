@@ -3,15 +3,9 @@ import { RefreshCwIcon, Trash2Icon } from 'lucide-react';
 import { Button } from '@/components/panelui/button';
 import { AgentPic, BrandLogo } from '../art';
 import { Notice, QuotaBar, Seg, Sub } from '../components/shared';
-import { formatDuration, formatTokens, formatTps, formatUsd } from '../format';
-import type { UiSnapshot, UiUsageBucket, UiUsagePoint } from '../types';
-
-function fmtBucketTime(ms: number, range: string): string {
-  const d = new Date(ms);
-  const pad = (v: number) => String(v).padStart(2, '0');
-  if (range === 'today') return `${pad(d.getHours())}:00`;
-  return `${d.getMonth() + 1}/${d.getDate()}`;
-}
+import { formatBucketDate, formatCount, formatDuration, formatTokens, formatTps, formatUsd } from '../format';
+import { useI18n } from '../i18n';
+import type { Locale, UiSnapshot, UiUsageBucket, UiUsagePoint } from '../types';
 
 function mergeUsagePoint(prev: UiUsagePoint | undefined, p: UiUsagePoint): UiUsagePoint {
   if (!prev) return { ...p };
@@ -41,7 +35,7 @@ interface ChartSlot {
  * Normalize backend buckets onto a complete, uniform timeline so sparse usage
  * never inflates into giant bars and 24h / 30d full load stays evenly rhythmic.
  */
-function buildChartSlots(points: UiUsagePoint[], range: UsageRange): ChartSlot[] {
+function buildChartSlots(points: UiUsagePoint[], range: UsageRange, locale: Locale): ChartSlot[] {
   if (range === 'today') {
     const byHour = new Map<number, UiUsagePoint>();
     for (const p of points) {
@@ -74,12 +68,11 @@ function buildChartSlots(points: UiUsagePoint[], range: UsageRange): ChartSlot[]
     }
     return Array.from({ length: days }, (_, idx) => {
       const ms = endDay - (days - 1 - idx) * 86_400_000;
-      const d = new Date(ms);
       const k = dayKey(ms);
       const showTick = days <= 7 ? true : idx === 0 || idx === days - 1 || idx % 6 === 0;
       return {
         key: `d-${k}`,
-        label: `${d.getMonth() + 1}/${d.getDate()}`,
+        label: formatBucketDate(ms, range, locale),
         showTick,
         point: byDay.get(k) ?? null,
       };
@@ -90,7 +83,7 @@ function buildChartSlots(points: UiUsagePoint[], range: UsageRange): ChartSlot[]
   const stride = Math.max(1, Math.ceil(total / 6));
   return points.map((p, idx) => ({
     key: `a-${p.bucketStartMs}-${idx}`,
-    label: fmtBucketTime(p.bucketStartMs, 'all'),
+    label: formatBucketDate(p.bucketStartMs, 'all', locale),
     showTick: total <= 7 || idx === 0 || idx === total - 1 || idx % stride === 0,
     point: p,
   }));
@@ -105,14 +98,15 @@ function TrendChart({
   range: UsageRange;
   metric: ChartMetric;
 }) {
+  const { locale, t, plural } = useI18n();
   const [hovered, setHovered] = useState<number | null>(null);
-  const slots = useMemo(() => buildChartSlots(points, range), [points, range]);
+  const slots = useMemo(() => buildChartSlots(points, range, locale), [points, range, locale]);
 
   const hasData = points.some((p) => p.requests > 0 || p.totalTokens > 0 || p.billedCostUsd > 0);
   if (!hasData || slots.length === 0) {
     return (
       <p className="rounded-xl border border-dashed py-8 text-center text-[13px] text-muted-foreground">
-        暂无趋势数据
+        {t('usage.chart.empty')}
       </p>
     );
   }
@@ -135,6 +129,13 @@ function TrendChart({
   const tooltipAlign =
     activeCenterPct < 24 ? 'left-0 translate-x-0' : activeCenterPct > 76 ? 'right-0 translate-x-0' : '-translate-x-1/2';
 
+  const peakValue =
+    metric === 'tokens'
+      ? formatTokens(maxVal)
+      : metric === 'requests'
+        ? plural(Math.round(maxVal), { one: 'usage.unit.reqOne', other: 'usage.unit.reqOther' })
+        : formatUsd(maxVal, '$0.00');
+
   return (
     <div className="relative rounded-xl border p-4">
       <div className="mb-2 flex h-4 items-center justify-between text-[12px] text-muted-foreground tabular-nums">
@@ -142,24 +143,17 @@ function TrendChart({
           <div className="flex items-center gap-3.5">
             <span className="inline-flex items-center gap-1.5">
               <i className="inline-block size-2 rounded-[1px] bg-foreground/25" />
-              输入与缓存
+              {t('usage.chart.inputCache')}
             </span>
             <span className="inline-flex items-center gap-1.5">
               <i className="inline-block size-2 rounded-[1px] bg-foreground/85" />
-              输出
+              {t('usage.chart.output')}
             </span>
           </div>
         ) : (
           <span />
         )}
-        <span className="font-mono">
-          峰值{' '}
-          {metric === 'tokens'
-            ? formatTokens(maxVal)
-            : metric === 'requests'
-              ? `${Math.round(maxVal)} 次`
-              : formatUsd(maxVal, '$0.00')}
-        </span>
+        <span className="font-mono">{t('usage.chart.peak', { value: peakValue })}</span>
       </div>
 
       <div className="relative">
@@ -178,19 +172,21 @@ function TrendChart({
             </div>
             <dl className="space-y-1 text-[12px]">
               <div className="flex justify-between gap-3">
-                <dt className="text-muted-foreground">输入</dt>
+                <dt className="text-muted-foreground">{t('usage.chart.tooltip.input')}</dt>
                 <dd className="font-mono text-foreground">{formatTokens(active.inputTokens)}</dd>
               </div>
               <div className="flex justify-between gap-3">
-                <dt className="text-muted-foreground">输出</dt>
+                <dt className="text-muted-foreground">{t('usage.chart.tooltip.output')}</dt>
                 <dd className="font-mono text-foreground">{formatTokens(active.outputTokens)}</dd>
               </div>
               <div className="flex justify-between gap-3">
-                <dt className="text-muted-foreground">请求</dt>
+                <dt className="text-muted-foreground">{t('usage.chart.tooltip.requests')}</dt>
                 <dd className="font-mono text-foreground">
-                  {active.requests} 次
+                  {plural(active.requests, { one: 'usage.unit.reqOne', other: 'usage.unit.reqOther' })}
                   {active.errorRequests > 0 ? (
-                    <span className="ml-1 text-destructive">{active.errorRequests} 失败</span>
+                    <span className="ml-1 text-destructive">
+                      {t('usage.chart.tooltip.failed', { count: active.errorRequests })}
+                    </span>
                   ) : null}
                 </dd>
               </div>
@@ -202,7 +198,7 @@ function TrendChart({
           viewBox={`0 0 ${w} ${h}`}
           className="block h-[152px] w-full overflow-visible"
           role="img"
-          aria-label="用量趋势柱状图"
+          aria-label={t('usage.chart.ariaLabel')}
         >
           {[0, 0.5, 1].map((ratio) => {
             const y = padTop + chartH * (1 - ratio);
@@ -314,12 +310,13 @@ function BreakdownTable({
   kind: 'agent' | 'model' | 'provider';
   marks: Record<string, string>;
 }) {
+  const { locale, t, plural } = useI18n();
   const [expanded, setExpanded] = useState(false);
 
   if (rows.length === 0) {
     return (
       <p className="rounded-xl border border-dashed py-6 text-center text-[13px] text-muted-foreground">
-        暂无明细数据
+        {t('usage.table.empty')}
       </p>
     );
   }
@@ -329,14 +326,20 @@ function BreakdownTable({
   return (
     <div className="overflow-x-auto rounded-xl border">
       <div className="min-w-[680px]">
-        <div className="grid grid-cols-[minmax(155px,1.25fr)_64px_92px_78px_72px_minmax(150px,1fr)_72px] items-center gap-3 border-b bg-muted/35 px-3.5 py-2 text-[12px] font-medium text-muted-foreground">
-          <span>{kind === 'agent' ? 'Agent' : kind === 'model' ? '模型' : '供应商'}</span>
-          <span className="text-right">请求数</span>
-          <span className="text-right">平均速度</span>
-          <span className="text-right">首字延迟</span>
-          <span className="text-right">缓存命中</span>
-          <span className="text-right">Token 用量</span>
-          <span className="text-right">费用</span>
+        <div className="grid grid-cols-[minmax(155px,1.25fr)_70px_92px_78px_72px_minmax(150px,1fr)_72px] items-center gap-3 border-b bg-muted/35 px-3.5 py-2 text-[12px] font-medium text-muted-foreground">
+          <span>
+            {kind === 'agent'
+              ? t('usage.table.col.agent')
+              : kind === 'model'
+                ? t('usage.table.col.model')
+                : t('usage.table.col.provider')}
+          </span>
+          <span className="text-right">{t('usage.table.col.requests')}</span>
+          <span className="text-right">{t('usage.table.col.avgSpeed')}</span>
+          <span className="text-right">{t('usage.table.col.ttft')}</span>
+          <span className="text-right">{t('usage.table.col.cacheHit')}</span>
+          <span className="text-right">{t('usage.table.col.tokens')}</span>
+          <span className="text-right">{t('usage.table.col.cost')}</span>
         </div>
         <div className="divide-y">
           {shown.map((r) => {
@@ -344,7 +347,7 @@ function BreakdownTable({
             return (
               <div
                 key={r.key}
-                className="grid grid-cols-[minmax(155px,1.25fr)_64px_92px_78px_72px_minmax(150px,1fr)_72px] items-center gap-3 px-3.5 py-2.5 text-[13px] tabular-nums"
+                className="grid grid-cols-[minmax(155px,1.25fr)_70px_92px_78px_72px_minmax(150px,1fr)_72px] items-center gap-3 px-3.5 py-2.5 text-[13px] tabular-nums"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
                   {kind === 'agent' ? (
@@ -363,9 +366,14 @@ function BreakdownTable({
                 </div>
 
                 <div className="text-right">
-                  <span className="text-foreground">{r.requests}</span>
+                  <span className="text-foreground">{formatCount(r.requests, locale)}</span>
                   {r.failedRequests > 0 ? (
-                    <span className="block text-[12px] text-destructive">{r.failedRequests} 次失败</span>
+                    <span className="block text-[12px] text-destructive">
+                      {plural(r.failedRequests, {
+                        one: 'usage.table.failedOne',
+                        other: 'usage.table.failedOther',
+                      })}
+                    </span>
                   ) : null}
                 </div>
 
@@ -384,8 +392,8 @@ function BreakdownTable({
                 <div className="text-right">
                   <span className="font-medium text-foreground">{formatTokens(r.totalTokens)}</span>
                   <span className="mt-0.5 flex justify-end gap-2 text-[12px] text-muted-foreground">
-                    <span>输入 {formatTokens(r.inputTokens)}</span>
-                    <span>输出 {formatTokens(r.outputTokens)}</span>
+                    <span>{t('usage.table.input', { tokens: formatTokens(r.inputTokens) })}</span>
+                    <span>{t('usage.table.output', { tokens: formatTokens(r.outputTokens) })}</span>
                   </span>
                 </div>
 
@@ -398,7 +406,9 @@ function BreakdownTable({
         {rows.length > BREAKDOWN_LIMIT ? (
           <div className="flex items-center justify-between border-t bg-muted/20 px-3.5 py-2 text-[12px] text-muted-foreground tabular-nums">
             <span>
-              {expanded ? `已显示全部 ${rows.length} 项` : `显示前 ${BREAKDOWN_LIMIT} 项，共 ${rows.length} 项`}
+              {expanded
+                ? t('usage.table.showingAll', { count: rows.length })
+                : t('usage.table.showingSome', { shown: BREAKDOWN_LIMIT, total: rows.length })}
             </span>
             <Button
               size="sm"
@@ -407,7 +417,7 @@ function BreakdownTable({
               className="h-7 px-2 text-[12px]"
               onClick={() => setExpanded((v) => !v)}
             >
-              {expanded ? '收起' : `展开全部 ${rows.length} 项`}
+              {expanded ? t('usage.action.collapse') : t('usage.table.expandAll', { count: rows.length })}
             </Button>
           </div>
         ) : null}
@@ -427,6 +437,7 @@ export function UsagePage({
   onClearHistory: () => void;
   onInstallUsage: (pluginId: string | null) => void;
 }) {
+  const { locale, t, plural } = useI18n();
   const [range, setRange] = useState<UsageRange>('today');
   const [metric, setMetric] = useState<ChartMetric>('tokens');
   const [group, setGroup] = useState<'agent' | 'model' | 'provider'>('agent');
@@ -453,14 +464,14 @@ export function UsagePage({
     <div className="space-y-4 pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Seg
-          label="统计范围"
+          label={t('usage.range.label')}
           t="usage-range"
           v={range}
           opts={[
-            ['today', '今日'],
-            ['7d', '近 7 天'],
-            ['30d', '近 30 天'],
-            ['all', '全部'],
+            ['today', t('usage.range.today')],
+            ['7d', t('usage.range.7d')],
+            ['30d', t('usage.range.30d')],
+            ['all', t('usage.range.all')],
           ]}
           on={(v) => setRange(v === '7d' || v === '30d' || v === 'all' ? v : 'today')}
         />
@@ -470,7 +481,7 @@ export function UsagePage({
               {formatUsd(summary.billedCostUsd, '$0.00')}
               {budget?.monthlyLimitUsd ? (
                 <span className="ml-1.5 text-[12px] font-normal text-muted-foreground">
-                  / 月预算 {formatUsd(budget.monthlyLimitUsd, '$0.00')}
+                  {t('usage.budget.monthly', { amount: formatUsd(budget.monthlyLimitUsd, '$0.00') })}
                 </span>
               ) : null}
             </span>
@@ -483,7 +494,7 @@ export function UsagePage({
             onClick={() => onLoadRange(range)}
           >
             <RefreshCwIcon className="size-3.5" />
-            刷新
+            {t('usage.action.refresh')}
           </Button>
         </div>
       </div>
@@ -498,11 +509,11 @@ export function UsagePage({
               data-t="install-usage"
               onClick={() => onInstallUsage(snapshot.usageStatus?.pluginId ?? null)}
             >
-              {snapshot.usageStatus?.pluginId ? '安装用量插件' : '前往插件管理'}
+              {snapshot.usageStatus?.pluginId ? t('usage.plugin.install') : t('usage.plugin.manage')}
             </Button>
           }
         >
-          安装用量记录插件后，可统计 Token 趋势、缓存节省与费用明细
+          {t('usage.plugin.required')}
         </Notice>
       ) : null}
 
@@ -577,7 +588,7 @@ export function UsagePage({
                   <div className="flex items-baseline justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate text-[13.5px] font-medium">{rq.name}</span>
-                      <span className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                      <span className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 text-[12px] text-muted-foreground">
                         {rq.nodeName}
                       </span>
                     </div>
@@ -629,58 +640,69 @@ export function UsagePage({
 
       <div className="grid grid-cols-2 divide-y rounded-xl border sm:grid-cols-4 sm:divide-x sm:divide-y-0 tabular-nums">
         <div className="min-w-0 px-4 py-3">
-          <div className="text-[12px] font-medium text-muted-foreground">总 Token</div>
+          <div className="text-[12px] font-medium text-muted-foreground">{t('usage.kpi.totalTokens')}</div>
           <div className="mt-1 truncate text-[20px] font-semibold tracking-[-0.015em]">
             {summary && summary.requests > 0 ? formatTokens(summary.totalTokens) : '—'}
           </div>
           <div className="mt-1 flex flex-wrap gap-x-3 text-[12px] text-muted-foreground">
             {summary && summary.requests > 0 ? (
               <>
-                <span>输入 {formatTokens(summary.inputTokens)}</span>
-                <span>输出 {formatTokens(summary.outputTokens)}</span>
+                <span>{t('usage.kpi.input', { tokens: formatTokens(summary.inputTokens) })}</span>
+                <span>{t('usage.kpi.output', { tokens: formatTokens(summary.outputTokens) })}</span>
               </>
             ) : (
-              <span>暂无用量记录</span>
+              <span>{t('usage.kpi.noUsage')}</span>
             )}
           </div>
         </div>
         <div className="min-w-0 px-4 py-3">
-          <div className="text-[12px] font-medium text-muted-foreground">缓存读取</div>
+          <div className="text-[12px] font-medium text-muted-foreground">{t('usage.kpi.cacheRead')}</div>
           <div className="mt-1 truncate text-[20px] font-semibold tracking-[-0.015em]">
             {summary && summary.requests > 0 ? formatTokens(summary.cacheReadTokens) : '—'}
           </div>
           <div className="mt-1 flex flex-wrap gap-x-2.5 text-[12px] text-muted-foreground">
-            <span>{summary?.cacheHitRatePct != null ? `命中率 ${summary.cacheHitRatePct.toFixed(1)}%` : '暂无数据'}</span>
+            <span>
+              {summary?.cacheHitRatePct != null
+                ? t('usage.kpi.hitRate', { pct: summary.cacheHitRatePct.toFixed(1) })
+                : t('usage.kpi.noData')}
+            </span>
             {summary && summary.cacheSavedUsd > 0 ? (
-              <span className="text-success">节省 {formatUsd(summary.cacheSavedUsd, '$0.00')}</span>
+              <span className="text-success">
+                {t('usage.kpi.saved', { amount: formatUsd(summary.cacheSavedUsd, '$0.00') })}
+              </span>
             ) : null}
           </div>
         </div>
         <div className="min-w-0 px-4 py-3">
-          <div className="text-[12px] font-medium text-muted-foreground">生成速度</div>
+          <div className="text-[12px] font-medium text-muted-foreground">{t('usage.kpi.speed')}</div>
           <div className="mt-1 truncate text-[20px] font-semibold tracking-[-0.015em]">
             {formatTps(summary?.outputTps)}
           </div>
           <div className="mt-1 text-[12px] text-muted-foreground">
             {summary?.p50TtftMs != null
-              ? `首字延迟 ${formatDuration(summary.p50TtftMs)}（P50）`
+              ? t('usage.kpi.ttftP50', { duration: formatDuration(summary.p50TtftMs) })
               : summary?.avgTtftMs != null
-                ? `平均首字延迟 ${formatDuration(summary.avgTtftMs)}`
-                : '暂无延迟数据'}
+                ? t('usage.kpi.ttftAvg', { duration: formatDuration(summary.avgTtftMs) })
+                : t('usage.kpi.noLatency')}
           </div>
         </div>
         <div className="min-w-0 px-4 py-3">
-          <div className="text-[12px] font-medium text-muted-foreground">请求次数</div>
+          <div className="text-[12px] font-medium text-muted-foreground">{t('usage.kpi.requests')}</div>
           <div className="mt-1 truncate text-[20px] font-semibold tracking-[-0.015em]">
-            {summary && summary.requests > 0 ? summary.requests : '—'}
+            {summary && summary.requests > 0 ? formatCount(summary.requests, locale) : '—'}
           </div>
           <div className="mt-1 text-[12px] text-muted-foreground">
             {!summary || summary.requests === 0 ? (
-              '暂无请求'
+              t('usage.kpi.noRequests')
             ) : summary.errorRequests > 0 ? (
-              <span className="text-destructive">{summary.errorRequests} 次失败</span>
+              <span className="text-destructive">
+                {plural(summary.errorRequests, {
+                  one: 'usage.kpi.failedOne',
+                  other: 'usage.kpi.failedOther',
+                })}
+              </span>
             ) : (
-              '全部成功'
+              t('usage.kpi.allSucceeded')
             )}
           </div>
         </div>
@@ -688,15 +710,15 @@ export function UsagePage({
 
       <section>
         <div className="flex flex-wrap items-center justify-between gap-2 pt-3 pb-2">
-          <Sub flush>用量趋势</Sub>
+          <Sub flush>{t('usage.trend.title')}</Sub>
           <Seg
-            label="趋势指标"
+            label={t('usage.trend.metricLabel')}
             t="usage-metric"
             v={metric}
             opts={[
-              ['tokens', 'Token'],
-              ['requests', '请求数'],
-              ['cost', '费用'],
+              ['tokens', t('usage.trend.metric.tokens')],
+              ['requests', t('usage.trend.metric.requests')],
+              ['cost', t('usage.trend.metric.cost')],
             ]}
             on={(v) => setMetric(v === 'requests' || v === 'cost' ? v : 'tokens')}
           />
@@ -706,15 +728,15 @@ export function UsagePage({
 
       <section>
         <div className="flex flex-wrap items-center justify-between gap-2 pt-3 pb-2">
-          <Sub flush>消耗明细</Sub>
+          <Sub flush>{t('usage.breakdown.title')}</Sub>
           <Seg
-            label="明细维度"
+            label={t('usage.breakdown.groupLabel')}
             t="usage-group"
             v={group}
             opts={[
-              ['agent', '按 Agent'],
-              ['model', '按模型'],
-              ['provider', '按供应商'],
+              ['agent', t('usage.breakdown.byAgent')],
+              ['model', t('usage.breakdown.byModel')],
+              ['provider', t('usage.breakdown.byProvider')],
             ]}
             on={(v) => setGroup(v === 'model' || v === 'provider' ? v : 'agent')}
           />
@@ -723,16 +745,16 @@ export function UsagePage({
       </section>
 
       {summary && summary.requests > 0 ? (
-        <section className="flex items-center justify-between border-t pt-4">
+        <section className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
           <span className="text-[12.5px] text-muted-foreground">
             {snapshot.workspace.active === 'local'
-              ? '仅清空本机用量历史，不影响供应商和 Agent 配置'
-              : '仅清空当前远程节点的用量历史，不影响供应商和本机配置'}
+              ? t('usage.clear.hintLocal')
+              : t('usage.clear.hintRemote')}
           </span>
           {confirmClear ? (
             <div className="flex items-center gap-2">
               <Button size="sm" variant="ghost" onClick={() => setConfirmClear(false)}>
-                取消
+                {t('usage.clear.cancel')}
               </Button>
               <Button
                 size="sm"
@@ -743,7 +765,7 @@ export function UsagePage({
                   setConfirmClear(false);
                 }}
               >
-                确认清空
+                {t('usage.clear.confirm')}
               </Button>
             </div>
           ) : (
@@ -755,7 +777,7 @@ export function UsagePage({
               onClick={() => setConfirmClear(true)}
             >
               <Trash2Icon className="size-3.5" />
-              清空历史
+              {t('usage.clear.action')}
             </Button>
           )}
         </section>

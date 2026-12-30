@@ -4,6 +4,8 @@ pub use zenpie_api::{
 };
 use zenpie_x::json::{Map, Value, json};
 
+use crate::i18n::{HostKey, host_t};
+
 pub fn describe_supports_custom_instances(desc: &zenpie_api::PluginUiDescribe) -> bool {
     desc.actions.iter().any(|a| a.id == "list_presets")
 }
@@ -137,11 +139,11 @@ pub fn upsert_provider_std_instance(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
-        return Err("接口标识不能为空，且仅允许小写字母、数字、`-` 与 `_`".into());
+        return Err(host_t(HostKey::HubInvalidEndpointId).into());
     }
     let base_url = base_url.trim();
     let host = host_from_url(base_url)
-        .ok_or_else(|| "接口地址必须以 https:// 或 http:// 开头".to_string())?;
+        .ok_or_else(|| host_t(HostKey::HubInvalidEndpointUrl).to_string())?;
     let label = if label.trim().is_empty() {
         id.clone()
     } else {

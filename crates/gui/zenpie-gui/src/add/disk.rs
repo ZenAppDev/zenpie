@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use zenpie_gui_model::i18n::{HostKey, host_f, host_t};
 use zenpie_gui_model::matrix::paste::ParsedMcpServerItem;
 use zenpie_x::archive::{ExtractOptions, ExtractTarget, extract_tar_gz_to_dir, extract_zip_with};
 use zenpie_x::skill_folder::look_into_skill_folder;
@@ -57,7 +58,10 @@ pub fn path_in(text: &str) -> Option<PathBuf> {
 
 /// Look at `path`. Archives are unpacked below `scratch`.
 pub fn look(path: &Path, scratch: &Path) -> Result<Look, String> {
-    let meta = fs::metadata(path).map_err(|_| format!("找不到 {}", path.display()))?;
+    let meta = fs::metadata(path).map_err(|_| {
+        let p = path.display().to_string();
+        host_f(HostKey::AddDiskNotFound, &[("path", &p)])
+    })?;
     if meta.is_dir() {
         return look_in(path, None).map(Look::Found);
     }
@@ -68,7 +72,9 @@ pub fn look(path: &Path, scratch: &Path) -> Result<Look, String> {
         .to_lowercase();
     let ends = |all: &[&str]| all.iter().any(|end| name.ends_with(end));
     if name == "skill.md" {
-        let dir = path.parent().ok_or("找不到技能文件夹")?;
+        let dir = path
+            .parent()
+            .ok_or_else(|| host_t(HostKey::AddDiskSkillFolderNotFound).to_string())?;
         return look_in(dir, None).map(Look::Found);
     }
     if ends(&[".zip", ".skill", ".mcpb", ".dxt", ".tar.gz", ".tgz"]) {
@@ -78,9 +84,10 @@ pub fn look(path: &Path, scratch: &Path) -> Result<Look, String> {
     }
     if ends(&[".json"]) {
         if meta.len() > MAX_CONFIG_BYTES {
-            return Err("文件过大，不是有效的 MCP 配置".into());
+            return Err(host_t(HostKey::AddDiskFileTooLarge).into());
         }
-        let text = fs::read_to_string(path).map_err(|_| "无法读取此文件")?;
+        let text =
+            fs::read_to_string(path).map_err(|_| host_t(HostKey::AddDiskReadFailed).to_string())?;
         return Ok(Look::Text(text));
     }
     let program = match name.rsplit_once('.').map(|(_, end)| end) {
@@ -107,7 +114,7 @@ pub fn look(path: &Path, scratch: &Path) -> Result<Look, String> {
 }
 
 fn unknown() -> String {
-    "无法识别。技能需包含 SKILL.md，MCP 可粘贴启动命令或配置".into()
+    host_t(HostKey::AddDiskUnknownFormat).into()
 }
 
 #[cfg(unix)]
@@ -122,7 +129,10 @@ fn is_program(_: &fs::Metadata) -> bool {
 }
 
 fn unpack(archive: &Path, scratch: &Path, tar: bool) -> Result<TempDir, String> {
-    let failed = |e: &dyn std::fmt::Display| format!("无法打开压缩包：{e}");
+    let failed = |e: &dyn std::fmt::Display| {
+        let detail = e.to_string();
+        host_f(HostKey::AddDiskUnpackFailed, &[("detail", &detail)])
+    };
     let dir = TempDir::create_in(scratch, "").map_err(|e| failed(&e))?;
     if tar {
         let file = File::open(archive).map_err(|e| failed(&e))?;
@@ -146,7 +156,7 @@ fn look_in(dir: &Path, unpacked: Option<Arc<TempDir>>) -> Result<Vec<Found>, Str
     while let Some((at, depth)) = queue.pop_front() {
         seen += 1;
         if seen > MAX_FOLDERS {
-            return Err("文件夹过大，请选择其中的技能文件夹".into());
+            return Err(host_t(HostKey::AddDiskFolderTooLarge).into());
         }
         if at.join(SKILL_MD).is_file() {
             match look_into_skill_folder(&at) {

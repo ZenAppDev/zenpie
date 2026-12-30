@@ -4,6 +4,7 @@ import { Button } from '@/components/panelui/button';
 import { Input } from '@/components/panelui/input';
 import { AgentPic } from '../art';
 import { useIndexOnce } from '../hooks';
+import { useI18n } from '../i18n';
 import type { UiNewAgent, UiSnapshot } from '../types';
 import { Frame, IndexState, Opt, PluginGate } from './PluginGate';
 import { Sub } from './shared';
@@ -29,6 +30,7 @@ export function NewAgentDrawer({
   onClearGetting: () => void;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState<UiNewAgent | null>(
     () => snapshot.newAgents.find((a) => a.id === start) ?? null,
@@ -56,7 +58,7 @@ export function NewAgentDrawer({
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="返回"
+              aria-label={t('common.back')}
               className="-ml-2"
               onClick={() => {
                 setChosen(null);
@@ -85,7 +87,7 @@ export function NewAgentDrawer({
   const hasHidden = hiddenInstalled.length + hiddenDetected.length > 0;
 
   return (
-    <Frame title="添加 Agent">
+    <Frame title={t('drawer.newAgent.title')}>
       <div className="py-1.5">
         <Input.Group size="sm">
           <Input.Addon>
@@ -94,8 +96,8 @@ export function NewAgentDrawer({
           <Input
             autoFocus
             data-t="agent-search"
-            placeholder="搜索"
-            aria-label="搜索 Agent"
+            placeholder={t('common.search')}
+            aria-label={t('drawer.newAgent.searchAria')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -103,13 +105,13 @@ export function NewAgentDrawer({
       </div>
       {detectedVisible.length > 0 ? (
         <section>
-          <Sub>已安装</Sub>
+          <Sub>{t('drawer.newAgent.installed')}</Sub>
           {detectedVisible.map((a) => (
             <Opt
               key={a.id}
               t={`a:${a.id}`}
               icon={<AgentPic id={a.canonicalId} icon={a.icon} w={24} />}
-              end={a.paused ? '已停用' : undefined}
+              end={a.paused ? t('common.disabled') : undefined}
               onClick={() => setChosen(a)}
             >
               {a.name}
@@ -119,7 +121,7 @@ export function NewAgentDrawer({
       ) : null}
       {hasHidden ? (
         <section>
-          <Sub>已隐藏</Sub>
+          <Sub>{t('drawer.newAgent.hidden')}</Sub>
           {hiddenInstalled.map((a) => (
             <div
               key={a.id}
@@ -137,7 +139,7 @@ export function NewAgentDrawer({
                 className="shrink-0 text-muted-foreground hover:text-foreground"
                 onClick={() => onShowAgent(a.id)}
               >
-                显示
+                {t('common.show')}
               </Button>
             </div>
           ))}
@@ -162,7 +164,7 @@ export function NewAgentDrawer({
                 className="shrink-0 text-muted-foreground hover:text-foreground"
                 onClick={() => onShowAgent(a.id)}
               >
-                显示
+                {t('common.show')}
               </Button>
             </div>
           ))}
@@ -170,13 +172,13 @@ export function NewAgentDrawer({
       ) : null}
       {others.length > 0 ? (
         <section>
-          <Sub>其他</Sub>
+          <Sub>{t('drawer.newAgent.other')}</Sub>
           {others.map((a) => (
             <Opt
               key={a.id}
               t={`a:${a.id}`}
               icon={<AgentPic id={a.canonicalId} icon={a.icon} w={24} />}
-              end={a.paused ? '已停用' : undefined}
+              end={a.paused ? t('common.disabled') : undefined}
               onClick={() => setChosen(a)}
             >
               {a.name}
@@ -184,9 +186,9 @@ export function NewAgentDrawer({
           ))}
         </section>
       ) : null}
-      <IndexState snapshot={snapshot} what=" Agent " onSyncIndex={onSyncIndex} />
+      <IndexState snapshot={snapshot} what={t('pluginGate.subject.agent')} onSyncIndex={onSyncIndex} />
       {shown.length === 0 && hiddenInstalled.length === 0 && !snapshot.indexMissing ? (
-        <p className="px-1 py-4 text-[13px] text-muted-foreground">无匹配结果</p>
+        <p className="px-1 py-4 text-[13px] text-muted-foreground">{t('common.noResults')}</p>
       ) : null}
     </Frame>
   );

@@ -9,6 +9,7 @@ pub mod daemonctl;
 pub mod federation;
 pub mod format;
 pub mod hub;
+pub mod i18n;
 pub mod local_gateway;
 pub mod matrix;
 pub mod model_names;

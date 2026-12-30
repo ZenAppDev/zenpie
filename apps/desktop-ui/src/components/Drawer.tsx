@@ -18,6 +18,7 @@ import { Switch } from '@/components/panelui/switch';
 import { AgentPic, BrandLogo } from '../art';
 import { bridge } from '../bridge';
 import { useChanges, useIndexOnce } from '../hooks';
+import { useI18n, type TranslateFn } from '../i18n';
 import { AddToolDrawer } from './AddToolDrawer';
 import { Changes, FileChange } from './Changes';
 import { Waiting } from './Dither';
@@ -54,12 +55,6 @@ const PROTOCOLS: [string, string][] = [
   ['gemini', 'Gemini'],
 ];
 
-const STRATEGIES: [string, string][] = [
-  ['round_robin', '轮询'],
-  ['failover', '故障转移'],
-  ['random', '随机'],
-];
-
 function detectProtocol(address: string): string | null {
   const lower = address.toLowerCase();
   if (lower.includes('anthropic')) return 'anthropic';
@@ -67,9 +62,9 @@ function detectProtocol(address: string): string | null {
   return null;
 }
 
-function backupNote(agent: UiAgent): string {
-  if (agent.takeover !== 'on') return '启用前会备份原始配置，停用后自动还原';
-  return agent.backedUp ? '原始配置已备份，停用后自动还原' : '已启用，停用后自动还原原有配置';
+function backupNote(agent: UiAgent, t: TranslateFn): string {
+  if (agent.takeover !== 'on') return t('drawer.agent.backupBeforeEnable');
+  return agent.backedUp ? t('drawer.agent.backupReady') : t('drawer.agent.backupEnabled');
 }
 
 function AgentDrawer({
@@ -105,6 +100,7 @@ function AgentDrawer({
   onGoAddVendor: () => void;
   onGoTools: () => void;
 }) {
+  const { t } = useI18n();
   const vendorQuota = agent.vendorId
     ? snapshot.vendors.find((v) => v.id === agent.vendorId)?.quota
     : null;
@@ -117,7 +113,7 @@ function AgentDrawer({
       <Frame
         title={
           <span className="flex items-center gap-2">
-            <Button variant="ghost" size="icon-sm" aria-label="返回" className="-ml-2" onClick={() => setOpened(null)}>
+            <Button variant="ghost" size="icon-sm" aria-label={t('common.back')} className="-ml-2" onClick={() => setOpened(null)}>
               <ChevronLeftIcon />
             </Button>
             <span className="truncate">{file.path.split('/').pop()}</span>
@@ -131,15 +127,15 @@ function AgentDrawer({
   }
 
   const scopeLine = (
-    <Line n="接管范围" tall>
+    <Line n={t('drawer.agent.scope')} tall>
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-y-1.5">
           {(
             [
-              ['模型', agent.syncModels, 'syncModels'],
-              ['MCP', agent.syncMcp, 'syncMcp'],
-              ['技能', agent.syncSkills, 'syncSkills'],
-              ['规则', agent.syncRules, 'syncRules'],
+              [t('drawer.agent.scopeModels'), agent.syncModels, 'syncModels'],
+              [t('comp.kind.mcp'), agent.syncMcp, 'syncMcp'],
+              [t('comp.kindGroup.skill'), agent.syncSkills, 'syncSkills'],
+              [t('comp.kindGroup.rules'), agent.syncRules, 'syncRules'],
             ] as const
           ).map(([label, checked, field]) => (
             <label key={field} className="mr-3 flex items-center gap-1.5 text-[14px]">
@@ -160,7 +156,7 @@ function AgentDrawer({
             className="-ml-2.5 w-fit text-muted-foreground"
             onClick={onGoTools}
           >
-            管理规则与工具
+            {t('drawer.agent.manageTools')}
             <ChevronRightIcon className="size-3.5 opacity-60" />
           </Button>
         ) : null}
@@ -173,7 +169,7 @@ function AgentDrawer({
 
   const settings = (
     <>
-      <Line n="模型">
+      <Line n={t('comp.modelPicker.label')}>
         <AgentModelPicker
           agent={agent}
           snapshot={snapshot}
@@ -186,9 +182,9 @@ function AgentDrawer({
         />
       </Line>
       {agent.efforts.length > 0 ? (
-        <Line n="思考强度">
+        <Line n={t('drawer.agent.effort')}>
           <Seg
-            label="思考强度"
+            label={t('drawer.agent.effort')}
             t="eff"
             v={agent.effort ?? agent.efforts[0]?.value ?? ''}
             opts={agent.efforts.map((e) => [e.value, e.label])}
@@ -197,21 +193,21 @@ function AgentDrawer({
         </Line>
       ) : null}
       {vendorQuota ? (
-        <Line n="额度">
+        <Line n={t('drawer.agent.quota')}>
           <div className="w-48">
             <QuotaBar quota={vendorQuota} />
           </div>
         </Line>
       ) : null}
-      <Line n="自动批准">
+      <Line n={t('drawer.agent.autoApprove')}>
         <Switch
           data-t="yolo"
           checked={agent.yoloMode}
-          aria-label="自动批准"
+          aria-label={t('drawer.agent.autoApprove')}
           onCheckedChange={(checked) => onUpdatePolicy({ yoloMode: checked })}
         />
         <span className={`text-[13px] ${agent.yoloMode ? 'text-warning' : 'text-muted-foreground'}`}>
-          编辑文件、运行命令时不再询问
+          {t('drawer.agent.autoApproveDesc')}
         </span>
       </Line>
       {scopeLine}
@@ -237,7 +233,7 @@ function AgentDrawer({
         </span>
       }
       title={agent.name}
-      sub={agent.on ? agent.statusText : confirming ? '核对以下变更后启用' : '未启用'}
+      sub={agent.on ? agent.statusText : confirming ? t('drawer.agent.confirmChangesSub') : t('drawer.agent.disabledSub')}
       foot={
         agent.on ? (
           <>
@@ -246,18 +242,18 @@ function AgentDrawer({
               size="sm"
               data-t="turn-off"
               loading={agent.takeover === 'restoring'}
-              className="-ml-2 text-muted-foreground hover:text-destructive"
+              className="-ml-2 shrink-0 text-muted-foreground hover:text-destructive"
               onClick={() => onTurn(false)}
             >
-              停用并还原
+              {t('drawer.agent.disableAndRestore')}
             </Button>
-            <span className="truncate text-[12px] text-muted-foreground">{backupNote(agent)}</span>
+            <span className="truncate text-[12px] text-muted-foreground">{backupNote(agent, t)}</span>
           </>
         ) : (
           <>
             <span className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
               <Undo2Icon className="size-3.5 shrink-0" />
-              <span className="truncate">{backupNote(agent)}</span>
+              <span className="truncate">{backupNote(agent, t)}</span>
             </span>
             <div className="ml-auto flex shrink-0 items-center gap-2">
               {onHide ? (
@@ -268,7 +264,7 @@ function AgentDrawer({
                   className="text-muted-foreground hover:text-foreground"
                   onClick={onHide}
                 >
-                  隐藏
+                  {t('common.hide')}
                 </Button>
               ) : null}
               <Button
@@ -277,7 +273,7 @@ function AgentDrawer({
                 loading={agent.takeover === 'applying'}
                 onClick={() => onTurn(true)}
               >
-                启用
+                {t('common.enable')}
               </Button>
             </div>
           </>
@@ -290,18 +286,20 @@ function AgentDrawer({
           tone="muted"
           action={
             <Button size="sm" variant="secondary" className="-my-1.5" onClick={onGoAddVendor}>
-              添加供应商
+              {t('comp.modelPicker.addVendor')}
             </Button>
           }
         >
-          尚未配置供应商，可添加供应商，或取消勾选模型以仅同步工具与规则
+          {t('drawer.agent.noVendorNotice')}
         </Notice>
       ) : replacedEndpoints.length > 0 ? (
         <Notice tone="warn">
-          检测到当前配置已指向外部网关（{replacedEndpoints.join('、')}），启用后将备份并切换至 ZenPie，停用时自动还原
+          {t('drawer.agent.externalGatewayNotice', {
+            endpoints: replacedEndpoints.join(t('common.listSep')),
+          })}
         </Notice>
       ) : null}
-      <Sub>{agent.on ? '配置文件变更' : '启用后的配置文件变更'}</Sub>
+      <Sub>{agent.on ? t('drawer.agent.configChanges') : t('drawer.agent.configChangesPreview')}</Sub>
       <Changes asked={changes} onOpen={(path) => setOpened({ agent: agent.id, path })} />
     </Frame>
   );
@@ -334,6 +332,15 @@ function VendorDrawer({
   onOpenExternalUrl: (url: string) => void;
   onClose: () => void;
 }) {
+  const { t, plural } = useI18n();
+  const strategies = useMemo<[string, string][]>(
+    () => [
+      ['round_robin', t('drawer.vendor.strategyRoundRobin')],
+      ['failover', t('drawer.vendor.strategyFailover')],
+      ['random', t('drawer.vendor.strategyRandom')],
+    ],
+    [t],
+  );
   const addrLabel = row.address?.label ?? '';
   const addrUrl = row.address?.baseUrl ?? '';
   const addrProto = row.address?.protocol ?? 'openai';
@@ -424,7 +431,7 @@ function VendorDrawer({
     const tName = nextName.trim();
     const tAddr = nextAddr.trim();
     if (!tName || !tAddr) {
-      setProblem('名称与地址不能为空');
+      setProblem(t('drawer.vendor.nameAddressRequired'));
       return;
     }
     if (
@@ -453,25 +460,28 @@ function VendorDrawer({
     <Frame
       pic={<BrandLogo hint={row.name} icon={row.icon} w={26} marks={marks} />}
       title={row.name}
-      sub={[row.plan, row.fetchState === 'waiting' ? '正在获取模型' : ''].filter(Boolean).join(' · ')}
+      sub={[row.plan, row.fetchState === 'waiting' ? t('drawer.vendor.fetchingModels') : ''].filter(Boolean).join(' · ')}
       foot={
         <>
           <Button
             variant="ghost"
             size="sm"
             data-t="remove-vendor"
-            className="-ml-2 text-destructive hover:text-destructive"
+            className="-ml-2 shrink-0 text-destructive hover:text-destructive"
             onClick={() => {
               onScheduleRemove(null, row.title);
               onClose();
             }}
           >
             <Trash2Icon className="size-4" />
-            删除
+            {t('common.delete')}
           </Button>
           {row.usedByAgentIds.length > 0 ? (
             <span className="truncate text-[12px] text-muted-foreground">
-              {row.usedByAgentIds.length} 个 Agent 正在使用
+              {plural(row.usedByAgentIds.length, {
+                one: 'drawer.vendor.usedByAgentsOne',
+                other: 'drawer.vendor.usedByAgentsOther',
+              })}
             </span>
           ) : null}
         </>
@@ -488,20 +498,20 @@ function VendorDrawer({
               className="-my-1.5"
               onClick={() => void bridge.vendorRefreshModels(row.plugin, row.id).then(onSnapshot)}
             >
-              重试
+              {t('common.retry')}
             </Button>
           }
         >
-          {row.fetchError || '无法获取模型'}
+          {row.fetchError || t('drawer.vendor.fetchModelsFailed')}
         </Notice>
       ) : null}
       {row.models.length > 0 ? (
-        <Line n="模型">
+        <Line n={t('comp.modelPicker.label')}>
           <OfferModelsPicker vendor={row} marks={marks} outline onChange={onOfferModels} />
         </Line>
       ) : null}
       {row.quota ? (
-        <Line n="额度">
+        <Line n={t('drawer.agent.quota')}>
           <div className="w-48">
             <QuotaBar quota={row.quota} />
           </div>
@@ -510,17 +520,23 @@ function VendorDrawer({
 
       {(!isKeylessPlugin || row.keys.length > 0 || typingKey) ? (
         <>
-          <Sub>{hasLogin && !canApiKey ? '已登录账号' : showOptionalKey ? '可选 API 密钥' : 'API 密钥'}</Sub>
+          <Sub>
+            {hasLogin && !canApiKey
+              ? t('drawer.vendor.signedInAccounts')
+              : showOptionalKey
+                ? t('drawer.vendor.optionalApiKey')
+                : t('drawer.vendor.apiKey')}
+          </Sub>
           {row.keys.map((k, idx) => {
             const rawName = k.label.trim() || k.masked;
             const displayName = hideAccounts
-              ? `${hasLogin && !canApiKey ? '已隐藏账号' : '已隐藏密钥'} #${idx + 1}`
+              ? `${hasLogin && !canApiKey ? t('drawer.vendor.hiddenAccount') : t('drawer.vendor.hiddenKey')} #${idx + 1}`
               : rawName;
             const badState =
               k.cooldownSecs && k.cooldownSecs > 0
-                ? `${k.cooldownSecs} 秒后重试`
+                ? t('drawer.vendor.retryAfterSecs', { secs: k.cooldownSecs })
                 : k.health === 'invalid'
-                  ? '无效'
+                  ? t('drawer.vendor.invalidKey')
                   : null;
             return (
               <div key={k.id} className="flex min-h-11 items-center gap-2 border-b">
@@ -536,7 +552,7 @@ function VendorDrawer({
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label={`删除密钥 ${displayName}`}
+                  aria-label={t('drawer.vendor.deleteKeyAria', { name: displayName })}
                   className="text-muted-foreground hover:text-destructive"
                   onClick={() => onScheduleRemove(k.id, displayName)}
                 >
@@ -567,12 +583,12 @@ function VendorDrawer({
                   className="-ml-2 text-muted-foreground"
                   onClick={() => setLoggingIn(false)}
                 >
-                  取消登录
+                  {t('drawer.vendor.cancelLogin')}
                 </Button>
               </div>
             ) : (
               <Opt t="add-login-account" icon={<PlusIcon className="size-4" />} onClick={() => setLoggingIn(true)}>
-                登录新账号
+                {t('drawer.vendor.signInNewAccount')}
               </Opt>
             )
           ) : null}
@@ -585,18 +601,18 @@ function VendorDrawer({
                   data-t="key"
                   type="password"
                   placeholder="sk-…"
-                  aria-label="新密钥"
+                  aria-label={t('drawer.vendor.newKeyAria')}
                   autoComplete="off"
                   value={keyInput}
                   onChange={(e) => setKeyInput(e.target.value)}
                 />
                 <Button type="submit" data-t="save-key" disabled={!keyInput.trim()} loading={sending}>
-                  添加
+                  {t('common.add')}
                 </Button>
               </form>
             ) : (
               <Opt t="type-key" icon={<PlusIcon className="size-4" />} onClick={() => setTypingKey(true)}>
-                {showOptionalKey ? '添加可选密钥' : '添加密钥'}
+                {showOptionalKey ? t('drawer.vendor.addOptionalKey') : t('drawer.vendor.addKey')}
               </Opt>
             )
           ) : null}
@@ -604,12 +620,12 @@ function VendorDrawer({
       ) : null}
 
       {row.keys.length > 1 ? (
-        <Line n="调度策略">
+        <Line n={t('drawer.vendor.strategy')}>
           <Seg
-            label="调度策略"
+            label={t('drawer.vendor.strategy')}
             t="strategy"
             v={row.strategy || 'failover'}
-            opts={STRATEGIES}
+            opts={strategies}
             on={onSetStrategy}
           />
         </Line>
@@ -633,7 +649,7 @@ function VendorDrawer({
       {showOptionalKey && row.keys.length === 0 && !typingKey ? (
         <div className="pt-2">
           <Opt t="type-key" icon={<PlusIcon className="size-4" />} onClick={() => setTypingKey(true)}>
-            添加可选 API 密钥
+            {t('drawer.vendor.addOptionalApiKey')}
           </Opt>
         </div>
       ) : null}
@@ -641,12 +657,12 @@ function VendorDrawer({
       {row.address ? (
         <>
           <div className="flex items-baseline justify-between">
-            <Sub>连接设置 · 自动保存</Sub>
-            {savedNotice ? <span className="text-[12px] text-success">已保存</span> : null}
+            <Sub>{t('drawer.vendor.connectionAutoSave')}</Sub>
+            {savedNotice ? <span className="text-[12px] text-success">{t('common.saved')}</span> : null}
           </div>
-          <Line n="名称">
+          <Line n={t('common.name')}>
             <Input
-              aria-label="名称"
+              aria-label={t('common.name')}
               value={name}
               onChange={(e) => setName(e.target.value)}
               onBlur={() => void commitAddress()}
@@ -655,9 +671,9 @@ function VendorDrawer({
               }}
             />
           </Line>
-          <Line n="地址">
+          <Line n={t('drawer.vendor.address')}>
             <Input
-              aria-label="地址"
+              aria-label={t('drawer.vendor.address')}
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               onBlur={() => void commitAddress()}
@@ -666,9 +682,9 @@ function VendorDrawer({
               }}
             />
           </Line>
-          <Line n="协议">
+          <Line n={t('drawer.vendor.protocol')}>
             <Pick
-              label="协议"
+              label={t('drawer.vendor.protocol')}
               t="protocol"
               v={protocol}
               opts={PROTOCOLS}
@@ -717,6 +733,7 @@ function NewVendorDrawer({
   onOpenVendor: (plugin: string, id: string) => void;
   onOpenExternalUrl: (url: string) => void;
 }) {
+  const { locale, t } = useI18n();
   const isLocalWorkspace = snapshot.workspace.active === 'local';
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<
@@ -893,18 +910,18 @@ function NewVendorDrawer({
     if (chosen.kind === 'ready') {
       const plan = planIndex !== null ? chosen.plans[planIndex] : null;
       if (!plan) {
-        setProblem('请选择套餐');
+        setProblem(t('drawer.vendor.selectPlan'));
         return;
       }
       if (!keyInput.trim()) {
-        setProblem('请填写密钥');
+        setProblem(t('drawer.vendor.enterKey'));
         return;
       }
       const extraFields = onboardingFieldsOf(pluginSettings, false);
       let settingsPayload: Record<string, unknown> | null = null;
       let settingsHosts: string[] | null = null;
       if (pluginSettings && extraFields.length > 0) {
-        const built = buildSettingsPayload(pluginSettings.fields, extraFields, onboardingValues);
+        const built = buildSettingsPayload(pluginSettings.fields, extraFields, onboardingValues, locale);
         if (built.ok === false) {
           setProblem(built.error);
           return;
@@ -919,7 +936,7 @@ function NewVendorDrawer({
             pluginSettings.manifestHosts,
           );
           if (missing.length > 0 && hosts.length === 0) {
-            setProblem(`请先放行主机 ${missing[0]}`);
+            setProblem(t('drawer.vendor.allowHostFirst', { host: missing[0] }));
             return;
           }
         }
@@ -963,8 +980,8 @@ function NewVendorDrawer({
   if (!chosen) {
     return (
       <Frame
-        title="添加供应商"
-        sub={forAgent ? `添加后将预览并启用 ${forAgent}` : undefined}
+        title={t('comp.modelPicker.addVendor')}
+        sub={forAgent ? t('drawer.newVendor.forAgentSub', { agent: forAgent }) : undefined}
         foot={
           snapshot.anyAddress ? (
             <Button
@@ -990,8 +1007,8 @@ function NewVendorDrawer({
             <Input
               autoFocus
               data-t="vendor-search"
-              placeholder="搜索"
-              aria-label="搜索供应商"
+              placeholder={t('common.search')}
+              aria-label={t('drawer.newVendor.searchAria')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -1013,15 +1030,15 @@ function NewVendorDrawer({
             const end =
               item.kind === 'plugin'
                 ? item.paused
-                  ? '已停用'
+                  ? t('common.disabled')
                   : undefined
                 : item.kind === 'address'
-                  ? '地址'
+                  ? t('drawer.vendor.address')
                   : item.plans.every((p) => p.keyless)
-                    ? '设置'
+                    ? t('drawer.newVendor.tagSettings')
                     : item.plans.every((p) => !supportsApiKey(p.authMethods))
-                      ? '登录'
-                      : '密钥';
+                      ? t('drawer.vendor.signIn')
+                      : t('drawer.newVendor.tagKey');
             return (
               <Opt
                 key={key}
@@ -1043,9 +1060,9 @@ function NewVendorDrawer({
             );
           })}
 
-          <IndexState snapshot={snapshot} what="供应商" onSyncIndex={onSyncIndex} />
+          <IndexState snapshot={snapshot} what={t('pluginGate.subject.vendor')} onSyncIndex={onSyncIndex} />
           {filtered.length === 0 && !snapshot.indexMissing ? (
-            <p className="px-1 py-4 text-[13px] text-muted-foreground">无匹配结果</p>
+            <p className="px-1 py-4 text-[13px] text-muted-foreground">{t('common.noResults')}</p>
           ) : null}
         </div>
       </Frame>
@@ -1058,7 +1075,7 @@ function NewVendorDrawer({
       <Button
         variant="ghost"
         size="icon-sm"
-        aria-label="返回"
+        aria-label={t('common.back')}
         className="-ml-2"
         onClick={handleBack}
       >
@@ -1109,7 +1126,7 @@ function NewVendorDrawer({
         foot={
           hideFormSubmit ? undefined : (
             <Button type="submit" className="ml-auto" data-t="add-vendor-submit" loading={sending}>
-              添加
+              {t('common.add')}
             </Button>
           )
         }
@@ -1117,7 +1134,7 @@ function NewVendorDrawer({
         {chosen.kind === 'ready' ? (
           <>
             {chosen.plans.length > 1 ? (
-              <Line n="套餐">
+              <Line n={t('drawer.vendor.plan')}>
                 <div className="flex flex-col gap-2 py-1">
                   {chosen.plans.map((p, idx) => (
                     <label key={`${p.plugin}:${p.id}`} className="flex items-center gap-2 text-[14px]">
@@ -1150,7 +1167,7 @@ function NewVendorDrawer({
                   plugin={activePlan!.plugin}
                   provider={activePlan!.id}
                   settings={pluginSettings}
-                  submitLabel="保存并启用"
+                  submitLabel={t('drawer.vendor.saveAndEnable')}
                   showTitle={false}
                   showTestButton={false}
                   onSaved={(snap) => {
@@ -1159,19 +1176,19 @@ function NewVendorDrawer({
                   }}
                 />
               ) : (
-                <Waiting label="正在加载连接设置" />
+                <Waiting label={t('drawer.vendor.loadingSettings')} />
               )
             ) : (
               <>
                 {activeLoginMethods.length > 0 && activeCanApiKey ? (
                   <div className="py-1.5">
                     <Seg
-                      label="接入方式"
+                      label={t('drawer.vendor.setupMode')}
                       t="setup-mode"
                       v={setupMode}
                       opts={[
-                        ['login', '账号登录'],
-                        ['api_key', 'API 密钥'],
+                        ['login', t('drawer.vendor.modeLogin')],
+                        ['api_key', t('drawer.vendor.apiKey')],
                       ]}
                       on={(val) => {
                         setSetupMode(val === 'api_key' ? 'api_key' : 'login');
@@ -1183,7 +1200,7 @@ function NewVendorDrawer({
 
                 {useLoginFlow && activePlan ? (
                   waitingSettingsBeforeLogin ? (
-                    <Waiting label="正在加载登录配置" />
+                    <Waiting label={t('drawer.vendor.loadingLoginConfig')} />
                   ) : (
                     <ProviderLoginPanel
                       plugin={activePlan.plugin}
@@ -1209,7 +1226,7 @@ function NewVendorDrawer({
                 ) : (
                   <>
                     {!settingsReady ? (
-                      <Waiting label="正在加载配置" />
+                      <Waiting label={t('drawer.vendor.loadingConfig')} />
                     ) : onboardingFields.length > 0 && pluginSettings && activePlan ? (
                       <div className="pb-1">
                         <ConfigFieldsList
@@ -1225,13 +1242,13 @@ function NewVendorDrawer({
                         />
                       </div>
                     ) : null}
-                    <Line n="密钥">
+                    <Line n={t('drawer.newVendor.tagKey')}>
                       <Input
                         autoFocus={onboardingFields.length === 0}
                         data-t="key"
                         type="password"
                         placeholder="sk-…"
-                        aria-label="密钥"
+                        aria-label={t('drawer.newVendor.tagKey')}
                         autoComplete="off"
                         value={keyInput}
                         onChange={(e) => setKeyInput(e.target.value)}
@@ -1246,7 +1263,7 @@ function NewVendorDrawer({
                           className="-ml-2 text-muted-foreground"
                           onClick={() => onOpenExternalUrl(activePlan.console!)}
                         >
-                          获取密钥
+                          {t('drawer.vendor.getKey')}
                           <ExternalLinkIcon className="size-3.5" />
                         </Button>
                       </div>
@@ -1258,19 +1275,19 @@ function NewVendorDrawer({
           </>
         ) : (
           <>
-            <Line n="名称">
+            <Line n={t('common.name')}>
               <Input
                 autoFocus={!chosen.id}
-                aria-label="名称"
-                placeholder="名称"
+                aria-label={t('common.name')}
+                placeholder={t('common.name')}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
             </Line>
-            <Line n="地址">
+            <Line n={t('drawer.vendor.address')}>
               <Input
                 autoFocus={Boolean(chosen.id)}
-                aria-label="地址"
+                aria-label={t('drawer.vendor.address')}
                 placeholder="https://"
                 value={address}
                 onChange={(e) => {
@@ -1282,20 +1299,20 @@ function NewVendorDrawer({
                 }}
               />
             </Line>
-            <Line n="密钥">
+            <Line n={t('drawer.newVendor.tagKey')}>
               <Input
                 data-t="key"
                 type="password"
                 placeholder="sk-…"
-                aria-label="密钥"
+                aria-label={t('drawer.newVendor.tagKey')}
                 autoComplete="off"
                 value={keyInput}
                 onChange={(e) => setKeyInput(e.target.value)}
               />
             </Line>
-            <Line n="协议">
+            <Line n={t('drawer.vendor.protocol')}>
               <Pick
-                label="协议"
+                label={t('drawer.vendor.protocol')}
                 t="protocol"
                 v={protocol}
                 opts={PROTOCOLS}
@@ -1465,6 +1482,7 @@ export function DrawerHost({
   onRulesDirtyChange?: (dirty: boolean) => void;
   onLeaveRules?: () => void;
 }) {
+  const { t } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   const outside = useRef<HTMLElement | null>(null);
   const overlayOnPointerDownRef = useRef(false);
@@ -1732,14 +1750,14 @@ export function DrawerHost({
             showClose={false}
             role="dialog"
             aria-labelledby={open ? 'drawer-title' : undefined}
-            aria-label={open ? undefined : '配置'}
+            aria-label={open ? undefined : t('common.configure')}
             data-panel={open ? drawer?.kind : undefined}
             className="w-full max-w-none rounded-[20px]"
           >
             <Button
               variant="ghost"
               size="icon"
-              aria-label="关闭"
+              aria-label={t('common.close')}
               data-t="close"
               className="absolute top-6 right-3 z-10"
               onClick={dismissDrawer}

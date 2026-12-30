@@ -2,6 +2,7 @@ use zenpie_api::SourceInfo;
 use zenpie_x::json::Value;
 
 use super::{PluginCenter, PluginCenterError, PluginDetailSnapshot, PluginHost};
+use crate::i18n::{HostKey, host_t};
 
 fn gw_err<E: std::fmt::Display>(e: E) -> PluginCenterError {
     PluginCenterError::Gateway(e.to_string())
@@ -145,7 +146,7 @@ impl PluginCenter {
     ) -> Result<PluginDetailSnapshot, PluginCenterError> {
         if !settings.is_object() {
             return Err(PluginCenterError::Decode(
-                "模块设置必须是合法的 JSON 对象".into(),
+                host_t(HostKey::PluginsSettingsMustBeObject).into(),
             ));
         }
         if let Some(h) = granted_hosts

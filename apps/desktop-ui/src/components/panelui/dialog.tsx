@@ -73,6 +73,7 @@ import { mergeProps } from '@base-ui/react/merge-props';
 import { useRender } from '@base-ui/react/use-render';
 import type * as ReactTypes from 'react';
 import type { ElementType as RenderElementType } from 'react';
+import { useI18n } from '@/i18n';
 
 /** Draws a part as another element, or composes it with a component: `render={<a href="/" />}`. */
 type RenderProp<Tag extends RenderElementType> = { render?: useRender.ComponentProps<Tag>['render'] };
@@ -282,6 +283,7 @@ function DialogContent({
   children,
   ...props
 }: DialogContentProps) {
+  const { t } = useI18n();
   const slots = dialogVariants({ variant, size, blur });
   const [band, setBand] = useState<HTMLElement | null>(null);
   const context = useMemo(() => ({ inline, showClose, variant, band }), [inline, showClose, variant, band]);
@@ -292,7 +294,7 @@ function DialogContent({
       <div data-slot="dialog-panel" className={slots.panel()}>
         {children}
         {/* Last in the order, so focus starts on the task, not the way out. */}
-        {showClose ? <DialogClose aria-label="关闭" className={slots.close()} icon /> : null}
+        {showClose ? <DialogClose aria-label={t('common.close')} className={slots.close()} icon /> : null}
       </div>
       {variant === 'inset' ? <div data-slot="dialog-band" className="contents" ref={setBand} /> : null}
     </DialogContext.Provider>

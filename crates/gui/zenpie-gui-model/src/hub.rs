@@ -18,6 +18,7 @@ use zenpie_api::{
 use zenpie_x::json::{Map, Value};
 
 use crate::client::AdminClient;
+use crate::i18n::{HostKey, Locale, current_locale, host_f, host_plural, host_t};
 
 pub use provider_router::{
     CustomProviderPreset, CustomProviderPresetsMeta, ProviderStdInstance,
@@ -348,7 +349,10 @@ pub async fn ensure_hosts_granted(
         admin
             .put_granted_hosts(plugin_id, &hosts)
             .await
-            .map_err(|e| format!("授权访问域名失败：{e}"))?;
+            .map_err(|e| {
+                let detail = e.to_string();
+                host_f(HostKey::HubGrantHostsFailed, &[("detail", &detail)])
+            })?;
     }
     Ok(())
 }
@@ -426,7 +430,12 @@ async fn provider_finish_with_consent(
     admin
         .provider_finish(plugin, provider, &req)
         .await
-        .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并保存密钥")))
+        .map(|_| {
+            Response::Added(host_f(
+                HostKey::HubProviderLoggedIn,
+                &[("plugin", plugin), ("provider", provider)],
+            ))
+        })
         .map_err(|e| e.to_string())
 }
 
@@ -456,8 +465,16 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
             .await
             .map(|added| {
                 let msg = match added.tool_count {
-                    Some(n) => format!("已添加 {}，连接正常（共 {n} 个工具）", added.id),
-                    None => format!("已添加 {}，暂未读取到工具列表（可稍后重试）", added.id),
+                    Some(n) => {
+                        let count = n.to_string();
+                        host_plural(
+                            HostKey::HubMcpAddedWithToolsOne,
+                            HostKey::HubMcpAddedWithToolsOther,
+                            n as u64,
+                            &[("id", &added.id), ("count", &count)],
+                        )
+                    }
+                    None => host_f(HostKey::HubMcpAddedNoTools, &[("id", &added.id)]),
                 };
                 Response::Added(msg)
             })
@@ -476,21 +493,35 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
                     Err(e) => errs.push(format!("{label}: {e}")),
                 }
             }
+            let (name_sep, err_sep) = if current_locale() == Locale::ZhCn {
+                ("、", "；")
+            } else {
+                (", ", "; ")
+            };
             if added_ids.is_empty() {
-                Err(errs.join("；"))
+                Err(errs.join(err_sep))
             } else if errs.is_empty() {
-                Ok(Response::Added(format!(
-                    "已导入 {} 个 MCPs：{}",
-                    added_ids.len(),
-                    added_ids.join("、")
+                let count = added_ids.len().to_string();
+                let names = added_ids.join(name_sep);
+                Ok(Response::Added(host_plural(
+                    HostKey::HubMcpImportedOne,
+                    HostKey::HubMcpImportedOther,
+                    added_ids.len() as u64,
+                    &[("count", &count), ("names", &names)],
                 )))
             } else {
-                Ok(Response::Added(format!(
-                    "已导入 {} 个服务（{}），另有 {} 项失败：{}",
-                    added_ids.len(),
-                    added_ids.join("、"),
-                    errs.len(),
-                    errs.join("；")
+                let ok_count = added_ids.len().to_string();
+                let names = added_ids.join(name_sep);
+                let fail_count = errs.len().to_string();
+                let errors = errs.join(err_sep);
+                Ok(Response::Added(host_f(
+                    HostKey::HubMcpImportedPartial,
+                    &[
+                        ("okCount", &ok_count),
+                        ("names", &names),
+                        ("failCount", &fail_count),
+                        ("errors", &errors),
+                    ],
                 )))
             }
         }
@@ -533,7 +564,7 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
         Request::McpDeleteServer { id } => admin
             .delete_mcp_server(&id)
             .await
-            .map(|_| Response::Added(format!("已移除 MCPs「{id}」并清理已保存的密钥")))
+            .map(|_| Response::Added(host_f(HostKey::HubMcpRemoved, &[("id", &id)])))
             .map_err(|e| e.to_string()),
         Request::McpOAuthAuthorize { server_id, req } => {
             mcp_oauth::run_oauth_authorize(admin, &server_id, &req).await
@@ -573,7 +604,12 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
         Request::AddPoolKey { plugin, pool, req } => admin
             .add_pool_key(&plugin, &pool, &req)
             .await
-            .map(|_| Response::Added(format!("已保存密钥（{plugin}/{pool}）")))
+            .map(|_| {
+                Response::Added(host_f(
+                    HostKey::HubPoolKeySaved,
+                    &[("plugin", &plugin), ("pool", &pool)],
+                ))
+            })
             .map_err(|e| e.to_string()),
         Request::UpdatePoolKey {
             plugin,
@@ -586,11 +622,15 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
                 .update_pool_key(&plugin, &pool, key_id, &req)
                 .await
                 .map(|_| {
-                    Response::Added(if rotated {
-                        format!("已更新密钥（{plugin}/{pool} #{key_id}）并恢复可用状态")
-                    } else {
-                        format!("已更新密钥（{plugin}/{pool} #{key_id}）设置")
-                    })
+                    let key_id_s = key_id.to_string();
+                    Response::Added(host_f(
+                        if rotated {
+                            HostKey::HubPoolKeyRotated
+                        } else {
+                            HostKey::HubPoolKeyUpdated
+                        },
+                        &[("plugin", &plugin), ("pool", &pool), ("keyId", &key_id_s)],
+                    ))
                 })
                 .map_err(|e| e.to_string())
         }
@@ -623,7 +663,12 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
             admin
                 .provider_finish_local_import(&plugin, &provider, &body)
                 .await
-                .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并保存密钥")))
+                .map(|_| {
+                    Response::Added(host_f(
+                        HostKey::HubProviderLoggedIn,
+                        &[("plugin", &plugin), ("provider", &provider)],
+                    ))
+                })
                 .map_err(|e| e.to_string())
         }
         Request::GrantProviderHostAndFinish {
@@ -635,7 +680,12 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
             Ok(()) => admin
                 .provider_finish(&plugin, &provider, &req)
                 .await
-                .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并保存密钥")))
+                .map(|_| {
+                    Response::Added(host_f(
+                        HostKey::HubProviderLoggedIn,
+                        &[("plugin", &plugin), ("provider", &provider)],
+                    ))
+                })
                 .map_err(|e| e.to_string()),
             Err(e) => Err(e),
         },
@@ -656,7 +706,7 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
             admin
                 .hub_provider_std_save(&req)
                 .await
-                .map(|_| Response::Added(format!("已保存自定义接口「{id}」")))
+                .map(|_| Response::Added(host_f(HostKey::HubCustomEndpointSaved, &[("id", &id)])))
                 .map_err(|e| e.to_string())
         }
         Request::DeleteProviderStdInstance { plugin_id, id } => {
@@ -667,7 +717,7 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
             admin
                 .hub_provider_std_delete(&req)
                 .await
-                .map(|_| Response::Added(format!("已删除自定义接口「{id}」")))
+                .map(|_| Response::Added(host_f(HostKey::HubCustomEndpointDeleted, &[("id", &id)])))
                 .map_err(|e| e.to_string())
         }
         Request::SkillsSearch { query, force } => admin
@@ -709,8 +759,11 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
             })
             .await
             .map(|v| {
-                let id = v.get("id").and_then(Value::as_str).unwrap_or("技能");
-                Response::Added(format!("{id} 已加入本机技能库"))
+                let id = v
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| host_t(HostKey::HubSkillFallback));
+                Response::Added(host_f(HostKey::HubSkillAdded, &[("id", id)]))
             })
             .map_err(|e| e.to_string()),
         Request::SkillsWarnings {
@@ -738,7 +791,9 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
     };
     let added = match &result {
         Ok(Response::Added(message)) => Some(message.clone()),
-        Ok(Response::McpServerSaved(info)) => Some(format!("MCPs「{}」配置已保存", info.label)),
+        Ok(Response::McpServerSaved(info)) => {
+            Some(host_f(HostKey::HubMcpSaved, &[("label", &info.label)]))
+        }
         _ => None,
     };
     let _ = reply.send((true, result));

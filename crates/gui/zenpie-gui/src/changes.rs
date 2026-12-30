@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
 use zenpie_api::{AgentFileChangeDto, AgentPreviewChangesResponse};
+use zenpie_gui_model::i18n::{HostKey, host_plural, host_t};
 
 use crate::secrets::LineMask;
 
@@ -75,8 +76,18 @@ pub fn changes_of_dto(preview: AgentPreviewChangesResponse) -> Vec<UiFileChange>
                 settings: None,
                 replaced_endpoint: None,
                 note: Some(match kind {
-                    "gone" => format!("移除技能 · {files} 个文件"),
-                    _ => format!("同步技能 · {files} 个文件"),
+                    "gone" => host_plural(
+                        HostKey::ChangesRemoveSkillOne,
+                        HostKey::ChangesRemoveSkillOther,
+                        files as u64,
+                        &[],
+                    ),
+                    _ => host_plural(
+                        HostKey::ChangesSyncSkillOne,
+                        HostKey::ChangesSyncSkillOther,
+                        files as u64,
+                        &[],
+                    ),
                 }),
             }),
     );
@@ -139,7 +150,7 @@ fn change_of_parts(
         lines: near_changes(shown),
         settings,
         replaced_endpoint,
-        note: (is_binary || !is_text).then(|| "非文本文件，不支持预览".into()),
+        note: (is_binary || !is_text).then(|| host_t(HostKey::ChangesBinaryNoPreview).into()),
     }
 }
 

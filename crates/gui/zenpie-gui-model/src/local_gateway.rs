@@ -5,6 +5,8 @@ use zenpie_api::CliInstallInfoDto;
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ota::{AssetFamily, OtaConfig, SemVer, UpdateChannel};
 
+use crate::i18n::{HostKey, host_f, host_t};
+
 pub const GATEWAY_BIN_ENV: &str = "ZENPIE_GATEWAY_BIN";
 pub const DAEMON_BIN_ENV_FALLBACK: &str = "ZENPIE_DAEMON_BIN";
 
@@ -199,9 +201,16 @@ pub async fn install_local_gateway(
     let offer = zenpie_x::ota::check_latest_cached(&client, &cfg, &dirs.ota_cache_path(), true)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| "未找到适用于当前平台的本地 ZenPie 服务安装包".to_string())?;
+        .ok_or_else(|| host_t(HostKey::LocalGwNoPackage).to_string())?;
     let bin_dir = dirs.bin_dir();
-    fs::create_dir_all(&bin_dir).map_err(|e| format!("创建 {} 失败：{e}", bin_dir.display()))?;
+    fs::create_dir_all(&bin_dir).map_err(|e| {
+        let dir = bin_dir.display().to_string();
+        let detail = e.to_string();
+        host_f(
+            HostKey::LocalGwCreateDirFailed,
+            &[("dir", &dir), ("detail", &detail)],
+        )
+    })?;
     let path = zenpie_x::ota::download_and_install_binary(&client, &cfg, &offer, &bin_dir)
         .await
         .map_err(|e| e.to_string())?;
@@ -221,7 +230,7 @@ pub fn install_gateway_cli(
     explicit: Option<&Path>,
 ) -> Result<CliInstallInfoDto, String> {
     let target = LocalGatewayLocator::locate(dirs, explicit)
-        .ok_or_else(|| "尚未安装本地 ZenPie 服务（zenpie），请先安装本地服务".to_string())?;
+        .ok_or_else(|| host_t(HostKey::LocalGwNotInstalled).to_string())?;
     zenpie_x::cli_install::install(zenpie_x::cli_install::GATEWAY_CLI_NAME, &target.path)
 }
 

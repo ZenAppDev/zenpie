@@ -2,6 +2,7 @@ use zenpie_api::{ApplyUpdateResult, PluginUpdateDiff};
 use zenpie_x::json::Value;
 
 use super::{PluginCenter, PluginCenterError, PluginHost};
+use crate::i18n::{HostKey, Locale, current_locale, host_t, host_text};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionDiffLine {
@@ -28,50 +29,70 @@ pub struct ApprovalDialogModel {
     pub primary_action: &'static str,
 }
 
-const CAP_BOOL_META: &[(&str, &str, &str, &str, &str)] = &[
+const CAP_BOOL_META: &[(&str, HostKey, HostKey, HostKey, HostKey)] = &[
     (
         "allow_private_network",
-        "内网访问",
-        "内网访问",
-        "允许访问内网与本机地址（如 192.168.x.x / 10.x.x.x / localhost）",
-        "允许访问内网与本机地址（如 192.168.x.x / 10.x.x.x / localhost）",
+        HostKey::PluginsCapPrivateNet,
+        HostKey::PluginsCapPrivateNet,
+        HostKey::PluginsCapPrivateNetDesc,
+        HostKey::PluginsCapPrivateNetDesc,
     ),
     (
         "allow_local_http",
-        "本机网络访问",
-        "本机网络访问",
-        "允许访问用户配置的 HTTP / 本机 MCP 端点",
-        "允许访问用户配置的 HTTP / 本机 MCP 端点",
+        HostKey::PluginsCapLocalHttp,
+        HostKey::PluginsCapLocalHttp,
+        HostKey::PluginsCapLocalHttpDesc,
+        HostKey::PluginsCapLocalHttpDesc,
     ),
     (
         "mcp_stdio",
-        "运行本机命令",
-        "运行本机命令",
-        "允许启动用户在 MCP 配置中明确填写的 stdio 命令与参数",
-        "允许用户配置的 stdio MCP 进程",
+        HostKey::PluginsCapMcpStdio,
+        HostKey::PluginsCapMcpStdio,
+        HostKey::PluginsCapMcpStdioDiffDesc,
+        HostKey::PluginsCapMcpStdioSummaryDesc,
     ),
     (
         "storage",
-        "持久化存储",
-        "独立存储",
-        "启用插件独立数据目录",
-        "已开启（仅访问插件自有目录）",
+        HostKey::PluginsCapStorageDiff,
+        HostKey::PluginsCapStorageSummary,
+        HostKey::PluginsCapStorageDiffDesc,
+        HostKey::PluginsCapStorageSummaryDesc,
     ),
     (
         "shell_wrapper",
-        "终端自动启动",
-        "终端自动启动",
-        "允许写入 Shell 配置文件的受管启动函数（新开终端自动接入 ZenPie，随时可一键还原）",
-        "允许写入 Shell 配置文件的受管启动函数（新开终端自动接入 ZenPie）",
+        HostKey::PluginsCapShellWrapper,
+        HostKey::PluginsCapShellWrapper,
+        HostKey::PluginsCapShellWrapperDiffDesc,
+        HostKey::PluginsCapShellWrapperSummaryDesc,
     ),
 ];
 
-const CAP_LIST_META: &[(&str, &str, &str)] = &[
-    ("http_allow_hosts", "允许访问的域名", "允许访问的域名"),
-    ("use_slots", "调用的系统能力", "调用的系统能力"),
-    ("agent_paths", "本地只读路径", "读取本机配置路径"),
-    ("local_import_paths", "本机凭据导入路径", "本机凭据导入路径"),
-    ("probe_binaries", "检测本机命令", "检测本机命令"),
+const CAP_LIST_META: &[(&str, HostKey, HostKey)] = &[
+    (
+        "http_allow_hosts",
+        HostKey::PluginsCapHttpHosts,
+        HostKey::PluginsCapHttpHosts,
+    ),
+    (
+        "use_slots",
+        HostKey::PluginsCapUseSlots,
+        HostKey::PluginsCapUseSlots,
+    ),
+    (
+        "agent_paths",
+        HostKey::PluginsCapAgentPathsDiff,
+        HostKey::PluginsCapAgentPathsSummary,
+    ),
+    (
+        "local_import_paths",
+        HostKey::PluginsCapLocalImportPaths,
+        HostKey::PluginsCapLocalImportPaths,
+    ),
+    (
+        "probe_binaries",
+        HostKey::PluginsCapProbeBinaries,
+        HostKey::PluginsCapProbeBinaries,
+    ),
 ];
 
 fn join_unique(items: &[String]) -> Option<String> {
@@ -86,6 +107,10 @@ fn join_unique(items: &[String]) -> Option<String> {
 
 impl ApprovalDialogModel {
     pub fn from_diff(diff: PluginUpdateDiff, host: PluginHost) -> Self {
+        Self::from_diff_for(diff, host, current_locale())
+    }
+
+    pub fn from_diff_for(diff: PluginUpdateDiff, host: PluginHost, locale: Locale) -> Self {
         let a = &diff.added;
         let bools = [
             a.allow_private_network,
@@ -105,15 +130,15 @@ impl ApprovalDialogModel {
         for (i, &(_, cat, _, val, _)) in CAP_BOOL_META.iter().enumerate() {
             if bools[i] {
                 permission_diffs.push(PermissionDiffLine {
-                    category: cat,
-                    value: val.into(),
+                    category: host_text(locale, cat),
+                    value: host_text(locale, val).into(),
                 });
             }
         }
         for (i, &(_, cat, _)) in CAP_LIST_META.iter().enumerate() {
             if let Some(value) = join_unique(lists[i]) {
                 permission_diffs.push(PermissionDiffLine {
-                    category: cat,
+                    category: host_text(locale, cat),
                     value,
                 });
             }
@@ -123,11 +148,14 @@ impl ApprovalDialogModel {
             || !permission_diffs.is_empty()
             || diff.kind_escalated;
         Self {
-            primary_action: if diff.from_version.is_some() {
-                "确认并更新"
-            } else {
-                "安装并启用"
-            },
+            primary_action: host_text(
+                locale,
+                if diff.from_version.is_some() {
+                    HostKey::PluginsActionConfirmUpdate
+                } else {
+                    HostKey::PluginsActionInstallEnable
+                },
+            ),
             plugin_id: diff.id,
             host,
             repository: diff.repository,
@@ -145,28 +173,33 @@ impl ApprovalDialogModel {
         }
     }
 
-    pub fn permission_summary(&self) -> &'static str {
-        if self.kind_escalated {
-            "高风险提示：此更新将切换为无沙箱隔离的本地原生插件（rust-dylib），请仔细核对来源与权限"
+    pub fn permission_summary_for(&self, locale: Locale) -> &'static str {
+        let key = if self.kind_escalated {
+            HostKey::PluginsSummaryEscalated
         } else if self.high_risk_amber {
             if self.from_version.is_some() {
-                "本次更新包含新增权限，请逐项核对后确认"
+                HostKey::PluginsSummaryUpdateNewPerms
             } else {
-                "安装前请核对该插件申请的权限"
+                HostKey::PluginsSummaryInstallPerms
             }
         } else if self.from_version.is_some() {
-            "本次更新无需新增权限"
+            HostKey::PluginsSummaryUpdateNoNewPerms
         } else {
-            "该插件未申请额外的网络或本地文件权限"
-        }
+            HostKey::PluginsSummaryInstallNoPerms
+        };
+        host_text(locale, key)
+    }
+
+    pub fn permission_summary(&self) -> &'static str {
+        self.permission_summary_for(current_locale())
     }
 }
 
-pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
+pub fn format_capability_summary_for(caps: &Value, locale: Locale) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
     for &(k, _, cat, _, val) in CAP_BOOL_META {
         if caps.get(k).and_then(Value::as_bool) == Some(true) {
-            rows.push((cat, val.into()));
+            rows.push((host_text(locale, cat), host_text(locale, val).into()));
         }
     }
     for &(k, _, cat) in CAP_LIST_META {
@@ -178,10 +211,14 @@ pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
             .filter_map(Value::as_str)
             .collect();
         if !items.is_empty() {
-            rows.push((cat, items.join(", ")));
+            rows.push((host_text(locale, cat), items.join(", ")));
         }
     }
     rows
+}
+
+pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
+    format_capability_summary_for(caps, current_locale())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,10 +327,10 @@ impl PluginCenter {
                 no_new_permissions: false,
                 added: zenpie_api::CapabilityDiff::default(),
                 permission_diffs: vec![PermissionDiffLine {
-                    category: "变更说明",
+                    category: host_t(HostKey::PluginsChangeNote),
                     value: item.reason,
                 }],
-                primary_action: "审阅更新",
+                primary_action: host_t(HostKey::PluginsActionReviewUpdate),
             })
             .collect();
         let failed = res.failed.into_iter().map(|f| (f.id, f.error)).collect();

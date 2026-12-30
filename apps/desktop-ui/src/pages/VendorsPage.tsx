@@ -13,24 +13,33 @@ import { Switch } from '@/components/panelui/switch';
 import { BrandLogo } from '../art';
 import { AddRow, Notice, OfferModelsPicker, Pick, QuotaBar, Seg, Sub, Unit } from '../components/shared';
 import { Faces } from '../components/tools';
+import { useI18n, type PluralFn, type TranslateFn } from '../i18n';
 import type { DrawerState, UiRoute, UiSnapshot, UiVendorRow } from '../types';
 
 export type VendorView = 'vendors' | 'routes';
 
-function vendorState(row: UiVendorRow): { text: string; bad: boolean } {
+function vendorState(row: UiVendorRow, t: TranslateFn, plural: PluralFn): { text: string; bad: boolean } {
   if (row.fetchState === 'failed') {
-    return { text: row.fetchError || '无法获取模型', bad: true };
+    return { text: row.fetchError || t('vendors.state.fetchFailed'), bad: true };
   }
   if (row.fetchState === 'waiting') {
     if (row.keys.length === 0 && !row.address && !row.keyless) return { text: '', bad: false };
-    return { text: '正在获取模型', bad: false };
+    return { text: t('vendors.state.fetching'), bad: false };
   }
   if (row.keys.length > 0) {
     const isAccount = !row.authMethods.some((m) => m.id === 'api_key');
-    return { text: `${row.keys.length} 个${isAccount ? '账号' : '密钥'}`, bad: false };
+    return {
+      text: plural(
+        row.keys.length,
+        isAccount
+          ? { one: 'vendors.state.accountsOne', other: 'vendors.state.accountsOther' }
+          : { one: 'vendors.state.keysOne', other: 'vendors.state.keysOther' },
+      ),
+      bad: false,
+    };
   }
   if (row.keyless) {
-    return { text: '免密钥', bad: false };
+    return { text: t('vendors.state.keyless'), bad: false };
   }
   return { text: '', bad: false };
 }
@@ -51,6 +60,7 @@ function RoutesPanel({
   onInstallRouter: (pluginId: string) => void;
   onGoVendors: () => void;
 }) {
+  const { t } = useI18n();
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
   const [strategy, setStrategy] = useState('failover');
@@ -71,7 +81,7 @@ function RoutesPanel({
     const clean = name.trim();
     if (!clean || picked.length === 0) return;
     if (routes.some((r) => r.name.toLowerCase() === clean.toLowerCase())) {
-      setFormError(`已存在同名路由“${clean}”，请换一个名称`);
+      setFormError(t('vendors.routes.duplicateName', { name: clean }));
       return;
     }
     const next: UiRoute = {
@@ -130,18 +140,18 @@ function RoutesPanel({
                 data-t="install-router"
                 onClick={() => onInstallRouter(snapshot.router.pluginId!)}
               >
-                安装路由插件
+                {t('vendors.routes.installPlugin')}
               </Button>
             ) : undefined
           }
         >
-          启用智能路由插件后，可将多个供应商模型编排为一条自动回退链，供 Agent 直接选用
+          {t('vendors.routes.pluginRequired')}
         </Notice>
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-3 pb-1">
         <Sub flush>
-          回退路由
+          {t('vendors.routes.title')}
           {routes.length > 0 ? (
             <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">{routes.length}</span>
           ) : null}
@@ -157,7 +167,7 @@ function RoutesPanel({
           }}
         >
           <PlusIcon className="size-3.5" />
-          新建路由
+          {t('vendors.routes.new')}
         </Button>
       </div>
 
@@ -167,13 +177,13 @@ function RoutesPanel({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label htmlFor="route-name-input" className="mb-1.5 block text-[12px] text-muted-foreground">
-                路由名称
+                {t('vendors.routes.nameLabel')}
               </label>
               <Input
                 id="route-name-input"
                 data-t="route-name"
-                aria-label="路由名称"
-                placeholder="例如 coding-fallback"
+                aria-label={t('vendors.routes.nameLabel')}
+                placeholder={t('vendors.routes.namePlaceholder')}
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value);
@@ -182,14 +192,14 @@ function RoutesPanel({
               />
             </div>
             <div>
-              <span className="mb-1.5 block text-[12px] text-muted-foreground">调度策略</span>
+              <span className="mb-1.5 block text-[12px] text-muted-foreground">{t('vendors.routes.strategyLabel')}</span>
               <Pick
-                label="调度策略"
+                label={t('vendors.routes.strategyLabel')}
                 t="route-strategy"
                 v={strategy}
                 opts={[
-                  ['failover', '故障转移'],
-                  ['round_robin', '轮询'],
+                  ['failover', t('vendors.routes.strategy.failover')],
+                  ['round_robin', t('vendors.routes.strategy.roundRobin')],
                 ]}
                 on={setStrategy}
                 w="w-full"
@@ -198,18 +208,21 @@ function RoutesPanel({
           </div>
 
           <div>
-            <span className="mb-1.5 block text-[12px] text-muted-foreground">按优先级加入候选模型</span>
+            <span className="mb-1.5 block text-[12px] text-muted-foreground">{t('vendors.routes.candidatesLabel')}</span>
             <div className="flex items-center gap-2">
               <Pick
-                label="选择候选模型"
+                label={t('vendors.routes.pickCandidate')}
                 t="route-cand-pick"
                 v={candidateModel || snapshot.choices[0]?.id || ''}
-                opts={snapshot.choices.map((c) => [c.id, `${c.name}（${c.vendorName}）`])}
+                opts={snapshot.choices.map((c) => [
+                  c.id,
+                  t('vendors.routes.candidateOption', { model: c.name, vendor: c.vendorName }),
+                ])}
                 on={setCandidateModel}
                 w="flex-1"
               />
               <Button variant="secondary" data-t="route-cand-add" onClick={addCandidate}>
-                加入
+                {t('vendors.routes.addCandidate')}
               </Button>
             </div>
             {picked.length > 0 ? (
@@ -218,8 +231,8 @@ function RoutesPanel({
                   <li key={id} className="flex items-center justify-between gap-2 px-3 py-2 text-[13px]">
                     <span className="flex min-w-0 items-center gap-2 font-mono text-[12.5px]">
                       <BrandLogo hint={id} w={15} marks={snapshot.marks} />
-                      <span className="font-sans text-[12px] text-muted-foreground">
-                        {i === 0 ? '主力' : `备用 ${i}`}
+                      <span className="shrink-0 font-sans text-[12px] text-muted-foreground">
+                        {i === 0 ? t('vendors.routes.primary') : t('vendors.routes.backup', { index: i })}
                       </span>
                       <span className="truncate text-foreground">{id}</span>
                     </span>
@@ -229,7 +242,7 @@ function RoutesPanel({
                       className="h-6 px-1.5 text-muted-foreground"
                       onClick={() => setPicked(picked.filter((x) => x !== id))}
                     >
-                      移除
+                      {t('vendors.routes.removeCandidate')}
                     </Button>
                   </li>
                 ))}
@@ -239,7 +252,7 @@ function RoutesPanel({
 
           <div className="flex justify-end gap-2">
             <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>
-              取消
+              {t('vendors.routes.cancel')}
             </Button>
             <Button
               size="sm"
@@ -247,7 +260,7 @@ function RoutesPanel({
               disabled={!name.trim() || picked.length === 0}
               onClick={handleCreate}
             >
-              保存路由
+              {t('vendors.routes.save')}
             </Button>
           </div>
         </div>
@@ -291,11 +304,13 @@ function RoutesPanel({
                           {route.name}
                         </span>
                         <span className="rounded-sm bg-secondary px-1.5 py-0.5 text-[12px] text-muted-foreground">
-                          {route.strategy === 'round_robin' ? '轮询' : '故障转移'}
+                          {route.strategy === 'round_robin'
+                            ? t('vendors.routes.strategy.roundRobin')
+                            : t('vendors.routes.strategy.failover')}
                         </span>
                         {route.breakerState && route.breakerState !== 'closed' ? (
                           <span className="rounded-sm bg-warning-soft px-1.5 py-0.5 text-[12px] text-warning">
-                            熔断中
+                            {t('vendors.routes.breakerOpen')}
                           </span>
                         ) : null}
                       </div>
@@ -323,17 +338,17 @@ function RoutesPanel({
                           data-t={`route-confirm-remove:${route.name}`}
                           onClick={() => removeRoute(rIdx)}
                         >
-                          确认删除
+                          {t('vendors.routes.confirmDelete')}
                         </Button>
                         <Button size="sm" variant="ghost" onClick={() => setConfirmRemoveIdx(null)}>
-                          取消
+                          {t('vendors.routes.cancel')}
                         </Button>
                       </div>
                     ) : (
                       <Button
                         size="icon-sm"
                         variant="ghost"
-                        aria-label={`删除路由 ${route.name}`}
+                        aria-label={t('vendors.routes.deleteAria', { name: route.name })}
                         className="text-muted-foreground hover:text-destructive"
                         onClick={() => setConfirmRemoveIdx(rIdx)}
                       >
@@ -351,8 +366,8 @@ function RoutesPanel({
                         className="flex items-center justify-between gap-2 text-[12.5px]"
                       >
                         <span className="flex min-w-0 items-center gap-2 font-mono text-[12px] text-muted-foreground">
-                          <span className="w-10 shrink-0 font-sans text-[12px] text-foreground">
-                            {cIdx === 0 ? '主力' : `备用 ${cIdx}`}
+                          <span className="min-w-16 shrink-0 font-sans text-[12px] text-foreground">
+                            {cIdx === 0 ? t('vendors.routes.primary') : t('vendors.routes.backup', { index: cIdx })}
                           </span>
                           <BrandLogo
                             hint={candidateVendorHint(cand.model, cand.provider)}
@@ -366,7 +381,7 @@ function RoutesPanel({
                             size="icon-sm"
                             variant="ghost"
                             disabled={cIdx === 0}
-                            aria-label="上移优先级"
+                            aria-label={t('vendors.routes.moveUp')}
                             className="size-6"
                             onClick={() => moveCandidate(rIdx, cIdx, -1)}
                           >
@@ -376,7 +391,7 @@ function RoutesPanel({
                             size="icon-sm"
                             variant="ghost"
                             disabled={cIdx === route.candidates.length - 1}
-                            aria-label="下移优先级"
+                            aria-label={t('vendors.routes.moveDown')}
                             className="size-6"
                             onClick={() => moveCandidate(rIdx, cIdx, 1)}
                           >
@@ -393,16 +408,16 @@ function RoutesPanel({
         </div>
       ) : !adding ? (
         <div className="rounded-xl border border-dashed px-5 py-8 text-center">
-          <p className="text-[13.5px] font-medium text-foreground">暂无回退路由</p>
+          <p className="text-[13.5px] font-medium text-foreground">{t('vendors.routes.emptyTitle')}</p>
           <p className="mt-1 text-[12.5px] text-muted-foreground">
             {snapshot.choices.length === 0
-              ? '请先在供应商页添加至少一个模型渠道'
-              : '主渠道限流或超时时自动切换至备用模型，并在模型选择器中作为独立分组展示'}
+              ? t('vendors.routes.emptyNoProviders')
+              : t('vendors.routes.emptyHint')}
           </p>
           <div className="mt-3 flex justify-center">
             {snapshot.choices.length === 0 ? (
               <Button size="sm" variant="secondary" onClick={onGoVendors}>
-                去添加供应商
+                {t('vendors.routes.goProviders')}
               </Button>
             ) : !snapshot.router.active ? (
               snapshot.router.pluginId ? (
@@ -411,13 +426,13 @@ function RoutesPanel({
                   variant="secondary"
                   onClick={() => onInstallRouter(snapshot.router.pluginId!)}
                 >
-                  安装路由插件
+                  {t('vendors.routes.installPlugin')}
                 </Button>
               ) : null
             ) : (
               <Button size="sm" variant="secondary" onClick={() => setAdding(true)}>
                 <PlusIcon className="size-3.5" />
-                新建路由
+                {t('vendors.routes.new')}
               </Button>
             )}
           </div>
@@ -446,6 +461,7 @@ export function VendorsPage({
   onSaveRouter: (routes: UiRoute[], defaultRoute: string | null) => void;
   onInstallRouter: (pluginId: string) => void;
 }) {
+  const { t, plural } = useI18n();
   const adding = drawer?.kind === 'new-vendor';
   const dense = snapshot.vendors.length >= 5;
 
@@ -453,12 +469,12 @@ export function VendorsPage({
     <div>
       <div className="pt-3 pb-1">
         <Seg
-          label="供应商与回退路由"
+          label={t('vendors.tabs.label')}
           t="prov-sec"
           v={view}
           opts={[
-            ['vendors', '供应商'],
-            ['routes', '回退路由'],
+            ['vendors', t('vendors.tabs.vendors')],
+            ['routes', t('vendors.tabs.routes')],
           ]}
           on={(v) => onView(v === 'routes' ? 'routes' : 'vendors')}
         />
@@ -476,7 +492,7 @@ export function VendorsPage({
           {snapshot.vendors.map((row) => {
             const active =
               drawer?.kind === 'vendor' && drawer.plugin === row.plugin && drawer.id === row.id;
-            const st = vendorState(row);
+            const st = vendorState(row, t, plural);
 
             return (
               <Unit
@@ -530,7 +546,7 @@ export function VendorsPage({
             active={adding}
             onClick={() => onOpenDrawer(adding ? null : { kind: 'new-vendor' })}
           >
-            添加供应商
+            {t('vendors.add')}
           </AddRow>
         </>
       )}

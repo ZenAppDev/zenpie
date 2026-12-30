@@ -4,6 +4,7 @@ use deser::Deserialize;
 use zenpie_x::json::Value;
 
 use super::Capability;
+use crate::i18n::{HostKey, host_f, host_t};
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct ParsedMcpSecret {
@@ -93,20 +94,26 @@ pub struct ParsedSkillImportResponse {
 }
 
 pub fn decode_mcp_import_response(value: &Value) -> Result<ParsedMcpImportResponse, String> {
-    let mut parsed: ParsedMcpImportResponse = zenpie_x::json::from_value(value.clone())
-        .map_err(|e| format!("解析插件返回格式无效：{e}"))?;
+    let mut parsed: ParsedMcpImportResponse =
+        zenpie_x::json::from_value(value.clone()).map_err(|e| {
+            let detail = e.to_string();
+            host_f(HostKey::MatrixParseInvalid, &[("detail", &detail)])
+        })?;
     parsed.had_inline_secrets |= parsed.servers.iter().any(|s| !s.secrets.is_empty());
     if parsed.servers.is_empty() {
-        return Err("插件未识别到可导入的 MCPs 条目".into());
+        return Err(host_t(HostKey::MatrixNoMcpFound).into());
     }
     Ok(parsed)
 }
 
 pub fn decode_skill_import_response(value: &Value) -> Result<ParsedSkillImportResponse, String> {
-    let parsed: ParsedSkillImportResponse = zenpie_x::json::from_value(value.clone())
-        .map_err(|e| format!("解析插件返回格式无效：{e}"))?;
+    let parsed: ParsedSkillImportResponse =
+        zenpie_x::json::from_value(value.clone()).map_err(|e| {
+            let detail = e.to_string();
+            host_f(HostKey::MatrixParseInvalid, &[("detail", &detail)])
+        })?;
     if parsed.repository.trim().is_empty() {
-        return Err("插件未识别到有效的技能仓库地址".into());
+        return Err(host_t(HostKey::MatrixNoSkillRepoFound).into());
     }
     Ok(parsed)
 }

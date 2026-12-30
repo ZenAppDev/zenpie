@@ -18,6 +18,7 @@ use zenpie_api::{
     NetworkConfigDto, ProxyProfileDto, RouterConfigDto, UsageSummaryQuery, UsageTracesQuery,
 };
 use zenpie_gui_model::hub::{Request, Response};
+use zenpie_gui_model::i18n::{HostKey, host_t};
 use zenpie_gui_model::plugins::PluginHost;
 use zenpie_gui_model::session::{
     Command, SessionStartOptions, Update, WorkspaceTarget,
@@ -124,8 +125,13 @@ impl AppActor {
                 }
                 let (questions, busy, snap) = {
                     let mut st = bg.lock_state();
+                    let is_prefs_update = matches!(update, Update::DesktopPrefs(_));
                     if let Some(err) = st.live.receive(update) {
                         st.last_error = Some(err);
+                    }
+                    if is_prefs_update {
+                        let resolved = crate::locale::resolve_active_locale(st.live.prefs().locale);
+                        zenpie_gui_model::i18n::set_current_locale(resolved);
                     }
                     let questions = st.live.questions();
                     let busy = st.live.busy() || st.live.has_recent_terminal();
@@ -630,7 +636,7 @@ impl AppActor {
                     cfg.proxies.push(ProxyProfileDto {
                         id: profile_id.into(),
                         name: if profile_id == "custom" {
-                            "自定义代理".into()
+                            host_t(HostKey::ActorCustomProxy).into()
                         } else {
                             profile_id.into()
                         },
@@ -693,16 +699,22 @@ impl AppActor {
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors Tauri prefs_save IPC parameters one-to-one"
+    )]
     pub fn prefs_save(
         &self,
         appearance_mode: Option<String>,
+        locale: Option<String>,
         close_to_tray: Option<bool>,
         reduce_motion: Option<bool>,
         hide_accounts: Option<bool>,
         favorite_models: Option<Vec<String>>,
         hidden_agents: Option<Vec<String>>,
     ) -> UiSnapshot {
-        self.mutate(|st| {
+        let mut locale_changed = false;
+        let snap = self.mutate(|st| {
             let mut prefs = st.live.prefs().clone();
             if let Some(mode) = appearance_mode {
                 prefs.appearance_mode = match mode.as_str() {
@@ -710,6 +722,16 @@ impl AppActor {
                     "system" => zenpie_gui_model::tokens::AppearanceMode::System,
                     _ => zenpie_gui_model::tokens::AppearanceMode::Light,
                 };
+            }
+            if let Some(raw_locale) = locale {
+                let parsed = zenpie_gui_model::i18n::LocalePreference::parse(&raw_locale)
+                    .unwrap_or_default();
+                if prefs.locale != parsed {
+                    prefs.locale = parsed;
+                }
+                let resolved = crate::locale::resolve_preference_locale(prefs.locale);
+                zenpie_gui_model::i18n::set_current_locale(resolved);
+                locale_changed = true;
             }
             if let Some(v) = close_to_tray {
                 prefs.close_to_tray = v;
@@ -729,7 +751,27 @@ impl AppActor {
             }
             st.live.set_prefs(prefs.clone());
             vec![Command::SaveDesktopPrefs(prefs)]
-        })
+        });
+
+        if locale_changed {
+            let runtime_dir = match self.home.as_deref() {
+                Some(h) => Ok(zenpie_x::dirs::Dirs::under(h).runtime),
+                None => zenpie_x::dirs::Dirs::resolve(None).map(|d| d.runtime),
+            };
+            if let Ok(rt) = runtime_dir {
+                let (reply, answer) = oneshot::channel();
+                self.send_commands(vec![Command::Settle { reply }]);
+                tauri::async_runtime::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_millis(800), answer).await;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = crate::host::single_instance::notify_tray_reload_prefs(&rt);
+                    })
+                    .await;
+                });
+            }
+        }
+
+        snap
     }
 
     pub fn set_autostart(&self, enabled: bool) -> UiSnapshot {
@@ -786,7 +828,7 @@ impl AppActor {
                     .0
             }
             (None, Some(p)) => p.admin_url.clone(),
-            (None, None) => return Err("请输入配对链接或管理地址".into()),
+            (None, None) => return Err(host_t(HostKey::ActorEnterPairingOrAdmin).into()),
         };
         let resolved_key = admin_key
             .as_deref()
@@ -841,7 +883,7 @@ impl AppActor {
             (None, None, Some(i)) => {
                 derive_endpoints(i, None, Some(i)).map_err(|e| e.to_string())?
             }
-            (None, None, None) => return Err("请输入配对链接或远程节点地址".into()),
+            (None, None, None) => return Err(host_t(HostKey::ActorEnterPairingOrRemote).into()),
         };
         let resolved_key = admin_key
             .as_deref()
@@ -851,7 +893,7 @@ impl AppActor {
             .or_else(|| parsed.as_ref().and_then(|p| p.admin_key.clone()))
             .unwrap_or_default();
         if resolved_key.is_empty() {
-            return Err("缺少管理密钥，请在配对链接中包含 key 参数或展开填写管理密钥".into());
+            return Err(host_t(HostKey::ActorMissingAdminKey).into());
         }
         let resolved_api_key = api_key
             .as_deref()
@@ -965,10 +1007,10 @@ impl AppActor {
             };
             match target {
                 Some("gui") => Command::OtaDownloadGui(
-                    gui_offer.ok_or("当前没有可下载的桌面端新版本，请先检查更新")?,
+                    gui_offer.ok_or_else(|| host_t(HostKey::ActorNoGuiUpdate).to_string())?,
                 ),
                 Some("gateway") => Command::OtaDownloadGateway(
-                    gw_offer.ok_or("当前没有可下载的网关新版本，请先检查更新")?,
+                    gw_offer.ok_or_else(|| host_t(HostKey::ActorNoGatewayUpdate).to_string())?,
                 ),
                 _ => {
                     if let Some(offer) = gui_offer {
@@ -976,7 +1018,7 @@ impl AppActor {
                     } else if let Some(offer) = gw_offer {
                         Command::OtaDownloadGateway(offer)
                     } else {
-                        return Err("当前没有可下载的新版本，请先检查更新".into());
+                        return Err(host_t(HostKey::ActorNoUpdate).into());
                     }
                 }
             }
@@ -1049,17 +1091,17 @@ impl AppActor {
                 request: Box::new(request),
                 reply,
             })
-            .map_err(|_| "后台服务未连接")?;
+            .map_err(|_| host_t(HostKey::ErrorNotConnected).to_string())?;
         tauri::async_runtime::spawn_blocking(move || {
             while let Ok((last, answer)) = replies.recv() {
                 if last {
                     return answer;
                 }
             }
-            Err("后台服务无响应".into())
+            Err(host_t(HostKey::ErrorNoResponse).into())
         })
         .await
-        .map_err(|_| "后台服务无响应".to_string())?
+        .map_err(|_| host_t(HostKey::ErrorNoResponse).to_string())?
     }
 }
 

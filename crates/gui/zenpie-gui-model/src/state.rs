@@ -23,6 +23,7 @@ use zenpie_api::{
 use crate::agent_sync::GlobalRulesSnapshot;
 use crate::federation::TraceRow;
 use crate::hub::CustomProviderPresetsMeta;
+use crate::i18n::{HostKey, host_f, host_t};
 use crate::local_gateway::LocalGatewayAvailability;
 use crate::matrix::MatrixRow;
 use crate::matrix::catalog::McpCuratedCatalogMeta;
@@ -793,9 +794,10 @@ impl LiveMatrix {
                 } else {
                     self.rows.push(row);
                 }
-                self.message = Some("分配已保存".into());
+                let msg = host_t(HostKey::StateAssignmentSaved);
+                self.message = Some(msg.into());
                 effects.push(UiSideEffect::Toast {
-                    message: "分配已保存".into(),
+                    message: msg.into(),
                     is_error: false,
                 });
             }
@@ -810,7 +812,8 @@ impl LiveMatrix {
                         self.rows.push(row);
                     }
                 }
-                let msg = format!("已批量更新 {count} 项配置");
+                let count_s = count.to_string();
+                let msg = host_f(HostKey::StateBatchUpdated, &[("count", &count_s)]);
                 self.message = Some(msg.clone());
                 effects.push(UiSideEffect::Toast {
                     message: msg,
@@ -923,9 +926,7 @@ impl LiveMatrix {
             } => {
                 effects.push(UiSideEffect::CopyToClipboard {
                     text: command,
-                    toast: format!(
-                        "已复制 {display_name} 启动命令（无明文密钥，可直接在任意终端运行）"
-                    ),
+                    toast: host_f(HostKey::StateLaunchCmdCopied, &[("name", &display_name)]),
                 });
             }
             Update::ExternalSkills(skills) => {

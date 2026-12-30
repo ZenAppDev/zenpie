@@ -36,6 +36,7 @@ use super::{
 use crate::client::{AdminClient, ClientError, EventStream};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, FederationError, parse_pairing_uri};
+use crate::i18n::{HostKey, host_f, host_t, sync_current_locale_from_pref};
 use crate::local_gateway::{
     LocalGatewayAvailability, LocalGatewayLocation, LocalGatewayLocator, LocalGatewaySource,
     inspect_gateway_cli,
@@ -195,9 +196,7 @@ impl WorkspaceRuntime {
         match self.active.as_ref() {
             Some(gw) => Some(gw.clone()),
             None => {
-                let _ = tx.send(Update::Error(
-                    "尚未连接到任何 ZenPie 服务，请先安装本地服务或连接远程服务器".into(),
-                ));
+                let _ = tx.send(Update::Error(host_t(HostKey::SessionNoServiceGuide).into()));
                 None
             }
         }
@@ -365,8 +364,10 @@ impl WorkspaceRuntime {
                     return Err(FederationError::ReadOnlyNode(record.name).to_string());
                 }
                 let (normalized_admin, _) =
-                    crate::federation::derive_endpoints(&admin_url, None, None)
-                        .map_err(|e| format!("服务器地址格式不正确：{e}"))?;
+                    crate::federation::derive_endpoints(&admin_url, None, None).map_err(|e| {
+                        let detail = e.to_string();
+                        host_f(HostKey::SessionInvalidServerUrl, &[("detail", &detail)])
+                    })?;
                 let client = AdminClient::for_remote(normalized_admin, admin_key);
                 (Some(ActiveGateway::from_admin(client)), Some(record.name))
             }
@@ -446,11 +447,15 @@ async fn try_boot_local_gateway(
         match DaemonCtl::start(&DaemonOptions::new(loc.path)).await {
             Ok(ctl) => return (avail, Some(ctl), InstanceConnectionState::Running, None),
             Err(err) => {
+                let detail = err.to_string();
                 return (
                     avail,
                     None,
                     InstanceConnectionState::Disconnected,
-                    Some(format!("启动本地服务失败：{err}")),
+                    Some(host_f(
+                        HostKey::SessionStartLocalFailed,
+                        &[("detail", &detail)],
+                    )),
                 );
             }
         }
@@ -478,7 +483,10 @@ pub async fn run(
     wake_slot: SessionWakeSlot,
 ) -> Result<(), String> {
     crate::updater::register_gui_ui_busy(ui_busy);
-    let dirs = zenpie_x::dirs::Dirs::resolve(None).map_err(|e| format!("初始化目录失败：{e}"))?;
+    let dirs = zenpie_x::dirs::Dirs::resolve(None).map_err(|e| {
+        let detail = e.to_string();
+        host_f(HostKey::SessionInitDirsFailed, &[("detail", &detail)])
+    })?;
     let (config_dir, data_dir) = (dirs.config.clone(), dirs.data.clone());
 
     let autostart_enabled = tokio::task::spawn_blocking(init_gui_autostart_state)
@@ -490,15 +498,17 @@ pub async fn run(
     let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
 
     let (loaded_prefs, quarantined) = DesktopPrefs::load(&config_dir);
+    sync_current_locale_from_pref(loaded_prefs.locale);
     let initial_scope = WorkspaceTarget::from_scope_key(&loaded_prefs.last_scope);
     let _ = tx.send(Update::DesktopPrefs(loaded_prefs));
     if let Some(backup) = quarantined {
-        let _ = tx.send(Update::Notice(format!(
-            "desktop.json 已损坏并备份至 {}，已恢复默认布局",
-            backup
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("backup")
+        let backup_name = backup
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("backup");
+        let _ = tx.send(Update::Notice(host_f(
+            HostKey::SessionPrefsCorrupted,
+            &[("backup", backup_name)],
         )));
     }
 
@@ -632,7 +642,7 @@ pub async fn run(
                     }
                 } else {
                     let _ = tx.send(Update::Error(
-                        "配对串缺少管理密钥（key / admin_key）".into(),
+                        host_t(HostKey::SessionPairingMissingKey).into(),
                     ));
                 }
             }
@@ -684,7 +694,10 @@ pub async fn run(
     if !cli_switched {
         if !initial_scope.is_local() {
             if let Err(err) = rt.switch_workspace(initial_scope, false, tx).await {
-                let _ = tx.send(Update::Notice(format!("{err}，已自动切回本机")));
+                let _ = tx.send(Update::Notice(host_f(
+                    HostKey::SessionFallbackLocal,
+                    &[("err", &err)],
+                )));
             }
         } else if let Some(gw) = rt.active_gateway().cloned() {
             let _ = gw.admin.connect_ws().await;
@@ -734,9 +747,7 @@ pub async fn run(
                 let res = tokio::time::timeout(Duration::from_secs(5), admin.events())
                     .await
                     .unwrap_or_else(|_| {
-                        Err(ClientError::Http(
-                            "连接实时事件流超时，正在自动重试…".into(),
-                        ))
+                        Err(ClientError::Http(host_t(HostKey::SessionSseTimeout).into()))
                     });
                 (ws_gen, res)
             }));
@@ -802,19 +813,28 @@ pub async fn run(
                             Ok(ctl) => {
                                 rt.attach_started_local_daemon(ctl, tx).await;
                                 let _ = rt.switch_workspace(WorkspaceTarget::Local, false, tx).await;
-                                let _ = tx.send(Update::Notice("本地 ZenPie 服务已安装并启动".into()));
+                                let _ = tx.send(Update::Notice(
+                                    host_t(HostKey::SessionLocalGwInstalled).into(),
+                                ));
                             }
                             Err(err) => {
                                 rt.local_connection = InstanceConnectionState::Disconnected;
                                 rt.emit_workspace_state(tx);
-                                let _ = tx.send(Update::Error(format!("本地服务已安装，但启动失败：{err}")));
+                                let detail = err.to_string();
+                                let _ = tx.send(Update::Error(host_f(
+                                    HostKey::SessionLocalGwInstalledStartFailed,
+                                    &[("detail", &detail)],
+                                )));
                             }
                         }
                     }
                     Err(err) => {
                         rt.local_gateway = LocalGatewayAvailability::InstallFailed(err.clone());
                         rt.emit_workspace_state(tx);
-                        let _ = tx.send(Update::Error(format!("安装本地 ZenPie 服务失败：{err}")));
+                        let _ = tx.send(Update::Error(host_f(
+                            HostKey::SessionLocalGwInstallFailed,
+                            &[("detail", &err)],
+                        )));
                     }
                 },
                 _ => {}
@@ -978,9 +998,9 @@ pub async fn run(
                             version: ver.clone(),
                         };
                         snap.topbar_hint = Some(if ver.is_empty() {
-                            "服务正在更新重启…".into()
+                            host_t(HostKey::SessionServiceRestarting).into()
                         } else {
-                            format!("服务正在更新至 v{ver}…")
+                            host_f(HostKey::SessionServiceUpdatingTo, &[("version", &ver)])
                         });
                         rt.last_gateway_ota = Some(snap.clone());
                         let _ = tx.send(Update::GatewayOta(snap));
@@ -991,7 +1011,9 @@ pub async fn run(
                                 version: rt.local_version.clone(),
                             });
                         }
-                        let _ = tx.send(Update::Notice("服务正在更新重启，连接将自动恢复…".into()));
+                        let _ = tx.send(Update::Notice(
+                            host_t(HostKey::SessionServiceRestartingReconnect).into(),
+                        ));
                     }
                     SseAction::Peers => {
                         if rt.active_workspace.is_local() {

@@ -22,6 +22,7 @@ use crate::agent_labels::{
 use crate::client::AdminClient;
 use crate::daemonctl::{ADMIN_KEY_FILE, DaemonCtl};
 use crate::format::format_timestamp_hms;
+use crate::i18n::{Locale, TrayKey, tray_fmt, tray_text};
 use crate::matrix::{PEER_PREFIX, active_mcp_capabilities};
 use crate::state::usage_state::{
     clean_mcp_tool_name, is_mcp_noise_inflight, is_mcp_noise_request_trace as is_mcp_noise_trace,
@@ -66,10 +67,10 @@ pub(super) async fn probe_local_admin(dirs: &Dirs) -> Option<(AdminClient, Strin
     ))
 }
 
-fn pretty_provider_name(raw: &str) -> String {
+fn pretty_provider_name(raw: &str, locale: Locale) -> String {
     let trimmed = raw.trim().strip_prefix("provider-").unwrap_or(raw.trim());
     if trimmed.is_empty() {
-        return "模型供应商".into();
+        return tray_text(locale, TrayKey::SnapshotProviderFallback).into();
     }
     let mut chars = trimmed.chars();
     match chars.next() {
@@ -82,7 +83,10 @@ fn pretty_provider_name(raw: &str) -> String {
 
 fn is_meaningful_agent_slug(raw: &str) -> bool {
     let t = raw.trim();
-    !t.is_empty() && !matches!(t, "—" | "-" | "unknown" | "none" | "local" | "本地客户端")
+    !t.is_empty()
+        && !matches!(t, "—" | "-" | "unknown" | "none" | "local")
+        && t != tray_text(Locale::ZhCn, TrayKey::SnapshotLocalClient)
+        && !t.eq_ignore_ascii_case(tray_text(Locale::EnUs, TrayKey::SnapshotLocalClient))
 }
 
 fn clean_traffic_model(raw: Option<&str>) -> Option<String> {
@@ -145,7 +149,7 @@ struct AgentRowMeta<'a> {
     mode_label: String,
 }
 
-fn make_agent_row(meta: AgentRowMeta<'_>) -> TrayAgentItem {
+fn make_agent_row(meta: AgentRowMeta<'_>, locale: Locale) -> TrayAgentItem {
     let AgentRowMeta {
         default_route,
         model_policy,
@@ -165,7 +169,7 @@ fn make_agent_row(meta: AgentRowMeta<'_>) -> TrayAgentItem {
         AgentModelSupport::Manual => (
             traffic_model
                 .map(|m| zenpie_api::model_names::display_model_name(&m))
-                .unwrap_or_else(|| "手动配置".into()),
+                .unwrap_or_else(|| tray_text(locale, TrayKey::SnapshotManualConfig).into()),
             None,
             None,
         ),
@@ -201,6 +205,7 @@ fn build_agent_items(
     router: Option<&RouterConfigDto>,
     model_policy: Option<&ModelPolicyDto>,
     traffic_agents: &BTreeMap<String, Option<String>>,
+    locale: Locale,
 ) -> Vec<TrayAgentItem> {
     let default_route = router
         .and_then(|r| {
@@ -208,7 +213,7 @@ fn build_agent_items(
                 .clone()
                 .or_else(|| r.routes.first().map(|rt| rt.name.clone()))
         })
-        .unwrap_or_else(|| "默认模型".into());
+        .unwrap_or_else(|| tray_text(locale, TrayKey::SnapshotDefaultModel).into());
     let global_cap = model_policy.and_then(|mp| mp.global_max_context_tokens);
     let mut rows = Vec::new();
     let mut included = BTreeSet::new();
@@ -223,27 +228,30 @@ fn build_agent_items(
             continue;
         }
         let mode = if !synced_rec && seen {
-            "已接入流量"
+            tray_text(locale, TrayKey::SnapshotTrafficConnected)
         } else {
             dto.policy.mode.label()
         }
         .into();
         let name = resolve_agent_label_with_fallback(&dto.plugin_id, &dto.name);
         included.insert(agent_id.clone());
-        rows.push(make_agent_row(AgentRowMeta {
-            default_route: &default_route,
-            model_policy,
-            global_cap,
-            plugin_id: dto.plugin_id.clone(),
-            agent_id: agent_id.clone(),
-            name,
-            icon_svg: dto.icon_svg.clone(),
-            model_support: dto.capabilities.model_support,
-            policy_model: dto.policy.default_model.as_deref(),
-            traffic_model: traffic_agents.get(&agent_id).cloned().flatten(),
-            synced: synced_rec || seen,
-            mode_label: mode,
-        }));
+        rows.push(make_agent_row(
+            AgentRowMeta {
+                default_route: &default_route,
+                model_policy,
+                global_cap,
+                plugin_id: dto.plugin_id.clone(),
+                agent_id: agent_id.clone(),
+                name,
+                icon_svg: dto.icon_svg.clone(),
+                model_support: dto.capabilities.model_support,
+                policy_model: dto.policy.default_model.as_deref(),
+                traffic_model: traffic_agents.get(&agent_id).cloned().flatten(),
+                synced: synced_rec || seen,
+                mode_label: mode,
+            },
+            locale,
+        ));
     }
 
     for (agent_id, traffic_model) in traffic_agents {
@@ -252,27 +260,30 @@ fn build_agent_items(
         }
         let plugin_id = format!("agent-{agent_id}");
         let name = resolve_agent_label(agent_id);
-        rows.push(make_agent_row(AgentRowMeta {
-            default_route: &default_route,
-            model_policy,
-            global_cap,
-            plugin_id,
-            agent_id: agent_id.clone(),
-            name,
-            icon_svg: None,
-            model_support: AgentModelSupport::Sync,
-            policy_model: None,
-            traffic_model: traffic_model.clone(),
-            synced: true,
-            mode_label: "已接入流量".into(),
-        }));
+        rows.push(make_agent_row(
+            AgentRowMeta {
+                default_route: &default_route,
+                model_policy,
+                global_cap,
+                plugin_id,
+                agent_id: agent_id.clone(),
+                name,
+                icon_svg: None,
+                model_support: AgentModelSupport::Sync,
+                policy_model: None,
+                traffic_model: traffic_model.clone(),
+                synced: true,
+                mode_label: tray_text(locale, TrayKey::SnapshotTrafficConnected).into(),
+            },
+            locale,
+        ));
     }
 
     rows.sort_by(|a, b| b.synced.cmp(&a.synced).then_with(|| a.name.cmp(&b.name)));
     rows
 }
 
-pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
+pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto, locale: Locale) {
     snap.checking_updates = false;
     match dto
         .state
@@ -314,9 +325,11 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
                 percent,
             };
             if let Some(pct) = percent {
-                snap.status_notice = Some(format!(
-                    "正在下载并校验 v{} ({pct}%)…",
-                    strip_leading_v(&version)
+                let pct_s = pct.to_string();
+                snap.status_notice = Some(tray_fmt(
+                    locale,
+                    TrayKey::UpdateDownloadingVerify,
+                    &[("version", strip_leading_v(&version)), ("percent", &pct_s)],
                 ));
             }
         }
@@ -346,7 +359,7 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
                 .state
                 .get("message")
                 .and_then(zenpie_x::json::Value::as_str)
-                .unwrap_or("更新失败")
+                .unwrap_or_else(|| tray_text(locale, TrayKey::UpdateFailed))
                 .to_string();
             snap.update_phase = TrayUpdatePhase::Failed(msg);
         }
@@ -359,7 +372,10 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
     }
 }
 
-pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaItem> {
+pub(super) fn build_quota_items(
+    resp: &ProviderQuotaResponse,
+    locale: Locale,
+) -> Vec<TrayQuotaItem> {
     resp.entries
         .iter()
         .filter(|e| e.status == ProviderQuotaStatus::Ok)
@@ -369,7 +385,7 @@ pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaIt
                 .map(str::to_string)
                 .unwrap_or_else(|| {
                     if entry.label.trim().is_empty() {
-                        pretty_provider_name(&entry.provider_id)
+                        pretty_provider_name(&entry.provider_id, locale)
                     } else {
                         entry.label.clone()
                     }
@@ -384,13 +400,15 @@ pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaIt
                     .map(|pct| pct.clamp(0.0, 100.0) as f32)
             });
             let remaining_text = if let Some(pct) = used_pct {
-                format!("剩余 {}%", (100.0 - pct).clamp(0.0, 100.0).round() as u32)
+                let rem_s = (100.0 - pct).clamp(0.0, 100.0).round() as u32;
+                let rem_str = rem_s.to_string();
+                tray_fmt(locale, TrayKey::QuotaRemainingPct, &[("pct", &rem_str)])
             } else if let Some(disp) = non_empty(q.display.as_deref()) {
                 disp.into()
             } else if let Some(bal) = q.balance {
                 format!("{bal:.2}")
             } else {
-                "正常".into()
+                tray_text(locale, TrayKey::QuotaHealthy).into()
             };
             let reset_hint = win
                 .and_then(|w| non_empty(Some(&w.name)))
@@ -465,11 +483,11 @@ fn format_latency_compact(total_ms: u64) -> String {
     }
 }
 
-fn pretty_agent_label(raw: Option<&str>) -> String {
+fn pretty_agent_label(raw: Option<&str>, locale: Locale) -> String {
     non_empty(raw)
         .map(resolve_agent_label)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "本地客户端".into())
+        .unwrap_or_else(|| tray_text(locale, TrayKey::SnapshotLocalClient).into())
 }
 
 fn req_target(kind: &str, primary: Option<&str>, fallback: Option<&str>, empty: &str) -> String {
@@ -485,35 +503,41 @@ fn req_target(kind: &str, primary: Option<&str>, fallback: Option<&str>, empty: 
     }
 }
 
-fn inflight_to_tray_item(req: &InFlightRequest) -> TrayInFlightItem {
+fn inflight_to_tray_item(req: &InFlightRequest, locale: Locale) -> TrayInFlightItem {
     let target = req_target(
         &req.kind,
         req.active_tool.as_deref(),
         req.model.as_deref(),
-        "路由中",
+        tray_text(locale, TrayKey::SnapshotRouting),
     );
     let phase_label = match req.phase {
-        RequestPhase::Routing => "等待响应".into(),
-        RequestPhase::Thinking => "思考中".into(),
+        RequestPhase::Routing => tray_text(locale, TrayKey::SnapshotWaitingResponse).into(),
+        RequestPhase::Thinking => tray_text(locale, TrayKey::PhaseThinking).into(),
         RequestPhase::ToolCalling => req
             .active_tool
             .as_deref()
             .map(strip_mcp_tool_prefix)
             .filter(|s| !s.is_empty())
-            .map_or_else(|| "调用工具".into(), |t| format!("工具 · {t}")),
+            .map_or_else(
+                || tray_text(locale, TrayKey::PhaseTool).into(),
+                |t| tray_fmt(locale, TrayKey::PhaseToolWithName, &[("tool", t)]),
+            ),
         RequestPhase::Answering => req.output_tokens_est.filter(|&tok| tok > 0).map_or_else(
-            || "回答中".into(),
-            |tok| format!("回答中 · {} tok", format_compact_tokens(tok)),
+            || tray_text(locale, TrayKey::PhaseAnswering).into(),
+            |tok| {
+                let tok_s = format_compact_tokens(tok);
+                tray_fmt(locale, TrayKey::PhaseAnsweringTokens, &[("tokens", &tok_s)])
+            },
         ),
-        RequestPhase::Completed => "已完成".into(),
-        RequestPhase::Cancelled => "已取消".into(),
-        RequestPhase::Failed => "失败".into(),
-        _ => "处理中".into(),
+        RequestPhase::Completed => tray_text(locale, TrayKey::PhaseCompleted).into(),
+        RequestPhase::Cancelled => tray_text(locale, TrayKey::PhaseCancelled).into(),
+        RequestPhase::Failed => tray_text(locale, TrayKey::PhaseFailedShort).into(),
+        _ => tray_text(locale, TrayKey::PhaseProcessing).into(),
     };
     TrayInFlightItem {
         request_id: req.request_id.clone(),
         target,
-        agent_label: pretty_agent_label(req.agent.as_deref()),
+        agent_label: pretty_agent_label(req.agent.as_deref(), locale),
         phase: req.phase,
         phase_label,
         active_tool: req.active_tool.clone(),
@@ -521,7 +545,11 @@ fn inflight_to_tray_item(req: &InFlightRequest) -> TrayInFlightItem {
     }
 }
 
-pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest) -> bool {
+pub(super) fn apply_inflight_phase_event(
+    store: &TrayStore,
+    req: InFlightRequest,
+    locale: Locale,
+) -> bool {
     if req.request_id.trim().is_empty() {
         return false;
     }
@@ -537,7 +565,7 @@ pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest
         if is_mcp_noise_inflight(&req) {
             return;
         }
-        let next = inflight_to_tray_item(&req);
+        let next = inflight_to_tray_item(&req, locale);
         if let Some(existing) = snap
             .in_flight
             .iter_mut()
@@ -561,10 +589,10 @@ pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest
                     name: resolve_agent_label(&agent_id),
                     agent_id,
                     active_model: clean_traffic_model(req.model.as_deref())
-                        .unwrap_or_else(|| "默认模型".into()),
+                        .unwrap_or_else(|| tray_text(locale, TrayKey::SnapshotDefaultModel).into()),
                     icon_svg: None,
                     synced: true,
-                    mode_label: "已接入流量".into(),
+                    mode_label: tray_text(locale, TrayKey::SnapshotTrafficConnected).into(),
                     context_cap: None,
                     global_context_cap,
                 });
@@ -576,7 +604,11 @@ pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest
     changed
 }
 
-fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Vec<TrayRequestItem> {
+fn build_recent_requests(
+    traces: &[RequestTrace],
+    limit: usize,
+    locale: Locale,
+) -> Vec<TrayRequestItem> {
     traces
         .iter()
         .filter(|t| t.via.is_empty() && !is_mcp_noise_trace(t))
@@ -593,7 +625,7 @@ fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Vec<TrayReque
                     &t.kind,
                     t.model.as_deref(),
                     t.actual_model.as_deref().or(t.served_model.as_deref()),
-                    "未命名模型",
+                    tray_text(locale, TrayKey::SnapshotUnnamedModel),
                 )
             };
             let tokens = t
@@ -605,13 +637,15 @@ fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Vec<TrayReque
                 time_label: format_timestamp_hms(t.started_at_ms)
                     .unwrap_or_else(|| "--:--:--".into()),
                 target,
-                agent_label: pretty_agent_label(t.agent.as_deref()),
+                agent_label: pretty_agent_label(t.agent.as_deref(), locale),
                 latency_label: format_latency_compact(t.total_ms),
                 status: t.status,
                 is_error: t.status != 499
                     && (t.status == 0 || t.status >= 400 || t.error_summary.is_some()),
-                tokens_label: (tokens > 0)
-                    .then(|| format!("{} Token", format_compact_tokens(tokens))),
+                tokens_label: (tokens > 0).then(|| {
+                    let tok_s = format_compact_tokens(tokens);
+                    tray_fmt(locale, TrayKey::UsageTokens, &[("tokens", &tok_s)])
+                }),
                 tool_call_count: t
                     .tool_calls
                     .iter()
@@ -693,6 +727,7 @@ pub(super) async fn pull_live_snapshot(
     store: &TrayStore,
     notify: &dyn Fn(),
     lightweight_idle: bool,
+    locale: Locale,
 ) -> bool {
     if lightweight_idle {
         let Ok(mon) = admin.workspace_monitor(Some("today"), None).await else {
@@ -705,7 +740,13 @@ pub(super) async fn pull_live_snapshot(
         let idle_agents = if store.read(|s| s.agents.is_empty())
             && (!mon.agents.is_empty() || !traffic_agents.is_empty())
         {
-            Some(build_agent_items(&mon.agents, None, None, &traffic_agents))
+            Some(build_agent_items(
+                &mon.agents,
+                None,
+                None,
+                &traffic_agents,
+                locale,
+            ))
         } else {
             None
         };
@@ -722,7 +763,7 @@ pub(super) async fn pull_live_snapshot(
             );
             snap.skills_count = mon.skills_count;
             if let Some(ota) = mon.ota.as_ref() {
-                apply_ota_dto(snap, ota);
+                apply_ota_dto(snap, ota, locale);
             }
             if let Some(agents) = idle_agents {
                 snap.summary.active_agents = agents.len();
@@ -752,14 +793,15 @@ pub(super) async fn pull_live_snapshot(
         .iter()
         .filter(|r| !r.phase.is_terminal() && !is_mcp_noise_inflight(r))
         .take(8)
-        .map(inflight_to_tray_item)
+        .map(|req| inflight_to_tray_item(req, locale))
         .collect();
-    let recent_requests = build_recent_requests(&boot.traces, 20);
+    let recent_requests = build_recent_requests(&boot.traces, 20, locale);
     let agents = build_agent_items(
         &boot.agents,
         Some(&boot.router_config),
         Some(&boot.model_policy),
         &traffic_agents,
+        locale,
     );
     let known_agents: Vec<String> = agents.iter().map(|a| a.agent_id.clone()).collect();
     let gateway_addr = resolve_gateway_addr(&boot.status, fallback_addr);
@@ -803,7 +845,7 @@ pub(super) async fn pull_live_snapshot(
         snap.recent_requests = recent_requests;
         snap.skills_count = skills_count;
         if let Some(ota) = boot.ota.as_ref() {
-            apply_ota_dto(snap, ota);
+            apply_ota_dto(snap, ota, locale);
         }
     });
     notify();
@@ -814,7 +856,7 @@ pub(super) fn find_daemon_binary(dirs: &Dirs) -> Option<PathBuf> {
     DaemonCtl::locate_binary(dirs, None)
 }
 
-pub(super) async fn stop_local_daemon_ipc(dirs: &Dirs) -> Result<(), String> {
+pub(super) async fn stop_local_daemon_ipc(dirs: &Dirs, locale: Locale) -> Result<(), String> {
     crate::daemonctl::stop_running_daemon(
         &dirs.runtime,
         find_daemon_binary(dirs).as_deref(),
@@ -822,5 +864,12 @@ pub(super) async fn stop_local_daemon_ipc(dirs: &Dirs) -> Result<(), String> {
     )
     .await
     .map(|_| ())
-    .map_err(|e| format!("停止本地服务失败：{e}"))
+    .map_err(|e| {
+        let err_s = e.to_string();
+        tray_fmt(
+            locale,
+            TrayKey::WorkerStopGatewayFailed,
+            &[("error", &err_s)],
+        )
+    })
 }

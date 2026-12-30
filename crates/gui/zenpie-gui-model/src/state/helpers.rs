@@ -9,6 +9,7 @@ use zenpie_x::ota::UpdateState;
 use super::LiveMatrix;
 pub use crate::federation::compact_host_port;
 pub use crate::format::format_bytes;
+use crate::i18n::{HostKey, Locale, host_f, host_t, host_text};
 use crate::matrix::MatrixRow;
 use crate::pages::Status;
 use crate::plugins::{ApprovalDialogModel, PluginHost};
@@ -20,8 +21,8 @@ use crate::shell::{PageId, PluginCategory, PluginSection, WorkspaceContext};
 use crate::tokens::ThemePreset;
 
 pub const TOAST_AUTO_DISMISS: Duration = Duration::from_secs(3);
-pub const OTA_DOWNLOADING_MESSAGE: &str = "正在下载并校验更新包…";
-pub const OTA_CHECKING_MESSAGE: &str = "正在检查更新…";
+pub const OTA_DOWNLOADING_MESSAGE: &str = host_text(Locale::ZhCn, HostKey::StateOtaDownloading);
+pub const OTA_CHECKING_MESSAGE: &str = host_text(Locale::ZhCn, HostKey::StateOtaChecking);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalLoadingContext {
@@ -124,17 +125,20 @@ pub fn pipeline_status_to_config(status: &PipelineStatus) -> PipelineConfig {
 
 pub fn format_synced_ago(ts: Option<u64>) -> String {
     let Some(ts) = ts else {
-        return "尚未同步".into();
+        return host_t(HostKey::StateSyncedNever).into();
     };
     let e = zenpie_x::now_unix_secs().saturating_sub(ts);
     if e < 60 {
-        "刚刚同步".into()
+        host_t(HostKey::StateSyncedJustNow).into()
     } else if e < 3600 {
-        format!("上次同步：{} 分钟前", e / 60)
+        let count = (e / 60).to_string();
+        host_f(HostKey::StateSyncedMinsAgo, &[("count", &count)])
     } else if e < 86_400 {
-        format!("上次同步：{} 小时前", e / 3600)
+        let count = (e / 3600).to_string();
+        host_f(HostKey::StateSyncedHoursAgo, &[("count", &count)])
     } else {
-        format!("上次同步：{} 天前", e / 86_400)
+        let count = (e / 86_400).to_string();
+        host_f(HostKey::StateSyncedDaysAgo, &[("count", &count)])
     }
 }
 
@@ -336,7 +340,7 @@ pub fn combined_ota_hint(
     let gui_has = gui_ota.is_some_and(OtaSnapshot::has_pending_or_available);
     let gw_has = gateway_ota.is_some_and(OtaSnapshot::has_pending_or_available);
     if gui_has && gw_has {
-        return Some("客户端与服务均有可用更新".into());
+        return Some(host_t(HostKey::UpdaterBothAvailable).into());
     }
     gui_ota
         .and_then(|o| o.topbar_hint.clone())
@@ -351,8 +355,18 @@ pub fn apply_ota_update(
     ota: OtaSnapshot,
 ) {
     let clear = match live_message.as_deref() {
-        Some(OTA_CHECKING_MESSAGE) => !matches!(ota.state, UpdateState::Checking),
-        Some(OTA_DOWNLOADING_MESSAGE) => !matches!(ota.state, UpdateState::Downloading { .. }),
+        Some(msg)
+            if msg == host_text(Locale::ZhCn, HostKey::StateOtaChecking)
+                || msg == host_text(Locale::EnUs, HostKey::StateOtaChecking) =>
+        {
+            !matches!(ota.state, UpdateState::Checking)
+        }
+        Some(msg)
+            if msg == host_text(Locale::ZhCn, HostKey::StateOtaDownloading)
+                || msg == host_text(Locale::EnUs, HostKey::StateOtaDownloading) =>
+        {
+            !matches!(ota.state, UpdateState::Downloading { .. })
+        }
         _ => false,
     };
     if clear {

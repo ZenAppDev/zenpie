@@ -2,6 +2,8 @@ use std::net::IpAddr;
 
 use zenpie_api::NetworkZone;
 
+use crate::i18n::{HostKey, host_f, host_t};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteUriError {
     EmptyInput,
@@ -13,18 +15,14 @@ pub enum RemoteUriError {
 impl std::fmt::Display for RemoteUriError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::EmptyInput => {
-                f.write_str("请输入远程服务器配对串（zenpie://connect?...）或服务器地址")
+            Self::EmptyInput => f.write_str(host_t(HostKey::FedEmptyInput)),
+            Self::UnsupportedAction(v) => {
+                f.write_str(&host_f(HostKey::FedUnsupportedPairing, &[("value", v)]))
             }
-            Self::UnsupportedAction(v) => write!(
-                f,
-                "不支持的配对链接格式：{v}（应为 zenpie://connect?url=...&key=...）"
-            ),
-            Self::MissingUrl => f.write_str("配对串缺少服务器地址参数（url=...）"),
-            Self::InvalidServerUrl(v) => write!(
-                f,
-                "服务器地址格式不正确：{v}（请使用 http:// 或 https:// 开头）"
-            ),
+            Self::MissingUrl => f.write_str(host_t(HostKey::FedMissingUrl)),
+            Self::InvalidServerUrl(v) => {
+                f.write_str(&host_f(HostKey::FedInvalidServerUrl, &[("value", v)]))
+            }
         }
     }
 }

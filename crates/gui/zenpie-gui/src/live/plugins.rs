@@ -1,6 +1,7 @@
 //! Plugins that are not running yet: what the index offers, what each one needs, and getting it.
 
 use zenpie_api::CapabilityDiff;
+use zenpie_gui_model::i18n::{HostKey, host_t};
 use zenpie_gui_model::plugins::{ApprovalDialogModel, InstalledPluginRow, PluginHost};
 use zenpie_gui_model::session::Command;
 
@@ -312,7 +313,7 @@ impl Live {
             id: plugin.id.clone(),
             request: self.last_request,
             needs: asked.and_then(Result::ok).map(|a| needs_of(&plugin.id, &a)),
-            problem: unreadable.then(|| "无法读取所需权限".into()),
+            problem: unreadable.then(|| host_t(HostKey::PluginUnreadablePermissions).into()),
             with: self.bridge_for(&plugin.id),
             ..Default::default()
         });
@@ -454,19 +455,19 @@ fn preview_error_text(err: &str) -> String {
     let lower = err.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
     if has(&["timed out", "timeout", "超时"]) {
-        "下载超时，请检查网络或代理后重试"
+        host_t(HostKey::PluginPreviewTimeout)
     } else if has(&["429", "rate limit", "限流"]) {
-        "插件源请求过多，请稍后重试"
+        host_t(HostKey::PluginPreviewRateLimit)
     } else if has(&["sha256", "checksum", "校验"]) {
-        "安装包校验不一致，已中止安装"
+        host_t(HostKey::PluginPreviewChecksum)
     } else if has(&["502", "503", "504", "bad gateway", "service unavailable"]) {
-        "插件源暂时不可用，请稍后重试"
+        host_t(HostKey::PluginPreviewUnavailable)
     } else if has(&[
         "connect", "dns", "tls", "ssl", "reset", "eof", "network", "连接", "网络",
     ]) {
-        "无法连接插件源，请检查网络或代理后重试"
+        host_t(HostKey::PluginPreviewConnectFailed)
     } else {
-        "下载失败，请检查网络后重试"
+        host_t(HostKey::PluginPreviewDownloadFailed)
     }
     .into()
 }

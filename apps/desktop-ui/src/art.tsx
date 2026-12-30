@@ -12,6 +12,7 @@ import qwen from '@lobehub/icons-static-svg/icons/qwen-color.svg?raw';
 import zhipu from '@lobehub/icons-static-svg/icons/zhipu-color.svg?raw';
 import zenmux from '@lobehub/icons-static-svg/icons/zenmux.svg?raw';
 import { GlobeIcon, LayersIcon } from 'lucide-react';
+import { useI18n } from './i18n';
 import zenpie from './logo.svg?raw';
 import { useSprite, type Sprite } from './characters';
 import {
@@ -54,6 +55,7 @@ export function AgentPic({
   /** Allows clicking the mascot in idle state for a gentle 1-shot reaction. */
   pokeable?: boolean;
 }) {
+  const { t } = useI18n();
   const face = canonicalFaceKey(id);
   const drawn = CURATED_SPRITES[face];
   const mark = icon ?? BUILTIN_MARKS.find((m) => m.keywords.some((kw) => face.includes(kw)))?.svg ?? null;
@@ -113,7 +115,7 @@ export function AgentPic({
     return (
       <button
         type="button"
-        aria-label="互动反馈"
+        aria-label={t('art.mascotPokeAria')}
         className="mascot-rig inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0"
         onClick={(e) => {
           e.stopPropagation();

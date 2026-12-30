@@ -11,6 +11,7 @@ use zenpie_api::{
 };
 use zenpie_decl::{Assignment, LoadMode};
 use zenpie_gui_model::hub::Request;
+use zenpie_gui_model::i18n::{HostKey, host_t};
 use zenpie_gui_model::matrix::paste::{ParsedMcpServerItem, looks_like_paste_shortcut};
 use zenpie_gui_model::matrix::{
     Capability, DETACHED_PLUGIN_SUFFIX, MatrixRow, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX,
@@ -468,17 +469,23 @@ impl Live {
             };
             Tried::Tools(result.tools.into_iter().map(tool).collect())
         } else {
-            Tried::Failed(result.message.unwrap_or_else(|| "无法连接".into()))
+            Tried::Failed(
+                result
+                    .message
+                    .unwrap_or_else(|| host_t(HostKey::ExtCannotConnect).into()),
+            )
         };
         self.tried.insert(result.id, tried);
     }
 
     /// The backend reports a failed try a second time, as an error for the whole window.
     pub(super) fn is_failed_try(&mut self, message: &str) -> bool {
-        if message.starts_with("MCPs「") && message.contains("连接测试失败") {
+        if (message.starts_with("MCPs「") && message.contains("连接测试失败"))
+            || (message.starts_with("MCP \"") && message.contains("connection test failed"))
+        {
             return true;
         }
-        if !message.starts_with("测试 MCPs「") {
+        if !message.starts_with("测试 MCPs「") && !message.starts_with("Failed to test MCP \"") {
             return false;
         }
         for tried in self.tried.values_mut().filter(|t| **t == Tried::Asking) {
@@ -650,4 +657,55 @@ pub fn add_server(item: &ParsedMcpServerItem, plugin: &str, agents: Vec<String>)
         agents,
         oauth: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::{effort_text_for, phase_text_for};
+    use zenpie_api::{InFlightRequest, RequestPhase};
+    use zenpie_gui_model::i18n::{HostKey, Locale, host_fmt, host_text};
+
+    #[test]
+    fn failed_try_matches_both_zh_cn_and_en_us_host_templates() {
+        let mut live = Live::default();
+        for locale in [Locale::ZhCn, Locale::EnUs] {
+            let failed = host_fmt(
+                locale,
+                HostKey::OpsMcpTestFailed,
+                &[("id", "github"), ("detail", "timeout")],
+            );
+            assert!(live.is_failed_try(&failed), "failed to match {failed}");
+
+            live.tried.insert("github".into(), Tried::Asking);
+            let err = host_fmt(
+                locale,
+                HostKey::OpsMcpTestError,
+                &[("id", "github"), ("detail", "offline")],
+            );
+            assert!(live.is_failed_try(&err), "failed to match {err}");
+            assert!(matches!(live.tried.get("github"), Some(Tried::Failed(_))));
+        }
+    }
+
+    #[test]
+    fn phase_and_effort_labels_localize_both_locales() {
+        let thinking = InFlightRequest {
+            phase: RequestPhase::Thinking,
+            ..Default::default()
+        };
+        let tool = InFlightRequest {
+            phase: RequestPhase::ToolCalling,
+            ..Default::default()
+        };
+        assert_eq!(phase_text_for(&thinking, Locale::ZhCn), "思考中");
+        assert_eq!(phase_text_for(&thinking, Locale::EnUs), "Thinking");
+        assert_eq!(
+            phase_text_for(&tool, Locale::EnUs),
+            host_text(Locale::EnUs, HostKey::PhaseToolCalling)
+        );
+        assert_eq!(effort_text_for("high", Locale::ZhCn), "高");
+        assert_eq!(effort_text_for("high", Locale::EnUs), "High");
+        assert_eq!(effort_text_for("none", Locale::EnUs), "Off");
+    }
 }

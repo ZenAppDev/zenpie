@@ -9,6 +9,7 @@ use super::views::{build_plugin_action_call, fetch_plugin_ui, push_runtime_views
 use super::worker::WorkspaceRuntime;
 use crate::client::AdminClient;
 use crate::hub::{CustomProviderPresetsMeta, parse_custom_provider_presets};
+use crate::i18n::{HostKey, host_f, host_t};
 use crate::matrix::catalog::McpCuratedCatalogMeta;
 use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
 use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse};
@@ -215,7 +216,12 @@ pub fn spawn_invoke_plugin_action(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("已执行插件 {plugin_id} 操作 {action_id}"));
+                    .unwrap_or_else(|| {
+                        host_f(
+                            HostKey::PuiActionDone,
+                            &[("plugin", &plugin_id), ("action", &action_id)],
+                        )
+                    });
                 let is_err = res.get("ok").and_then(zenpie_x::json::Value::as_bool) == Some(false);
                 let (describe, status_view, error) = fetch_plugin_ui(&admin, &plugin_id).await;
                 let _ = tx.send(Update::PluginUiLoaded {
@@ -241,7 +247,15 @@ pub fn spawn_invoke_plugin_action(
                 });
             }
             Err(e) => {
-                let err_msg = format!("执行插件 {plugin_id} 操作 {action_id} 失败：{e}");
+                let detail = e.to_string();
+                let err_msg = host_f(
+                    HostKey::PuiActionFailed,
+                    &[
+                        ("plugin", &plugin_id),
+                        ("action", &action_id),
+                        ("detail", &detail),
+                    ],
+                );
                 let _ = tx.send(Update::PluginActionResult {
                     plugin_id: plugin_id.clone(),
                     action_id,
@@ -264,7 +278,7 @@ pub async fn handle_plugin_drawer_action(
     tx: &UnboundedSender<Update>,
 ) {
     let Some(gw) = rt.active_gateway().cloned() else {
-        let _ = reply.send(Err("尚未连接到任何 ZenPie 服务".into()));
+        let _ = reply.send(Err(host_t(HostKey::SessionNoServiceConnected).into()));
         rt.wake_ui();
         return;
     };
@@ -290,7 +304,10 @@ pub async fn handle_plugin_drawer_action(
                 .await
             {
                 Ok(_) => {
-                    let _ = tx.send(Update::Notice(format!("已添加插件来源 {id}")));
+                    let _ = tx.send(Update::Notice(host_f(
+                        HostKey::PuiSourceAdded,
+                        &[("id", &id)],
+                    )));
                     if let Some(ctx) = rt.make_sync_ctx(tx) {
                         spawn_catalog_sync(ctx, true, false);
                     }
@@ -308,7 +325,10 @@ pub async fn handle_plugin_drawer_action(
         PluginDrawerRequest::RemoveSource { id } => {
             let out = match gw.plugins.remove_source(&id).await {
                 Ok(()) => {
-                    let _ = tx.send(Update::Notice(format!("已移除插件来源 {id}")));
+                    let _ = tx.send(Update::Notice(host_f(
+                        HostKey::PuiSourceRemoved,
+                        &[("id", &id)],
+                    )));
                     push_plugins_local(&gw.plugins, false, tx).await;
                     gw.plugins
                         .sources()
@@ -348,7 +368,7 @@ pub async fn handle_plugin_drawer_action(
                     Ok(res) => res
                         .map(PluginDrawerResponse::Detail)
                         .map_err(|e| e.to_string()),
-                    Err(_) => Err("读取插件配置超时，请点击右上角刷新重试".into()),
+                    Err(_) => Err(host_t(HostKey::PuiLoadTimeout).into()),
                 };
                 let _ = reply.send(out);
                 super::notify_wake_slot(&wake_slot);
@@ -369,7 +389,10 @@ pub async fn handle_plugin_drawer_action(
                 Ok(detail) => {
                     let _ = reply.send(Ok(PluginDrawerResponse::Detail(detail)));
                     rt.wake_ui();
-                    let _ = tx.send(Update::Notice(format!("已保存 {id} 权限与设置")));
+                    let _ = tx.send(Update::Notice(host_f(
+                        HostKey::PuiSavedSettings,
+                        &[("id", &id)],
+                    )));
                     if let Ok(s) = snapshot(&gw.admin, &gw.matrix).await {
                         let _ = tx.send(s);
                     }

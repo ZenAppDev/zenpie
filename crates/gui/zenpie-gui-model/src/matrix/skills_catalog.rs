@@ -29,9 +29,7 @@ pub fn review_text(text: &str) -> String {
 }
 
 use super::catalog::{filter_code, has_all_tokens, non_empty_or, search_tokens};
-
-const DEFAULT_FALLBACK_SUMMARY_TEMPLATE: &str =
-    "来自 {repository} 的公开技能（审阅 SKILL.md 通过后可按需同步给各 AI 工具）";
+use crate::i18n::{HostKey, Locale, current_locale, host_t, host_text};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkillTopicMeta {
@@ -86,21 +84,34 @@ pub struct SkillsCuratedCatalogMeta {
 }
 
 fn default_fallback_summary_template() -> String {
-    DEFAULT_FALLBACK_SUMMARY_TEMPLATE.into()
+    host_t(HostKey::MatrixPublicSkillDesc).into()
 }
 
-static NEUTRAL_SKILL_TOPICS: LazyLock<Vec<SkillTopicMeta>> = LazyLock::new(|| {
+static NEUTRAL_SKILL_TOPICS_ZH: LazyLock<Vec<SkillTopicMeta>> = LazyLock::new(|| {
     vec![SkillTopicMeta {
         code: "all".into(),
-        label: "全部".into(),
+        label: host_text(Locale::ZhCn, HostKey::MatrixAll).into(),
     }]
 });
+static NEUTRAL_SKILL_TOPICS_EN: LazyLock<Vec<SkillTopicMeta>> = LazyLock::new(|| {
+    vec![SkillTopicMeta {
+        code: "all".into(),
+        label: host_text(Locale::EnUs, HostKey::MatrixAll).into(),
+    }]
+});
+
+fn neutral_skill_topics() -> &'static [SkillTopicMeta] {
+    match current_locale() {
+        Locale::ZhCn => NEUTRAL_SKILL_TOPICS_ZH.as_slice(),
+        Locale::EnUs => NEUTRAL_SKILL_TOPICS_EN.as_slice(),
+    }
+}
 
 impl Default for SkillsCuratedCatalogMeta {
     fn default() -> Self {
         Self {
             schema_version: 1,
-            topics: NEUTRAL_SKILL_TOPICS.clone(),
+            topics: neutral_skill_topics().to_vec(),
             topic_rules: Default::default(),
             fallback_summary_template: default_fallback_summary_template(),
             entries: Vec::new(),
@@ -111,7 +122,7 @@ impl Default for SkillsCuratedCatalogMeta {
 impl SkillsCuratedCatalogMeta {
     pub fn topics_or_default(&self) -> &[SkillTopicMeta] {
         if self.topics.is_empty() {
-            NEUTRAL_SKILL_TOPICS.as_slice()
+            neutral_skill_topics()
         } else {
             &self.topics
         }
@@ -131,7 +142,7 @@ impl SkillsCuratedCatalogMeta {
             return f.label.clone();
         }
         if t.is_empty() || t.eq_ignore_ascii_case("all") {
-            "通用技能".into()
+            host_t(HostKey::MatrixGeneralSkill).into()
         } else {
             t.into()
         }
@@ -236,7 +247,7 @@ pub fn enrich_skill_hit(
             || {
                 non_empty_or(
                     &meta.fallback_summary_template,
-                    DEFAULT_FALLBACK_SUMMARY_TEMPLATE,
+                    host_t(HostKey::MatrixPublicSkillDesc),
                 )
                 .replace("{repository}", repo)
             },

@@ -1,3 +1,4 @@
+import { translate, type Locale } from '../i18n';
 import type { UiAuthMethod, UiConfigField, UiPluginSettings } from '../types';
 
 const LOGIN_METHOD_IDS = new Set(['local_import', 'device_code', 'oauth', 'team']);
@@ -170,12 +171,13 @@ export function buildSettingsPayload(
   allFields: UiConfigField[],
   requiredFields: UiConfigField[],
   values: Record<string, unknown>,
+  locale: Locale = 'zh-CN',
 ): { ok: true; payload: Record<string, unknown> } | { ok: false; error: string } {
   for (const f of requiredFields) {
     if (f.kind === 'allow_hosts' || !fieldVisible(f, values)) continue;
     const val = values[f.key];
     if (val === undefined || val === null || String(val).trim() === '') {
-      return { ok: false, error: `请填写${f.label}` };
+      return { ok: false, error: translate(locale, 'drawer.vendor.fieldRequired', { label: f.label }) };
     }
   }
   const payload: Record<string, unknown> = {};
@@ -204,7 +206,7 @@ export function buildSettingsPayload(
         try {
           payload[f.key] = JSON.parse(raw);
         } catch {
-          return { ok: false, error: `${f.label}不是有效的 JSON` };
+          return { ok: false, error: translate(locale, 'drawer.vendor.fieldInvalidJson', { label: f.label }) };
         }
       }
     } else {

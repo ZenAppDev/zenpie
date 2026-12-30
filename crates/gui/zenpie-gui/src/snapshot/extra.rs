@@ -15,7 +15,7 @@ use zenpie_gui_model::plugins::PluginHost;
 use zenpie_gui_model::session::{OtaSnapshot, WorkspaceTarget};
 use zenpie_x::ota::{UpdateChannel, UpdateState};
 
-use crate::live::{Live, phase_text};
+use crate::live::{Live, phase_text_for};
 
 use super::{now_unix_ms, phase_str};
 
@@ -355,6 +355,8 @@ pub struct UiOtaState {
 #[serde(rename_all = "camelCase")]
 pub struct UiPrefs {
     pub appearance_mode: &'static str,
+    pub locale: String,
+    pub resolved_locale: &'static str,
     pub close_to_tray: bool,
     pub reduce_motion: bool,
     pub hide_accounts: bool,
@@ -407,6 +409,13 @@ fn compute_tps(out_tokens: u64, gen_ms: u64) -> Option<f64> {
 }
 
 pub fn project_inflight(live: &Live) -> Vec<UiInFlight> {
+    project_inflight_with_locale(live, zenpie_gui_model::i18n::current_locale())
+}
+
+pub fn project_inflight_with_locale(
+    live: &Live,
+    locale: zenpie_gui_model::i18n::Locale,
+) -> Vec<UiInFlight> {
     let now_ms = now_unix_ms();
     let ctx_index = ContextWindowIndex::from_live(live);
     live.inflight_requests()
@@ -442,7 +451,7 @@ pub fn project_inflight(live: &Live) -> Vec<UiInFlight> {
                 model: r.model.clone(),
                 provider: r.provider.clone(),
                 phase,
-                phase_text: phase_text(r).to_string(),
+                phase_text: phase_text_for(r, locale).to_string(),
                 active_tool: r.active_tool.clone(),
                 elapsed_secs: elapsed_ms / 1000,
                 ttft_ms: r.ttft_ms,
@@ -1035,6 +1044,8 @@ pub fn project_prefs(live: &Live) -> UiPrefs {
         .map(|p| p.display().to_string());
     UiPrefs {
         appearance_mode: p.appearance_mode.as_key(),
+        locale: p.locale.as_key().to_string(),
+        resolved_locale: crate::locale::resolve_preference_locale(p.locale).code(),
         close_to_tray: p.close_to_tray,
         reduce_motion: p.reduce_motion,
         hide_accounts: p.hide_accounts,

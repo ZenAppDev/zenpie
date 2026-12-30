@@ -4,10 +4,11 @@ import { Button } from '@/components/panelui/button';
 import { Checkbox } from '@/components/panelui/checkbox';
 import { Input } from '@/components/panelui/input';
 import { bridge } from '../bridge';
+import { useI18n } from '../i18n';
 import type { UiExtension, UiKit, UiSnapshot } from '../types';
 import { Frame, Opt } from './PluginGate';
 import { Line, Sub } from './shared';
-import { KINDS, membersOf, toggled, type Apply } from './tools-meta';
+import { membersOf, toggled, useKinds, type Apply } from './tools-meta';
 
 export function KitDrawer({
   snapshot,
@@ -23,6 +24,8 @@ export function KitDrawer({
   onView: (view: string) => void;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
+  const kinds = useKinds();
   const [draft, setDraft] = useState<UiKit>(() => kit ?? { id: Date.now().toString(36), name: '', items: [] });
   /* What was in the kit when the drawer opened comes first, and stays there while it is changed. */
   const [first] = useState(() => draft.items);
@@ -69,8 +72,8 @@ export function KitDrawer({
   const q = query.trim().toLowerCase();
   const found = snapshot.extensions.filter((e) => e.name.toLowerCase().includes(q));
   const groups: [string, UiExtension[]][] = [
-    ['已选', found.filter((e) => first.includes(e.key))],
-    ...KINDS.map(([kind, label]): [string, UiExtension[]] => [
+    [t('drawer.kit.selected'), found.filter((e) => first.includes(e.key))],
+    ...kinds.map(([kind, label]): [string, UiExtension[]] => [
       label,
       found.filter((e) => e.kind === kind && !first.includes(e.key)),
     ]),
@@ -78,7 +81,7 @@ export function KitDrawer({
 
   return (
     <Frame
-      title={kit ? kit.name : '新建套件'}
+      title={kit ? kit.name : t('drawer.kit.newTitle')}
       foot={
         kit ? (
           <Button
@@ -93,7 +96,7 @@ export function KitDrawer({
             }}
           >
             <Trash2Icon className="size-4" />
-            删除
+            {t('common.delete')}
           </Button>
         ) : (
           <Button
@@ -106,17 +109,17 @@ export function KitDrawer({
               onClose();
             }}
           >
-            完成
+            {t('common.done')}
           </Button>
         )
       }
     >
-      <Line n="名称">
+      <Line n={t('common.name')}>
         <Input
           autoFocus={!kit}
           data-t="kitname"
-          placeholder="名称"
-          aria-label="名称"
+          placeholder={t('common.name')}
+          aria-label={t('common.name')}
           value={draft.name}
           onChange={(e) => change({ ...draft, name: e.target.value })}
           onBlur={flushSave}
@@ -129,8 +132,8 @@ export function KitDrawer({
           </Input.Addon>
           <Input
             data-t="kitq"
-            placeholder="搜索"
-            aria-label="搜索工具"
+            placeholder={t('common.search')}
+            aria-label={t('drawer.kit.searchAria')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />

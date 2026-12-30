@@ -26,6 +26,7 @@ use super::views::{
 use super::worker::{ActiveGateway, BgWorkerMsg, WorkspaceRuntime};
 use super::{Command, ConnectRemoteRequest, InstanceConnectionState, Update, WorkspaceTarget};
 use crate::federation::{DesktopNodeStore, parse_pairing_uri};
+use crate::i18n::{HostKey, host_f, host_t};
 use crate::local_gateway::{
     LocalGatewayAvailability, install_local_gateway, resolve_install_channel,
 };
@@ -228,12 +229,15 @@ async fn apply_dialog_result(
     res: zenpie_api::ApplyUpdateResult,
 ) {
     let msg = if res.applied {
-        format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
+        host_f(
+            HostKey::CmdPluginUpdated,
+            &[("id", &dialog.plugin_id), ("version", &dialog.to_version)],
+        )
     } else {
-        format!(
-            "{} 更新失败，已恢复到 v{}",
-            dialog.plugin_id,
-            res.rolled_back.unwrap_or_default()
+        let rolled = res.rolled_back.unwrap_or_default();
+        host_f(
+            HostKey::CmdPluginUpdateRolledBack,
+            &[("id", &dialog.plugin_id), ("version", &rolled)],
         )
     };
     finish_plugin_op(gw, is_local, tx, &dialog.plugin_id, msg, res.applied).await;
@@ -273,12 +277,19 @@ async fn run_connect_remote(
                 } else if let Some(warn) = outcome.forwarding_warning {
                     send_notice(
                         tx,
-                        format!(
-                            "已连接并切换到远程服务器「{server_name}」（本机直接转发提示：{warn}）"
+                        host_f(
+                            HostKey::CmdRemoteConnectedSwitchedWarn,
+                            &[("name", &server_name), ("warn", &warn)],
                         ),
                     );
                 } else {
-                    send_notice(tx, format!("已连接并切换到远程服务器「{server_name}」"));
+                    send_notice(
+                        tx,
+                        host_f(
+                            HostKey::CmdRemoteConnectedSwitched,
+                            &[("name", &server_name)],
+                        ),
+                    );
                 }
             } else {
                 if rt.active_workspace.is_local()
@@ -297,7 +308,10 @@ async fn run_connect_remote(
                         true,
                     );
                 }
-                send_notice(tx, format!("已连接远程服务器「{server_name}」"));
+                send_notice(
+                    tx,
+                    host_f(HostKey::CmdRemoteConnected, &[("name", &server_name)]),
+                );
             }
         }
         Err(err) => {
@@ -331,12 +345,12 @@ pub async fn dispatch_command(
         }
         Command::InstallLocalGateway => {
             if rt.local_gateway.is_installing() {
-                send_notice(tx, "正在下载并安装本地 ZenPie 服务，请稍候…");
+                send_notice(tx, host_t(HostKey::CmdLocalGwInstallingWait));
                 return CommandFlow::Continue;
             }
             rt.local_gateway = LocalGatewayAvailability::Installing;
             rt.emit_workspace_state(tx);
-            send_notice(tx, "正在下载并安装本地 ZenPie 服务…");
+            send_notice(tx, host_t(HostKey::CmdLocalGwInstalling));
             let dirs = rt.dirs.clone();
             let channel = resolve_install_channel(
                 rt.gui_ota.snapshot().prefs.channel,
@@ -351,7 +365,7 @@ pub async fn dispatch_command(
         Command::ConnectByPairingUri(raw) => match parse_pairing_uri(&raw) {
             Ok(parsed) => {
                 let Some(admin_key) = parsed.admin_key else {
-                    send_err(tx, "配对串缺少管理密钥（key / admin_key）");
+                    send_err(tx, host_t(HostKey::SessionPairingMissingKey));
                     return CommandFlow::Continue;
                 };
                 let req = ConnectRemoteRequest {
@@ -481,19 +495,24 @@ pub async fn dispatch_command(
                             );
                         }
                     }
-                    send_notice(tx, format!("已移除远程服务器 {id}"));
+                    send_notice(tx, host_f(HostKey::CmdRemoteRemoved, &[("id", &id)]));
                 }
                 Err(e) => send_err(tx, e),
             }
         }
         Command::SaveDesktopPrefs(prefs) => {
+            crate::i18n::sync_current_locale_from_pref(prefs.locale);
             if let Err(e) = prefs.save(&rt.config_dir) {
-                send_err(tx, format!("保存桌面偏好失败：{e}"));
+                let detail = e.to_string();
+                send_err(
+                    tx,
+                    host_f(HostKey::CmdSavePrefsFailed, &[("detail", &detail)]),
+                );
             }
         }
         Command::Hub { request, reply } => {
             let Some(gw) = rt.active_gateway().cloned() else {
-                let _ = reply.send((true, Err("尚未连接到任何 ZenPie 服务".into())));
+                let _ = reply.send((true, Err(host_t(HostKey::SessionNoServiceConnected).into())));
                 rt.wake_ui();
                 return CommandFlow::Continue;
             };
@@ -535,9 +554,15 @@ pub async fn dispatch_command(
                     if let Ok(update) = snapshot(&gw.admin, &gw.matrix).await {
                         let _ = tx.send(update);
                     }
-                    send_notice(tx, "已移除失效条目");
+                    send_notice(tx, host_t(HostKey::CmdStaleEntryRemoved));
                 }
-                Err(e) => send_err(tx, format!("移除条目失败：{e}")),
+                Err(e) => {
+                    let detail = e.to_string();
+                    send_err(
+                        tx,
+                        host_f(HostKey::CmdRemoveEntryFailed, &[("detail", &detail)]),
+                    );
+                }
             }
         }
         Command::ReadSkillMarkdown { skill_id, reply } => {
@@ -555,11 +580,11 @@ pub async fn dispatch_command(
             reply,
         } => {
             if !rt.active_workspace.is_local() {
-                let _ = reply.send(Err("只能查看这台电脑上的改动".into()));
+                let _ = reply.send(Err(host_t(HostKey::SessionLocalOnlyChanges).into()));
                 return CommandFlow::Continue;
             }
             let Some(admin) = rt.active_admin().cloned() else {
-                let _ = reply.send(Err("尚未连接到本地 ZenPie 服务".into()));
+                let _ = reply.send(Err(host_t(HostKey::SessionNoLocalService).into()));
                 return CommandFlow::Continue;
             };
             tokio::spawn(async move {
@@ -645,7 +670,7 @@ pub async fn dispatch_command(
                 let Some(gw) = rt.require_active(tx) else {
                     return CommandFlow::Continue;
                 };
-                send_notice(tx, "正在安装所选核心插件…");
+                send_notice(tx, host_t(HostKey::CmdCorePluginsInstalling));
                 match gw
                     .admin
                     .install_recommended_plugins(&InstallRecommendedRequest { ids })
@@ -654,9 +679,15 @@ pub async fn dispatch_command(
                     Ok(_) => {
                         refresh_after_plugin_mutation(&gw, rt.active_workspace.is_local(), tx)
                             .await;
-                        send_notice(tx, "核心插件已安装完成");
+                        send_notice(tx, host_t(HostKey::CmdCorePluginsInstalled));
                     }
-                    Err(e) => send_err(tx, format!("安装核心插件失败：{e}")),
+                    Err(e) => {
+                        let detail = e.to_string();
+                        send_err(
+                            tx,
+                            host_f(HostKey::CmdCorePluginsFailed, &[("detail", &detail)]),
+                        );
+                    }
                 }
             }
         }
@@ -665,7 +696,7 @@ pub async fn dispatch_command(
                 spawn_safe_plugin_updates(ctx, true);
             } else {
                 let _ = tx.send(Update::SafePluginUpdatesRunning(false));
-                send_err(tx, "尚未连接到任何 ZenPie 服务");
+                send_err(tx, host_t(HostKey::SessionNoServiceConnected));
             }
         }
         Command::ClearCache => {
@@ -674,10 +705,8 @@ pub async fn dispatch_command(
             };
             match gw.admin.clear_cache().await {
                 Ok(res) => {
-                    send_notice(
-                        tx,
-                        format!("已清理缓存，释放 {} KiB", res.freed_bytes.div_ceil(1024)),
-                    );
+                    let kib = res.freed_bytes.div_ceil(1024).to_string();
+                    send_notice(tx, host_f(HostKey::CmdCacheCleared, &[("kib", &kib)]));
                     push_runtime_views(&gw.admin, tx).await;
                     push_plugins_local(&gw.plugins, false, tx).await;
                 }
@@ -732,7 +761,7 @@ pub async fn dispatch_command(
             let Some(gw) = rt.active_gateway().cloned() else {
                 let _ = tx.send(Update::InstallPreviewFailed {
                     request_id,
-                    error: "尚未连接到任何 ZenPie 服务".into(),
+                    error: host_t(HostKey::SessionNoServiceConnected).into(),
                 });
                 return CommandFlow::Continue;
             };
@@ -783,7 +812,10 @@ pub async fn dispatch_command(
                         rt.active_workspace.is_local(),
                         tx,
                         &id,
-                        format!("{id} 已恢复到 v{ver}"),
+                        host_f(
+                            HostKey::CmdPluginRolledBack,
+                            &[("id", &id), ("version", &ver)],
+                        ),
                         true,
                     )
                     .await;
@@ -802,7 +834,7 @@ pub async fn dispatch_command(
                         rt.active_workspace.is_local(),
                         tx,
                         &id,
-                        format!("已卸载插件 {id}"),
+                        host_f(HostKey::CmdPluginRemoved, &[("id", &id)]),
                         false,
                     )
                     .await;
@@ -820,16 +852,16 @@ pub async fn dispatch_command(
             };
             match gw.plugins.set_enabled(&id, h, enabled).await {
                 Ok(()) => {
-                    let verb = if enabled { "已启用" } else { "已停用" };
-                    finish_plugin_op(
-                        &gw,
-                        rt.active_workspace.is_local(),
-                        tx,
-                        &id,
-                        format!("{verb}插件 {id}"),
-                        enabled,
-                    )
-                    .await;
+                    let msg = host_f(
+                        if enabled {
+                            HostKey::CmdPluginEnabled
+                        } else {
+                            HostKey::CmdPluginDisabled
+                        },
+                        &[("id", &id)],
+                    );
+                    finish_plugin_op(&gw, rt.active_workspace.is_local(), tx, &id, msg, enabled)
+                        .await;
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -845,7 +877,7 @@ pub async fn dispatch_command(
                         rt.active_workspace.is_local(),
                         tx,
                         &id,
-                        format!("已切换启用 {id}"),
+                        host_f(HostKey::CmdPluginSwitched, &[("id", &id)]),
                         false,
                     )
                     .await;
@@ -863,12 +895,17 @@ pub async fn dispatch_command(
             };
             match gw.plugins.set_pinned(&id, h, pinned).await {
                 Ok(()) => {
-                    let verb = if pinned {
-                        "已锁定版本"
-                    } else {
-                        "已取消版本锁定"
-                    };
-                    send_notice(tx, format!("{id} {verb}"));
+                    send_notice(
+                        tx,
+                        host_f(
+                            if pinned {
+                                HostKey::CmdPluginPinned
+                            } else {
+                                HostKey::CmdPluginUnpinned
+                            },
+                            &[("id", &id)],
+                        ),
+                    );
                     push_plugins_local(&gw.plugins, false, tx).await;
                 }
                 Err(e) => send_err(tx, e),
@@ -885,7 +922,7 @@ pub async fn dispatch_command(
                         rt.active_workspace.is_local(),
                         tx,
                         &id,
-                        format!("已重新加载插件 {id}"),
+                        host_f(HostKey::CmdPluginReloaded, &[("id", &id)]),
                         true,
                     )
                     .await;
@@ -908,7 +945,7 @@ pub async fn dispatch_command(
                         rt.active_workspace.is_local(),
                         tx,
                         &id,
-                        format!("已确认插件 {id} 权限"),
+                        host_f(HostKey::CmdPluginConfirmed, &[("id", &id)]),
                         true,
                     )
                     .await;
@@ -1046,9 +1083,18 @@ async fn dispatch_delete_skill(
             if is_local {
                 spawn_external_skills_scan(&gw.admin, tx);
             }
-            send_notice(tx, format!("已删除技能 {id}"));
+            send_notice(tx, host_f(HostKey::CmdSkillDeleted, &[("id", &id)]));
         }
-        Err(e) => send_err(tx, format!("删除技能 {id} 失败：{e}")),
+        Err(e) => {
+            let detail = e.to_string();
+            send_err(
+                tx,
+                host_f(
+                    HostKey::CmdSkillDeleteFailed,
+                    &[("id", &id), ("detail", &detail)],
+                ),
+            );
+        }
     }
 }
 
@@ -1136,35 +1182,46 @@ async fn dispatch_confirm_apply(
         }
     }
     let msg = if !res.applied {
-        format!(
-            "{} 更新失败，已恢复到 v{}",
-            dialog.plugin_id,
-            res.rolled_back.unwrap_or_default()
+        let rolled = res.rolled_back.unwrap_or_default();
+        host_f(
+            HostKey::CmdPluginUpdateRolledBack,
+            &[("id", &dialog.plugin_id), ("version", &rolled)],
         )
     } else if let Some(err) = activation_err {
-        let label = if enable_after_install {
-            "启用"
+        let action = host_t(if enable_after_install {
+            HostKey::CmdPluginEnableVerb
         } else {
-            "保持未启用状态"
-        };
-        format!(
-            "{} 已安装 v{}，但{label}失败：{err}",
-            dialog.plugin_id, dialog.to_version
+            HostKey::CmdPluginKeepDisabledVerb
+        });
+        host_f(
+            HostKey::CmdPluginInstalledActivateFailed,
+            &[
+                ("id", &dialog.plugin_id),
+                ("version", &dialog.to_version),
+                ("action", action),
+                ("detail", &err),
+            ],
         )
     } else if enabled_provider {
-        format!(
-            "{} 已安装并启用，请填写 API 密钥或完成账号登录",
-            dialog.plugin_id
+        host_f(
+            HostKey::CmdPluginProviderInstalled,
+            &[("id", &dialog.plugin_id)],
         )
     } else if is_first_install && enable_after_install {
-        format!("{} 已安装并启用 v{}", dialog.plugin_id, dialog.to_version)
+        host_f(
+            HostKey::CmdPluginInstalledEnabled,
+            &[("id", &dialog.plugin_id), ("version", &dialog.to_version)],
+        )
     } else if is_first_install {
-        format!(
-            "{} 已安装 v{}（未启用）",
-            dialog.plugin_id, dialog.to_version
+        host_f(
+            HostKey::CmdPluginInstalledDisabled,
+            &[("id", &dialog.plugin_id), ("version", &dialog.to_version)],
         )
     } else {
-        format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
+        host_f(
+            HostKey::CmdPluginUpdated,
+            &[("id", &dialog.plugin_id), ("version", &dialog.to_version)],
+        )
     };
     send_notice(tx, msg);
 }

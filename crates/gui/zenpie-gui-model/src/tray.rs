@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use zenpie_api::RequestTrace;
 
+use crate::i18n::{Locale, TrayKey, is_singular, tray_fmt, tray_text};
 use crate::plugins::BatchUpdateOutcome;
 use crate::shell::PageId;
 
@@ -46,10 +47,14 @@ pub enum MainWindowState {
 
 impl MainWindowState {
     pub const fn action_label(self) -> &'static str {
+        self.action_label_for(Locale::ZhCn)
+    }
+
+    pub const fn action_label_for(self, locale: Locale) -> &'static str {
         match self {
-            Self::Checking => "检测主窗口",
-            Self::Open => "关闭主窗口",
-            Self::Closed => "打开主窗口",
+            Self::Checking => tray_text(locale, TrayKey::WindowChecking),
+            Self::Open => tray_text(locale, TrayKey::WindowClose),
+            Self::Closed => tray_text(locale, TrayKey::WindowOpen),
         }
     }
 
@@ -168,10 +173,14 @@ pub struct TrayMcpItem {
 
 impl TrayMcpItem {
     pub fn display_tag(&self) -> &str {
+        self.display_tag_for(Locale::ZhCn)
+    }
+
+    pub fn display_tag_for(&self, locale: Locale) -> &str {
         if self.id.starts_with(crate::matrix::TOOL_PREFIX) {
-            "扩展工具"
+            tray_text(locale, TrayKey::McpToolPlugin)
         } else if self.id.starts_with(crate::matrix::PEER_PREFIX) {
-            "远程服务"
+            tray_text(locale, TrayKey::McpRemotePeer)
         } else {
             &self.id
         }
@@ -282,82 +291,186 @@ pub fn format_endpoint_url(addr: &str) -> String {
 
 #[cfg(windows)]
 pub fn tray_gateway_menu_label(summary: &TrayStatusSummary, gateway_busy: bool) -> String {
-    if gateway_busy {
+    tray_gateway_menu_label_for(summary, gateway_busy, Locale::ZhCn)
+}
+
+pub fn tray_gateway_menu_label_for(
+    summary: &TrayStatusSummary,
+    gateway_busy: bool,
+    locale: Locale,
+) -> String {
+    let key = if gateway_busy {
         if summary.gateway_running {
-            "正在暂停服务…".into()
+            TrayKey::GatewayPausing
         } else {
-            "正在启动服务…".into()
+            TrayKey::GatewayStarting
         }
     } else if summary.gateway_running {
-        "服务运行中".into()
+        TrayKey::GatewayRunning
     } else {
-        "服务已暂停（点击启动）".into()
-    }
+        TrayKey::GatewayPaused
+    };
+    tray_text(locale, key).into()
 }
 
 #[cfg(windows)]
 pub fn tray_update_phase_label(summary: &TrayStatusSummary, phase: &TrayUpdatePhase) -> String {
+    tray_update_phase_label_for(summary, phase, Locale::ZhCn)
+}
+
+pub fn tray_update_phase_label_for(
+    summary: &TrayStatusSummary,
+    phase: &TrayUpdatePhase,
+    locale: Locale,
+) -> String {
     match phase {
-        TrayUpdatePhase::Checking => "正在检查更新…".into(),
-        TrayUpdatePhase::Downloading { version, percent } => match percent {
-            Some(pct) => format!("正在下载 v{} ({pct}%)…", strip_leading_v(version)),
-            None => format!("正在下载 v{}…", strip_leading_v(version)),
-        },
-        TrayUpdatePhase::Applying { version } => {
-            format!("正在重启更新 v{}…", strip_leading_v(version))
+        TrayUpdatePhase::Checking => tray_text(locale, TrayKey::UpdateChecking).into(),
+        TrayUpdatePhase::Downloading { version, percent } => {
+            let ver = strip_leading_v(version);
+            match percent {
+                Some(pct) => {
+                    let pct_s = pct.to_string();
+                    tray_fmt(
+                        locale,
+                        TrayKey::UpdateDownloadingPct,
+                        &[("version", ver), ("percent", &pct_s)],
+                    )
+                }
+                None => tray_fmt(locale, TrayKey::UpdateDownloading, &[("version", ver)]),
+            }
         }
-        TrayUpdatePhase::Ready { version } => {
-            format!("立即重启更新 v{}", strip_leading_v(version))
-        }
+        TrayUpdatePhase::Applying { version } => tray_fmt(
+            locale,
+            TrayKey::UpdateApplying,
+            &[("version", strip_leading_v(version))],
+        ),
+        TrayUpdatePhase::Ready { version } => tray_fmt(
+            locale,
+            TrayKey::UpdateReady,
+            &[("version", strip_leading_v(version))],
+        ),
         TrayUpdatePhase::Failed(_) => match summary.update_version.as_deref() {
-            Some(ver) => format!("重试更新 v{}", strip_leading_v(ver)),
-            None => "更新失败（点击重试）".into(),
+            Some(ver) => tray_fmt(
+                locale,
+                TrayKey::UpdateRetryVersion,
+                &[("version", strip_leading_v(ver))],
+            ),
+            None => tray_text(locale, TrayKey::UpdateFailedRetry).into(),
         },
         TrayUpdatePhase::Idle => match summary.update_version.as_deref() {
-            Some(ver) => format!("立即更新 v{}", strip_leading_v(ver)),
-            None => "检查并更新".into(),
+            Some(ver) => tray_fmt(
+                locale,
+                TrayKey::UpdateAvailable,
+                &[("version", strip_leading_v(ver))],
+            ),
+            None => tray_text(locale, TrayKey::UpdateCheckAndUpdate).into(),
         },
     }
 }
 
 pub fn format_tray_plugin_update_notice(outcome: &BatchUpdateOutcome) -> String {
+    format_tray_plugin_update_notice_for(outcome, Locale::ZhCn)
+}
+
+pub fn format_tray_plugin_update_notice_for(
+    outcome: &BatchUpdateOutcome,
+    locale: Locale,
+) -> String {
     let applied = outcome.applied.iter().filter(|r| r.applied).count();
     let review = outcome.needs_individual_review.len();
     let failed = outcome.failed.len();
+    let applied_s = applied.to_string();
+    let review_s = review.to_string();
+    let failed_s = failed.to_string();
     match (applied, review, failed) {
-        (0, 0, 0) => "应用与插件均已是最新版本".into(),
-        (a, 0, 0) => format!("应用已是最新；已自动更新 {a} 个常规插件"),
-        (0, r, 0) => format!("应用已是最新；{r} 个插件更新需在主窗口确认权限"),
-        (a, r, 0) => format!("应用已是最新；已更新 {a} 个插件，另有 {r} 个需在主窗口确认权限"),
-        (0, 0, f) => format!("应用已是最新；{f} 个插件更新检查失败"),
-        (a, r, f) => format!("应用已是最新；已更新 {a} 个插件，{r} 个需确认，{f} 个失败"),
+        (0, 0, 0) => tray_text(locale, TrayKey::PluginUpdateAllUpToDate).into(),
+        (a, 0, 0) => {
+            let key = if is_singular(locale, a as u64) {
+                TrayKey::PluginUpdateAppliedOne
+            } else {
+                TrayKey::PluginUpdateAppliedOther
+            };
+            tray_fmt(locale, key, &[("applied", &applied_s)])
+        }
+        (0, r, 0) => {
+            let key = if is_singular(locale, r as u64) {
+                TrayKey::PluginUpdateReviewOne
+            } else {
+                TrayKey::PluginUpdateReviewOther
+            };
+            tray_fmt(locale, key, &[("review", &review_s)])
+        }
+        (_, _, 0) => tray_fmt(
+            locale,
+            TrayKey::PluginUpdateAppliedAndReview,
+            &[("applied", &applied_s), ("review", &review_s)],
+        ),
+        (0, 0, f) => {
+            let key = if is_singular(locale, f as u64) {
+                TrayKey::PluginUpdateFailedOne
+            } else {
+                TrayKey::PluginUpdateFailedOther
+            };
+            tray_fmt(locale, key, &[("failed", &failed_s)])
+        }
+        (_, _, _) => tray_fmt(
+            locale,
+            TrayKey::PluginUpdateMixed,
+            &[
+                ("applied", &applied_s),
+                ("review", &review_s),
+                ("failed", &failed_s),
+            ],
+        ),
     }
 }
 
 pub fn tray_tooltip(summary: &TrayStatusSummary) -> String {
+    tray_tooltip_for(summary, Locale::ZhCn)
+}
+
+pub fn tray_tooltip_for(summary: &TrayStatusSummary, locale: Locale) -> String {
     let head = if summary.gateway_running {
-        "ZenPie · 运行中".to_string()
+        tray_text(locale, TrayKey::TooltipRunning)
     } else {
-        "ZenPie · 已暂停".into()
+        tray_text(locale, TrayKey::TooltipPaused)
     };
     let mut parts = Vec::new();
     if summary.today_requests > 0 {
-        parts.push(format!("今日 {} 次请求", summary.today_requests));
+        let count_s = summary.today_requests.to_string();
+        let key = if is_singular(locale, summary.today_requests) {
+            TrayKey::TooltipTodayRequestsOne
+        } else {
+            TrayKey::TooltipTodayRequestsOther
+        };
+        parts.push(tray_fmt(locale, key, &[("count", &count_s)]));
     }
     if summary.today_tokens > 0 {
-        parts.push(format!(
-            "{} Token",
-            format_compact_tokens(summary.today_tokens)
+        let tokens_s = format_compact_tokens(summary.today_tokens);
+        parts.push(tray_fmt(
+            locale,
+            TrayKey::TooltipTokens,
+            &[("tokens", &tokens_s)],
         ));
     }
     if summary.active_agents > 0 {
-        parts.push(format!("{} 个 AI 工具", summary.active_agents));
+        let count_s = summary.active_agents.to_string();
+        let key = if is_singular(locale, summary.active_agents as u64) {
+            TrayKey::TooltipAgentsOne
+        } else {
+            TrayKey::TooltipAgentsOther
+        };
+        parts.push(tray_fmt(locale, key, &[("count", &count_s)]));
     }
     if let Some(ver) = summary.update_version.as_deref() {
-        parts.push(format!("有新版本 v{}", strip_leading_v(ver)));
+        parts.push(tray_fmt(
+            locale,
+            TrayKey::TooltipUpdateAvailable,
+            &[("version", strip_leading_v(ver))],
+        ));
     }
     if parts.is_empty() {
-        head
+        head.to_string()
     } else {
         format!("{head}\n{}", parts.join(" · "))
     }
@@ -440,5 +553,254 @@ impl TrayStore {
         self.revision
             .fetch_add(1, Ordering::AcqRel)
             .saturating_add(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::{ApprovalDialogModel, PluginHost};
+    use zenpie_api::ApplyUpdateResult;
+
+    fn mk_applied(applied: bool) -> ApplyUpdateResult {
+        ApplyUpdateResult {
+            applied,
+            id: Some("p1".into()),
+            version: Some("1.0.0".into()),
+            rolled_back: None,
+            reason: None,
+        }
+    }
+
+    fn mk_review() -> ApprovalDialogModel {
+        ApprovalDialogModel {
+            plugin_id: "p2".into(),
+            host: PluginHost::Local,
+            repository: "repo".into(),
+            from_version: Some("1.0.0".into()),
+            to_version: "2.0.0".into(),
+            old_combined_sha256: None,
+            new_combined_sha256: String::new(),
+            package_sha256: String::new(),
+            kind: "provider".into(),
+            kind_escalated: false,
+            high_risk_amber: false,
+            no_new_permissions: false,
+            added: zenpie_api::CapabilityDiff::default(),
+            permission_diffs: Vec::new(),
+            primary_action: "approve",
+        }
+    }
+
+    #[test]
+    fn main_window_state_and_mcp_tags_localize() {
+        assert_eq!(
+            MainWindowState::Checking.action_label_for(Locale::ZhCn),
+            "检测主窗口"
+        );
+        assert_eq!(
+            MainWindowState::Open.action_label_for(Locale::ZhCn),
+            "关闭主窗口"
+        );
+        assert_eq!(
+            MainWindowState::Closed.action_label_for(Locale::ZhCn),
+            "打开主窗口"
+        );
+        assert_eq!(
+            MainWindowState::Checking.action_label_for(Locale::EnUs),
+            "Checking window"
+        );
+        assert_eq!(
+            MainWindowState::Open.action_label_for(Locale::EnUs),
+            "Close window"
+        );
+        assert_eq!(
+            MainWindowState::Closed.action_label_for(Locale::EnUs),
+            "Open window"
+        );
+
+        let tool = TrayMcpItem {
+            id: format!("{}search", crate::matrix::TOOL_PREFIX),
+            label: "Search".into(),
+            url: String::new(),
+        };
+        let peer = TrayMcpItem {
+            id: format!("{}mac", crate::matrix::PEER_PREFIX),
+            label: "Mac".into(),
+            url: String::new(),
+        };
+        let plain = TrayMcpItem {
+            id: "custom-mcp".into(),
+            label: "Custom".into(),
+            url: String::new(),
+        };
+        assert_eq!(tool.display_tag_for(Locale::ZhCn), "扩展工具");
+        assert_eq!(tool.display_tag_for(Locale::EnUs), "Tool plugin");
+        assert_eq!(peer.display_tag_for(Locale::ZhCn), "远程服务");
+        assert_eq!(peer.display_tag_for(Locale::EnUs), "Remote service");
+        assert_eq!(plain.display_tag_for(Locale::EnUs), "custom-mcp");
+    }
+
+    #[test]
+    fn gateway_and_update_phase_labels_localize() {
+        let running = TrayStatusSummary {
+            gateway_running: true,
+            update_version: Some("v0.5.0".into()),
+            ..Default::default()
+        };
+        let stopped = TrayStatusSummary {
+            gateway_running: false,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            tray_gateway_menu_label_for(&running, false, Locale::ZhCn),
+            "服务运行中"
+        );
+        assert_eq!(
+            tray_gateway_menu_label_for(&running, false, Locale::EnUs),
+            "Gateway running"
+        );
+        assert_eq!(
+            tray_gateway_menu_label_for(&running, true, Locale::EnUs),
+            "Stopping gateway…"
+        );
+        assert_eq!(
+            tray_gateway_menu_label_for(&stopped, true, Locale::EnUs),
+            "Starting gateway…"
+        );
+        assert_eq!(
+            tray_gateway_menu_label_for(&stopped, false, Locale::EnUs),
+            "Gateway stopped (click to start)"
+        );
+
+        assert_eq!(
+            tray_update_phase_label_for(&running, &TrayUpdatePhase::Checking, Locale::EnUs),
+            "Checking for updates…"
+        );
+        assert_eq!(
+            tray_update_phase_label_for(
+                &running,
+                &TrayUpdatePhase::Downloading {
+                    version: "v0.5.0".into(),
+                    percent: Some(42)
+                },
+                Locale::EnUs
+            ),
+            "Downloading v0.5.0 (42%)…"
+        );
+        assert_eq!(
+            tray_update_phase_label_for(
+                &running,
+                &TrayUpdatePhase::Ready {
+                    version: "0.5.0".into()
+                },
+                Locale::EnUs
+            ),
+            "Restart to update v0.5.0"
+        );
+        assert_eq!(
+            tray_update_phase_label_for(&running, &TrayUpdatePhase::Idle, Locale::EnUs),
+            "Update to v0.5.0"
+        );
+        assert_eq!(
+            tray_update_phase_label_for(&stopped, &TrayUpdatePhase::Idle, Locale::EnUs),
+            "Check for updates"
+        );
+        assert_eq!(
+            tray_update_phase_label_for(
+                &stopped,
+                &TrayUpdatePhase::Failed("err".into()),
+                Locale::EnUs
+            ),
+            "Update failed (click to retry)"
+        );
+    }
+
+    #[test]
+    fn plugin_update_notice_and_tooltip_localize_with_pluralization() {
+        let none = BatchUpdateOutcome {
+            applied: Vec::new(),
+            needs_individual_review: Vec::new(),
+            failed: Vec::new(),
+        };
+        assert_eq!(
+            format_tray_plugin_update_notice_for(&none, Locale::ZhCn),
+            "应用与插件均已是最新版本"
+        );
+        assert_eq!(
+            format_tray_plugin_update_notice_for(&none, Locale::EnUs),
+            "App and plugins are up to date"
+        );
+
+        let one_applied = BatchUpdateOutcome {
+            applied: vec![mk_applied(true)],
+            needs_individual_review: Vec::new(),
+            failed: Vec::new(),
+        };
+        assert_eq!(
+            format_tray_plugin_update_notice_for(&one_applied, Locale::EnUs),
+            "App up to date; updated 1 plugin"
+        );
+
+        let two_applied = BatchUpdateOutcome {
+            applied: vec![mk_applied(true), mk_applied(true)],
+            needs_individual_review: Vec::new(),
+            failed: Vec::new(),
+        };
+        assert_eq!(
+            format_tray_plugin_update_notice_for(&two_applied, Locale::EnUs),
+            "App up to date; updated 2 plugins"
+        );
+
+        let one_review = BatchUpdateOutcome {
+            applied: Vec::new(),
+            needs_individual_review: vec![mk_review()],
+            failed: Vec::new(),
+        };
+        assert_eq!(
+            format_tray_plugin_update_notice_for(&one_review, Locale::EnUs),
+            "App up to date; 1 plugin needs permission review"
+        );
+
+        let two_failed = BatchUpdateOutcome {
+            applied: Vec::new(),
+            needs_individual_review: Vec::new(),
+            failed: vec![("a".into(), "e1".into()), ("b".into(), "e2".into())],
+        };
+        assert_eq!(
+            format_tray_plugin_update_notice_for(&two_failed, Locale::EnUs),
+            "App up to date; 2 plugin update checks failed"
+        );
+
+        let singular_summary = TrayStatusSummary {
+            gateway_running: true,
+            active_agents: 1,
+            today_requests: 1,
+            today_tokens: 1_500,
+            update_version: Some("v0.5.1".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            tray_tooltip_for(&singular_summary, Locale::EnUs),
+            "ZenPie · Running\n1 req today · 1.5K tok · 1 AI tool · Update v0.5.1 available"
+        );
+        assert_eq!(
+            tray_tooltip_for(&singular_summary, Locale::ZhCn),
+            "ZenPie · 运行中\n今日 1 次请求 · 1.5K Token · 1 个 AI 工具 · 有新版本 v0.5.1"
+        );
+
+        let plural_summary = TrayStatusSummary {
+            gateway_running: false,
+            active_agents: 3,
+            today_requests: 42,
+            today_tokens: 0,
+            update_version: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            tray_tooltip_for(&plural_summary, Locale::EnUs),
+            "ZenPie · Stopped\n42 reqs today · 3 AI tools"
+        );
     }
 }

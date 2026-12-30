@@ -750,28 +750,41 @@ impl Live {
     }
 }
 
-pub fn phase_text(r: &InFlightRequest) -> &str {
+pub fn phase_text_for(r: &InFlightRequest, locale: zenpie_gui_model::i18n::Locale) -> &str {
+    use zenpie_gui_model::i18n::{HostKey, host_text};
     match r.phase {
-        RequestPhase::Routing => "连接中",
-        RequestPhase::Thinking => "思考中",
-        RequestPhase::ToolCalling => r.active_tool.as_deref().unwrap_or("调用工具"),
-        RequestPhase::Answering => "回答中",
-        RequestPhase::Failed => "请求失败",
+        RequestPhase::Routing => host_text(locale, HostKey::PhaseRouting),
+        RequestPhase::Thinking => host_text(locale, HostKey::PhaseThinking),
+        RequestPhase::ToolCalling => r
+            .active_tool
+            .as_deref()
+            .unwrap_or_else(|| host_text(locale, HostKey::PhaseToolCalling)),
+        RequestPhase::Answering => host_text(locale, HostKey::PhaseAnswering),
+        RequestPhase::Failed => host_text(locale, HostKey::PhaseFailed),
         _ => "",
     }
 }
 
-pub fn effort_text(effort: &str) -> &str {
+pub fn phase_text(r: &InFlightRequest) -> &str {
+    phase_text_for(r, zenpie_gui_model::i18n::current_locale())
+}
+
+pub fn effort_text_for(effort: &str, locale: zenpie_gui_model::i18n::Locale) -> &str {
+    use zenpie_gui_model::i18n::{HostKey, host_text};
     match effort {
-        "none" => "关",
-        "minimal" => "极低",
-        "low" => "低",
-        "medium" => "中",
-        "high" => "高",
-        "xhigh" => "极高",
-        "max" => "最高",
+        "none" => host_text(locale, HostKey::EffortNone),
+        "minimal" => host_text(locale, HostKey::EffortMinimal),
+        "low" => host_text(locale, HostKey::EffortLow),
+        "medium" => host_text(locale, HostKey::EffortMedium),
+        "high" => host_text(locale, HostKey::EffortHigh),
+        "xhigh" => host_text(locale, HostKey::EffortXhigh),
+        "max" => host_text(locale, HostKey::EffortMax),
         other => other,
     }
+}
+
+pub fn effort_text(effort: &str) -> &str {
+    effort_text_for(effort, zenpie_gui_model::i18n::current_locale())
 }
 
 pub fn context_text(tokens: u64) -> String {

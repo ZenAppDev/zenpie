@@ -8,6 +8,7 @@ import { Switch } from '@/components/panelui/switch';
 import { AgentPic } from '../art';
 import { useAsked } from '../asked';
 import { bridge } from '../bridge';
+import { useI18n, type TranslateFn } from '../i18n';
 import type { UiAgent, UiExtension, UiSnapshot, UiTool } from '../types';
 import { Cells, Waiting } from './Dither';
 import { Frame } from './PluginGate';
@@ -27,14 +28,14 @@ function placeFor(ext: UiExtension, agent: UiAgent): string | null {
   return null;
 }
 
-function rulesHintFor(agent: UiAgent, enabled: boolean, rulesEmpty: boolean): string | null {
+function rulesHintFor(agent: UiAgent, enabled: boolean, rulesEmpty: boolean, t: TranslateFn): string | null {
   if (agent.hasPrivateRules) {
-    if (!enabled) return '本机已有独立规则，保留原内容';
+    if (!enabled) return t('drawer.tool.rulesPrivateKeep');
     return rulesEmpty
-      ? '本机已有独立规则，当前内容为空暂不写入'
-      : '本机已有独立规则，保留原内容并在末尾追加';
+      ? t('drawer.tool.rulesPrivateEmpty')
+      : t('drawer.tool.rulesPrivateAppend');
   }
-  if (enabled && rulesEmpty) return '当前内容为空，暂不写入';
+  if (enabled && rulesEmpty) return t('drawer.tool.rulesEmptySkip');
   return null;
 }
 
@@ -42,13 +43,14 @@ function Users({
   ext,
   snapshot,
   apply,
-  title = '启用范围',
+  title,
 }: {
   ext: UiExtension;
   snapshot: UiSnapshot;
   apply: Apply;
   title?: string;
 }) {
+  const { t } = useI18n();
   const agents = snapshot.agents.filter((a) => a.on && a.takes.includes(ext.kind));
   const using = agents.filter((a) => ext.usedBy.includes(a.id));
   const all = agents.length > 0 && using.length === agents.length;
@@ -58,7 +60,7 @@ function Users({
   return (
     <section>
       <div className="flex items-end justify-between">
-        <Sub>{title}</Sub>
+        <Sub>{title ?? t('drawer.tool.scope')}</Sub>
         {agents.length > 2 ? (
           <Button
             variant="ghost"
@@ -71,15 +73,15 @@ function Users({
               }
             }}
           >
-            {all ? '全部停用' : '全部启用'}
+            {all ? t('drawer.tool.disableAll') : t('drawer.tool.enableAll')}
           </Button>
         ) : null}
       </div>
       {agents.length === 0 ? (
         <p className="py-3 text-[13px] text-muted-foreground">
           {snapshot.workspace.active !== 'local'
-            ? '远程网关模式不管理本机 Agent，切回本机后可分配'
-            : '没有可用的 Agent，请先启用'}
+            ? t('drawer.tool.remoteNoAgents')
+            : t('drawer.tool.noAvailableAgents')}
         </p>
       ) : null}
       {grid ? (
@@ -88,7 +90,7 @@ function Users({
       {(grid ? [] : agents).map((a) => {
         const on = ext.usedBy.includes(a.id);
         const place = placeFor(ext, a);
-        const rulesHint = ext.kind === 'rules' ? rulesHintFor(a, on, rulesEmpty) : null;
+        const rulesHint = ext.kind === 'rules' ? rulesHintFor(a, on, rulesEmpty, t) : null;
         return (
           <label key={a.id} className="flex min-h-13 cursor-pointer items-center gap-3 border-b py-2 last:border-b-0">
             <span className="grid w-7 shrink-0 place-items-center">
@@ -142,6 +144,7 @@ function ToolRow({ tool }: { tool: UiTool }) {
 }
 
 function McpTools({ ext, apply }: { ext: UiExtension; apply: Apply }) {
+  const { t, plural } = useI18n();
   const [all, setAll] = useState(false);
   const [query, setQuery] = useState('');
   const [testedCount, setTestedCount] = useState<number | null>(null);
@@ -168,7 +171,7 @@ function McpTools({ ext, apply }: { ext: UiExtension; apply: Apply }) {
     <section>
       <div className="flex items-center justify-between pt-5 pb-1.5">
         <Sub flush>
-          可用工具
+          {t('drawer.tool.availableTools')}
           {ext.tools ? (
             <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">{ext.tools.length}</span>
           ) : null}
@@ -177,7 +180,7 @@ function McpTools({ ext, apply }: { ext: UiExtension; apply: Apply }) {
           ext.trying ? (
             <span role="status" className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
               <Cells size={13} />
-              正在测试…
+              {t('drawer.tool.testing')}
             </span>
           ) : (
             <Button
@@ -187,7 +190,7 @@ function McpTools({ ext, apply }: { ext: UiExtension; apply: Apply }) {
               className="-mr-2.5 text-muted-foreground"
               onClick={() => apply(bridge.mcpTry(ext.id))}
             >
-              重新测试
+              {t('drawer.tool.retest')}
             </Button>
           )
         ) : null}
@@ -195,15 +198,18 @@ function McpTools({ ext, apply }: { ext: UiExtension; apply: Apply }) {
       {testedCount !== null && !ext.trying ? (
         <p role="status" className="async-reveal flex items-center gap-1.5 pb-1.5 text-[12.5px] text-success tabular-nums">
           <CheckIcon className="size-3.5" />
-          已连接，发现 {testedCount} 个工具
+          {plural(testedCount, {
+            one: 'drawer.tool.connectedToolsOne',
+            other: 'drawer.tool.connectedToolsOther',
+          })}
         </p>
       ) : null}
       {!ext.tools && ext.trying ? (
-        <Waiting label="正在测试连接并获取工具" />
+        <Waiting label={t('drawer.tool.testingConnection')} />
       ) : !ext.tools ? (
         <div className="flex items-center justify-between gap-3 py-2.5">
           <span className="text-[13px] text-muted-foreground">
-            {ext.local ? '尚未测试连接，确认启动命令可信后再测试' : '尚未测试连接并获取工具'}
+            {ext.local ? t('drawer.tool.untestedLocal') : t('drawer.tool.untestedRemote')}
           </span>
           <Button
             size="sm"
@@ -212,7 +218,7 @@ function McpTools({ ext, apply }: { ext: UiExtension; apply: Apply }) {
             className="shrink-0"
             onClick={() => apply(bridge.mcpTry(ext.id))}
           >
-            测试连接
+            {t('drawer.tool.testConnection')}
           </Button>
         </div>
       ) : (
@@ -225,8 +231,8 @@ function McpTools({ ext, apply }: { ext: UiExtension; apply: Apply }) {
                 </Input.Addon>
                 <Input
                   data-t="tool-search"
-                  placeholder="搜索"
-                  aria-label="搜索工具"
+                  placeholder={t('common.search')}
+                  aria-label={t('drawer.kit.searchAria')}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                 />
@@ -240,11 +246,14 @@ function McpTools({ ext, apply }: { ext: UiExtension; apply: Apply }) {
           </ul>
           {shown.length < found.length ? (
             <Button variant="ghost" size="sm" className="-ml-2.5 mt-1 text-muted-foreground" onClick={() => setAll(true)}>
-              显示其余 {found.length - shown.length} 项
+              {plural(found.length - shown.length, {
+                one: 'changes.showRemainingOne',
+                other: 'changes.showRemainingOther',
+              })}
             </Button>
           ) : null}
           {found.length === 0 ? (
-            <p className="py-3 text-[13px] text-muted-foreground">{q ? '无匹配结果' : '暂无可用工具'}</p>
+            <p className="py-3 text-[13px] text-muted-foreground">{q ? t('common.noResults') : t('drawer.tool.noTools')}</p>
           ) : null}
         </div>
       )}
@@ -261,6 +270,7 @@ function McpOAuthSection({
   apply: Apply;
   onOpenExternalUrl: (url: string) => void;
 }) {
+  const { t } = useI18n();
   const oauth = ext.oauth;
   const [busy, setBusy] = useState(false);
   const [authId, setAuthId] = useState<string | null>(null);
@@ -377,8 +387,8 @@ function McpOAuthSection({
           setStatusText(
             res.loopbackError ??
               (res.loopbackPort
-                ? `已在本机端口 ${res.loopbackPort} 等待回调，请在浏览器完成授权`
-                : '请在浏览器完成授权'),
+                ? t('drawer.tool.oauthLoopbackPort', { port: res.loopbackPort })
+                : t('drawer.tool.oauthInBrowser')),
           );
           onOpenExternalUrl(res.verificationUri);
         }
@@ -388,7 +398,7 @@ function McpOAuthSection({
         if (mountedRef.current) setBusy(false);
       }
     },
-    [ext.id, onOpenExternalUrl],
+    [ext.id, onOpenExternalUrl, t],
   );
 
   useEffect(() => {
@@ -400,21 +410,21 @@ function McpOAuthSection({
           activeHandleRef.current = null;
           setLoopbackHandleId(null);
           setCallbackInput(ev.target);
-          setStatusText('已收到浏览器回调，正在完成登录');
+          setStatusText(t('drawer.tool.oauthCallbackReceived'));
           void finishOAuth(ev.target);
         } else if (ev.status === 'timeout') {
           activeHandleRef.current = null;
           setLoopbackHandleId(null);
-          setStatusText('本机回调等待已超时，请粘贴回调链接或重新发起登录');
+          setStatusText(t('drawer.tool.oauthLoopbackTimeout'));
         } else if (ev.status === 'error') {
           activeHandleRef.current = null;
           setLoopbackHandleId(null);
-          setStatusText(`自动回调监听中断（${ev.error}），请粘贴回调链接完成登录`);
+          setStatusText(t('drawer.tool.oauthLoopbackError', { error: ev.error }));
         }
       });
     }, 600);
     return () => window.clearInterval(timer);
-  }, [loopbackHandleId, finishOAuth]);
+  }, [loopbackHandleId, finishOAuth, t]);
 
   const handleLogout = async () => {
     setBusy(true);
@@ -434,7 +444,7 @@ function McpOAuthSection({
 
   return (
     <section className="space-y-2">
-      <Sub>账号授权</Sub>
+      <Sub>{t('drawer.tool.oauthHeading')}</Sub>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <span
@@ -446,7 +456,11 @@ function McpOAuthSection({
                   : 'text-muted-foreground'
             }`}
           >
-            {oauth.dead ? '登录已失效，需重新授权' : oauth.signedIn ? '已登录' : '未登录'}
+            {oauth.dead
+              ? t('drawer.tool.oauthExpired')
+              : oauth.signedIn
+                ? t('drawer.tool.oauthSignedIn')
+                : t('drawer.tool.oauthSignedOut')}
           </span>
           {oauth.issuer ? (
             <span className="block truncate font-mono text-[12px] text-muted-foreground">
@@ -462,7 +476,7 @@ function McpOAuthSection({
             loading={busy && !pendingGrant}
             onClick={() => void startOAuth()}
           >
-            {oauth.signedIn ? '重新登录' : '登录账号'}
+            {oauth.signedIn ? t('drawer.tool.oauthReauth') : t('drawer.tool.oauthSignIn')}
           </Button>
           {oauth.signedIn ? (
             <Button
@@ -473,7 +487,7 @@ function McpOAuthSection({
               onClick={() => void handleLogout()}
             >
               <LogOutIcon className="size-3.5" />
-              退出
+              {t('drawer.tool.oauthSignOut')}
             </Button>
           ) : null}
         </div>
@@ -501,11 +515,11 @@ function McpOAuthSection({
               }}
             >
               <ShieldCheckIcon className="size-3.5" />
-              放行并继续
+              {t('drawer.vendor.grantAndContinue')}
             </Button>
           }
         >
-          允许访问 {pendingGrant.hosts.join('、')} 以完成 OAuth 授权
+          {t('drawer.tool.oauthGrantNotice', { hosts: pendingGrant.hosts.join(t('common.listSep')) })}
         </Notice>
       ) : null}
 
@@ -513,14 +527,14 @@ function McpOAuthSection({
         <div className="space-y-2 rounded-lg border bg-muted/25 p-3">
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" onClick={() => onOpenExternalUrl(verificationUri)}>
-              打开浏览器授权
+              {t('drawer.tool.oauthOpenBrowser')}
               <ExternalLinkIcon className="size-3.5" />
             </Button>
           </div>
           <div className="flex items-center gap-2">
             <Input
               data-t="mcp-oauth-callback"
-              placeholder="若未自动跳回，粘贴地址栏回调链接"
+              placeholder={t('drawer.tool.oauthCallbackPlaceholder')}
               value={callbackInput}
               onChange={(e) => setCallbackInput(e.target.value)}
             />
@@ -531,7 +545,7 @@ function McpOAuthSection({
               loading={busy}
               onClick={() => void finishOAuth(callbackInput)}
             >
-              完成
+              {t('common.done')}
             </Button>
           </div>
         </div>
@@ -540,7 +554,7 @@ function McpOAuthSection({
       {problem ? (
         <Notice tone="danger">{problem}</Notice>
       ) : loopbackHandleId ? (
-        <Waiting label={statusText ?? '等待浏览器完成授权'} />
+        <Waiting label={statusText ?? t('drawer.tool.oauthWaiting')} />
       ) : statusText && !pendingGrant ? (
         <Notice tone="muted">{statusText}</Notice>
       ) : null}
@@ -549,10 +563,11 @@ function McpOAuthSection({
 }
 
 function Connection({ ext }: { ext: UiExtension }) {
+  const { t } = useI18n();
   if (!ext.note) return null;
   return (
     <section>
-      <Sub>{ext.local ? '启动命令' : '服务地址'}</Sub>
+      <Sub>{ext.local ? t('drawer.tool.launchCommand') : t('drawer.tool.serverUrl')}</Sub>
       <p className="selectable rounded-lg bg-muted/70 px-3 py-2.5 font-mono text-[12.5px] leading-5 break-all">{ext.note}</p>
       {ext.keys.length > 0 ? (
         <ul className="pt-1.5">
@@ -562,25 +577,26 @@ function Connection({ ext }: { ext: UiExtension }) {
               <span className="min-w-0 truncate font-mono text-[12.5px]">{key.name}</span>
               <span className={`ml-auto flex shrink-0 items-center gap-1 text-[13px] ${key.given ? 'text-success' : 'text-warning'}`}>
                 {key.given ? <CheckIcon className="size-3.5" /> : null}
-                {key.given ? '已配置' : '未配置'}
+                {key.given ? t('drawer.tool.configured') : t('drawer.tool.notConfigured')}
               </span>
             </li>
           ))}
         </ul>
       ) : null}
       {ext.local ? (
-        <Notice tone="warn">此服务器在本机运行，可以运行命令并访问文件，不受插件沙箱限制</Notice>
+        <Notice tone="warn">{t('drawer.tool.localServerNotice')}</Notice>
       ) : null}
     </section>
   );
 }
 
 function SkillText({ id }: { id: string }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   return (
     <section>
       <div className="flex items-center justify-between pt-5 pb-1">
-        <Sub flush>技能说明</Sub>
+        <Sub flush>{t('drawer.tool.skillDoc')}</Sub>
         <Button
           variant="ghost"
           size="sm"
@@ -589,7 +605,7 @@ function SkillText({ id }: { id: string }) {
           className="-mr-2.5 text-muted-foreground"
           onClick={() => setOpen(!open)}
         >
-          {open ? '收起' : '查看原文'}
+          {open ? t('drawer.tool.collapse') : t('drawer.tool.viewSource')}
         </Button>
       </div>
       {open ? <SkillMarkdown id={id} /> : null}
@@ -598,9 +614,10 @@ function SkillText({ id }: { id: string }) {
 }
 
 function SkillMarkdown({ id }: { id: string }) {
+  const { t } = useI18n();
   const { answer, problem } = useAsked(id, () => bridge.skillText(id));
-  if (problem || answer === null) return <p className="py-2 text-[13px] text-muted-foreground">无法读取原文</p>;
-  if (answer === undefined) return <Waiting label="正在读取原文" />;
+  if (problem || answer === null) return <p className="py-2 text-[13px] text-muted-foreground">{t('drawer.tool.skillDocFailed')}</p>;
+  if (answer === undefined) return <Waiting label={t('drawer.tool.skillDocLoading')} />;
   return (
     <pre className="selectable mt-1 rounded-lg border bg-muted/50 px-3 py-2.5 font-mono text-[12px] leading-5 break-words whitespace-pre-wrap">
       {answer}
@@ -609,32 +626,34 @@ function SkillMarkdown({ id }: { id: string }) {
 }
 
 function Loading({ ext, apply }: { ext: UiExtension; apply: Apply }) {
+  const { t } = useI18n();
   if (ext.lazy === null) return null;
   return (
     <section>
-      <Sub>加载方式</Sub>
+      <Sub>{t('drawer.tool.loadingMode')}</Sub>
       <Seg
-        label="加载方式"
+        label={t('drawer.tool.loadingMode')}
         t="lazy"
         v={ext.lazy ? 'need' : 'all'}
         opts={[
-          ['all', '始终加载'],
-          ['need', '按需加载'],
+          ['all', t('drawer.tool.loadAlways')],
+          ['need', t('drawer.tool.loadOnDemand')],
         ]}
         on={(v) => apply(bridge.extSetLazy(ext.key, v === 'need'))}
       />
       <p className="pt-2 text-[13px] text-muted-foreground">
-        {ext.lazy ? '仅在需要时加载，减少上下文占用' : '每次对话都会加载，占用部分上下文'}
+        {ext.lazy ? t('drawer.tool.loadOnDemandNote') : t('drawer.tool.loadAlwaysNote')}
       </p>
     </section>
   );
 }
 
 function InKits({ ext, snapshot, apply }: { ext: UiExtension; snapshot: UiSnapshot; apply: Apply }) {
+  const { t } = useI18n();
   if (snapshot.kits.length === 0) return null;
   return (
     <section>
-      <Sub>所属套件</Sub>
+      <Sub>{t('drawer.tool.inKits')}</Sub>
       <div className="flex flex-wrap gap-x-5 gap-y-2.5 py-1.5">
         {snapshot.kits.map((kit) => (
           <label key={kit.id} className="flex max-w-full cursor-pointer items-center gap-2">
@@ -673,7 +692,8 @@ export function ToolDrawer({
   onClose: () => void;
   onOpenExternalUrl: (url: string) => void;
 }) {
-  const { label, icon } = kindOf(ext.kind);
+  const { locale, t } = useI18n();
+  const { label, icon } = kindOf(ext.kind, locale);
 
   return (
     <Frame
@@ -693,7 +713,7 @@ export function ToolDrawer({
             <ExternalLinkIcon className="size-3 shrink-0" />
           </button>
         ) : (
-          `${label}${ext.kind === 'mcp' ? (ext.local ? ' · 本地' : ' · 远程') : ''}`
+          `${label}${ext.kind === 'mcp' ? ` · ${ext.local ? t('drawer.tool.local') : t('drawer.tool.remote')}` : ''}`
         )
       }
       foot={
@@ -709,7 +729,7 @@ export function ToolDrawer({
             }}
           >
             <Trash2Icon className="size-4" />
-            删除
+            {t('common.delete')}
           </Button>
         ) : undefined
       }
@@ -731,11 +751,11 @@ export function ToolDrawer({
               loading={ext.trying}
               onClick={() => apply(bridge.mcpTry(ext.id))}
             >
-              重试
+              {t('common.retry')}
             </Button>
           }
         >
-          连接失败：{ext.problem}
+          {t('drawer.tool.connectFailed', { problem: ext.problem })}
         </Notice>
       ) : null}
       {ext.kind === 'mcp' && !ext.problem ? <McpTools ext={ext} apply={apply} /> : null}
@@ -762,6 +782,7 @@ export function RulesDrawer({
   onDirtyChange?: (dirty: boolean) => void;
   onLeave?: () => void;
 }) {
+  const { locale, t } = useI18n();
   const saved = snapshot.rulesText;
   const [text, setText] = useState(saved);
   const [from, setFrom] = useState(saved);
@@ -804,11 +825,11 @@ export function RulesDrawer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [save]);
 
-  const { label, icon } = kindOf('rules');
+  const { label, icon } = kindOf('rules', locale);
   return (
     <Frame
       pic={<KindTile>{icon}</KindTile>}
-      title="全局规则"
+      title={t('drawer.rules.title')}
       sub={`${label} · ${ext.name}`}
       foot={
         <div className="min-w-0 flex-1">
@@ -818,7 +839,7 @@ export function RulesDrawer({
               action={
                 <div className="-my-1 flex shrink-0 gap-1.5">
                   <Button size="sm" variant="ghost" data-t="rules-discard" onClick={onLeave}>
-                    放弃
+                    {t('drawer.rules.discard')}
                   </Button>
                   <Button
                     size="sm"
@@ -828,38 +849,36 @@ export function RulesDrawer({
                       onLeave?.();
                     }}
                   >
-                    保存并离开
+                    {t('drawer.rules.saveAndLeave')}
                   </Button>
                 </div>
               }
             >
-              规则尚未保存
+              {t('drawer.rules.unsavedNotice')}
             </Notice>
           ) : null}
           <div className="flex items-center justify-between gap-3">
             <span className="text-[13px] text-muted-foreground">
-              {dirty ? '有未保存更改（⌘S 保存）' : savedNotice ? '已保存' : ''}
+              {dirty ? t('drawer.rules.unsavedHint') : savedNotice ? t('common.saved') : ''}
             </span>
             <Button className="ml-auto" data-t="rules-save" disabled={!dirty} onClick={save}>
-              保存
+              {t('common.save')}
             </Button>
           </div>
         </div>
       }
     >
-      <Notice tone="muted">
-        此处为 ZenPie 共享追加规则，以独立区块写入各 Agent 规则文件，不覆盖本机原有规则，留空时不写入
-      </Notice>
+      <Notice tone="muted">{t('drawer.rules.infoNotice')}</Notice>
       <textarea
-        aria-label="规则内容"
+        aria-label={t('drawer.rules.textareaAria')}
         data-t="rules-text"
         value={text}
-        placeholder="追加到已启用 Agent 规则文件末尾，例如：使用简体中文回答"
+        placeholder={t('drawer.rules.textareaPlaceholder')}
         spellCheck={false}
         className="mt-1 block h-60 w-full resize-y rounded-lg border border-input bg-background px-3 py-2.5 font-mono text-[13px] leading-relaxed shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 dark:bg-input/30"
         onChange={(e) => setText(e.target.value)}
       />
-      <Users ext={ext} snapshot={snapshot} apply={apply} title="启用范围 · 开关立即生效" />
+      <Users ext={ext} snapshot={snapshot} apply={apply} title={t('drawer.rules.scopeTitle')} />
     </Frame>
   );
 }

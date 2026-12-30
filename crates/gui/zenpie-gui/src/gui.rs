@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
+use zenpie_gui_model::i18n::{HostKey, host_f, host_t};
 
 use crate::app_actor::{
     AppActor, UiAdded, UiAuthFinishResult, UiAuthStart, UiLook, UiLoopbackPoll, UiMcpOAuthFinish,
@@ -303,7 +304,7 @@ fn ext_schedule_remove(
     key: String,
     label: String,
 ) -> Result<UiSnapshot, String> {
-    let at = ExtId::parse(&key).ok_or("找不到此工具")?;
+    let at = ExtId::parse(&key).ok_or_else(|| host_t(HostKey::ErrorToolNotFound).to_string())?;
     Ok(actor.schedule_remove(Target::Extension(at), label))
 }
 
@@ -554,9 +555,14 @@ fn network_test(
 }
 
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri command parameter names map directly to frontend IPC payload keys"
+)]
 fn prefs_save(
     actor: State<'_, Arc<AppActor>>,
     appearance_mode: Option<String>,
+    locale: Option<String>,
     close_to_tray: Option<bool>,
     reduce_motion: Option<bool>,
     hide_accounts: Option<bool>,
@@ -565,6 +571,7 @@ fn prefs_save(
 ) -> UiSnapshot {
     actor.prefs_save(
         appearance_mode,
+        locale,
         close_to_tray,
         reduce_motion,
         hide_accounts,
@@ -702,11 +709,12 @@ fn validate_external_url(url: &str) -> Result<String, String> {
         || url.bytes().any(|b| b.is_ascii_control())
         || url.chars().any(char::is_whitespace)
     {
-        return Err("仅支持不含空白或控制字符的 http/https 链接".into());
+        return Err(host_t(HostKey::ErrorUrlControlChars).into());
     }
-    let parsed = tauri::Url::parse(url).map_err(|_| "链接格式无效".to_string())?;
+    let parsed =
+        tauri::Url::parse(url).map_err(|_| host_t(HostKey::ErrorInvalidUrl).to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err("仅支持打开 http/https 链接".into());
+        return Err(host_t(HostKey::ErrorOnlyHttpHttps).into());
     }
     Ok(parsed.into())
 }
@@ -748,7 +756,8 @@ fn open_url_windows(url: &str) -> Result<(), String> {
         )
     };
     if rc.addr() <= 32 {
-        return Err(format!("无法打开链接 (ShellExecuteW 返回 {})", rc.addr()));
+        let detail = format!("ShellExecuteW {}", rc.addr());
+        return Err(host_f(HostKey::ErrorOpenUrlFailed, &[("detail", &detail)]));
     }
     Ok(())
 }
@@ -766,7 +775,10 @@ fn open_external_url(url: String) -> Result<(), String> {
         let _ = std::process::Command::new("open")
             .arg(&validated)
             .status()
-            .map_err(|e| format!("无法打开链接: {e}"))?;
+            .map_err(|e| {
+                let detail = e.to_string();
+                host_f(HostKey::ErrorOpenUrlFailed, &[("detail", &detail)])
+            })?;
         Ok(())
     }
     #[cfg(target_os = "linux")]
@@ -774,7 +786,10 @@ fn open_external_url(url: String) -> Result<(), String> {
         let _ = std::process::Command::new("xdg-open")
             .arg(&validated)
             .status()
-            .map_err(|e| format!("无法打开链接: {e}"))?;
+            .map_err(|e| {
+                let detail = e.to_string();
+                host_f(HostKey::ErrorOpenUrlFailed, &[("detail", &detail)])
+            })?;
         Ok(())
     }
     #[cfg(target_os = "windows")]
@@ -784,7 +799,7 @@ fn open_external_url(url: String) -> Result<(), String> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = validated;
-        Err("当前平台暂不支持打开外部链接".into())
+        Err(host_t(HostKey::ErrorOpenUrlUnsupported).into())
     }
 }
 
@@ -933,14 +948,22 @@ async fn verify_capture_png(
 }
 
 pub fn run_window(options: crate::GuiStartOptions) {
-    #[cfg(windows)]
-    crate::host::win_shell::register_shortcut_backends();
-
+    zenpie_gui_model::i18n::register_os_locale_detector(crate::locale::detect_os_locale_tag);
+    if options.lang.is_some() {
+        crate::locale::set_cli_lang_override(options.lang.as_deref());
+    }
     let dirs = match options.home.as_deref() {
         Some(h) => zenpie_x::dirs::Dirs::under(h),
         None => zenpie_x::dirs::Dirs::resolve(None)
             .unwrap_or_else(|_| zenpie_x::dirs::Dirs::under(&std::env::temp_dir().join("zenpie"))),
     };
+    let initial_pref = zenpie_gui_model::prefs::DesktopPrefs::load(&dirs.config)
+        .0
+        .locale;
+    zenpie_gui_model::i18n::set_current_locale(crate::locale::resolve_active_locale(initial_pref));
+
+    #[cfg(windows)]
+    crate::host::win_shell::register_shortcut_backends();
 
     let is_verify = cfg!(debug_assertions) && crate::host::is_verify_or_screenshot_mode();
 

@@ -24,6 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
+use zenpie_gui_model::i18n::{Locale, TrayKey, tray_fmt, tray_text};
+use zenpie_gui_model::prefs::DesktopPrefs;
 
 use super::process_link::{open_main_window_async, quit_gui_async};
 use super::single_instance::{TrayCommand, acquire_tray_instance};
@@ -46,6 +48,7 @@ static TASKBAR_CREATED_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::At
 struct TrayCtx {
     home: Option<PathBuf>,
     dirs: zenpie_x::dirs::Dirs,
+    locale: Locale,
     hicon: HICON,
     owns_icon: bool,
     cmd_rx: UnboundedReceiver<TrayCommand>,
@@ -127,7 +130,15 @@ fn refresh_tray_hicon(ctx: &mut TrayCtx, dpi: Option<u32>) {
     ctx.owns_icon = owns_next;
 }
 
-fn add_notify_icon(hwnd: HWND, hicon: HICON) {
+fn default_tray_tip(locale: Locale) -> String {
+    format!(
+        "{} v{}",
+        tray_text(locale, TrayKey::TooltipDefault),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn add_notify_icon(hwnd: HWND, hicon: HICON, locale: Locale) {
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -137,10 +148,7 @@ fn add_notify_icon(hwnd: HWND, hicon: HICON) {
         hIcon: hicon,
         ..Default::default()
     };
-    fill_tip(
-        &mut nid.szTip,
-        concat!("ZenPie v", env!("CARGO_PKG_VERSION")),
-    );
+    fill_tip(&mut nid.szTip, &default_tray_tip(locale));
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
         nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -162,6 +170,20 @@ fn modify_notify_icon(hwnd: HWND, hicon: HICON) {
     }
 }
 
+fn update_notify_icon_tip(hwnd: HWND, locale: Locale) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_TIP,
+        ..Default::default()
+    };
+    fill_tip(&mut nid.szTip, &default_tray_tip(locale));
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
 fn delete_notify_icon(hwnd: HWND) {
     let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -174,13 +196,32 @@ fn delete_notify_icon(hwnd: HWND) {
     }
 }
 
-fn show_context_menu(hwnd: HWND, gateway_running: bool) -> usize {
-    let header_text = if gateway_running {
-        concat!("ZenPie v", env!("CARGO_PKG_VERSION"), "  ·  网关运行中")
-    } else {
-        concat!("ZenPie v", env!("CARGO_PKG_VERSION"), "  ·  网关未运行")
-    };
-    let header_wide = wide_null(header_text);
+fn show_context_menu(hwnd: HWND, locale: Locale, gateway_running: bool) -> usize {
+    let header_text = tray_fmt(
+        locale,
+        if gateway_running {
+            TrayKey::MenuHeaderRunning
+        } else {
+            TrayKey::MenuHeaderStopped
+        },
+        &[("version", env!("CARGO_PKG_VERSION"))],
+    );
+    let header_wide = wide_null(&header_text);
+    let open_wide = wide_null(tray_text(locale, TrayKey::MenuOpen));
+    let live_wide = wide_null(tray_text(locale, TrayKey::MenuLiveTraffic));
+    let check_update_wide = wide_null(tray_text(locale, TrayKey::MenuCheckUpdate));
+    let settings_wide = wide_null(tray_text(locale, TrayKey::MenuLocalSettings));
+    let gateway_wide = wide_null(tray_text(
+        locale,
+        if gateway_running {
+            TrayKey::MenuRestartGateway
+        } else {
+            TrayKey::MenuStartGateway
+        },
+    ));
+    let open_logs_wide = wide_null(tray_text(locale, TrayKey::MenuOpenLogs));
+    let quit_gui_wide = wide_null(tray_text(locale, TrayKey::MenuCloseWindowOnly));
+    let quit_all_wide = wide_null(tray_text(locale, TrayKey::MenuQuitAll));
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
@@ -192,26 +233,57 @@ fn show_context_menu(hwnd: HWND, gateway_running: bool) -> usize {
             PCWSTR::from_raw(header_wide.as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("打开 ZenPie"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN,
+            PCWSTR::from_raw(open_wide.as_ptr()),
+        );
         let _ = SetMenuDefaultItem(menu, CMD_OPEN as u32, 0);
-        let _ = AppendMenuW(menu, MF_STRING, CMD_LIVE, w!("实时流量"));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, w!("检查更新…"));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("本机设置…"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_LIVE,
+            PCWSTR::from_raw(live_wide.as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_CHECK_UPDATE,
+            PCWSTR::from_raw(check_update_wide.as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_SETTINGS,
+            PCWSTR::from_raw(settings_wide.as_ptr()),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             CMD_RESTART_GATEWAY,
-            if gateway_running {
-                w!("重启后台网关")
-            } else {
-                w!("启动后台网关")
-            },
+            PCWSTR::from_raw(gateway_wide.as_ptr()),
         );
-        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_LOGS, w!("打开日志目录"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN_LOGS,
+            PCWSTR::from_raw(open_logs_wide.as_ptr()),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT_GUI, w!("仅关闭主窗口"));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT_ALL, w!("完全退出 ZenPie"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_QUIT_GUI,
+            PCWSTR::from_raw(quit_gui_wide.as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_QUIT_ALL,
+            PCWSTR::from_raw(quit_all_wide.as_ptr()),
+        );
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
@@ -230,13 +302,20 @@ fn show_context_menu(hwnd: HWND, gateway_running: bool) -> usize {
 }
 
 fn drain_ipc_commands(hwnd: HWND, ctx: &mut TrayCtx) {
-    if let Ok(cmd) = ctx.cmd_rx.try_recv() {
+    while let Ok(cmd) = ctx.cmd_rx.try_recv() {
         match cmd {
             TrayCommand::Quit | TrayCommand::QuiesceForUpdate => {
                 delete_notify_icon(hwnd);
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                 }
+                break;
+            }
+            TrayCommand::ReloadPrefs => {
+                let (prefs, _) = DesktopPrefs::load(&ctx.dirs.config);
+                ctx.locale = crate::locale::resolve_active_locale(prefs.locale);
+                zenpie_gui_model::i18n::set_current_locale(ctx.locale);
+                update_notify_icon_tip(hwnd, ctx.locale);
             }
         }
     }
@@ -259,7 +338,7 @@ unsafe extern "system" fn wnd_proc(
     if taskbar_msg != 0 && msg == taskbar_msg && !ptr.is_null() {
         let ctx = unsafe { &mut *ptr };
         refresh_tray_hicon(ctx, None);
-        add_notify_icon(hwnd, ctx.hicon);
+        add_notify_icon(hwnd, ctx.hicon, ctx.locale);
         return LRESULT(0);
     }
 
@@ -296,7 +375,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                     WM_RBUTTONUP | WM_CONTEXTMENU => {
                         let gw_running = is_local_gateway_running(&ctx.dirs.state);
-                        match show_context_menu(hwnd, gw_running) {
+                        match show_context_menu(hwnd, ctx.locale, gw_running) {
                             CMD_OPEN => {
                                 open_main_window_async(
                                     ctx.home.clone(),
@@ -377,6 +456,7 @@ unsafe extern "system" fn wnd_proc(
 }
 
 pub(crate) fn run_windows_tray(home: Option<PathBuf>) {
+    zenpie_gui_model::i18n::register_os_locale_detector(crate::locale::detect_os_locale_tag);
     let dirs = match home.as_deref() {
         Some(h) => Ok(zenpie_x::dirs::Dirs::under(h)),
         None => zenpie_x::dirs::Dirs::resolve(None),
@@ -466,9 +546,13 @@ pub(crate) fn run_windows_tray(home: Option<PathBuf>) {
         return;
     };
 
+    let initial_pref = DesktopPrefs::load(&dirs.config).0.locale;
+    let initial_locale = crate::locale::resolve_active_locale(initial_pref);
+    zenpie_gui_model::i18n::set_current_locale(initial_locale);
     let mut ctx = Box::new(TrayCtx {
         home,
         dirs,
+        locale: initial_locale,
         hicon,
         owns_icon,
         cmd_rx,
@@ -482,7 +566,7 @@ pub(crate) fn run_windows_tray(home: Option<PathBuf>) {
         );
     }
     TRAY_HWND.store(hwnd.0 as isize, Ordering::Release);
-    add_notify_icon(hwnd, hicon);
+    add_notify_icon(hwnd, hicon, ctx.locale);
 
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {

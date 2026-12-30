@@ -16,6 +16,7 @@ import { Grain } from './components/Dither';
 import { DrawerHost } from './components/Drawer';
 import { Notice } from './components/shared';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher';
+import { I18nProvider, translate, useI18n, type PlainMessageKey } from './i18n';
 import { AgentsPage } from './pages/AgentsPage';
 import { LivePage } from './pages/LivePage';
 import { SettingsPage, type SettingsSection } from './pages/SettingsPage';
@@ -30,14 +31,14 @@ import {
   type WorkspaceViewMemory,
   type WorkspaceViewState,
 } from './workspace-nav';
-import type { DrawerState, TabKey, UiSnapshot } from './types';
+import type { DrawerState, Locale, LocalePreference, TabKey, UiSnapshot } from './types';
 
-const NAV: { key: TabKey; label: string; icon: ReactNode }[] = [
-  { key: 'agents', label: 'Agent', icon: <BotIcon /> },
-  { key: 'ext', label: '工具', icon: <WrenchIcon /> },
-  { key: 'prov', label: '供应商', icon: <CloudIcon /> },
-  { key: 'live', label: '实时', icon: <ActivityIcon /> },
-  { key: 'use', label: '用量', icon: <ChartNoAxesColumnIcon /> },
+const NAV: { key: TabKey; labelKey: PlainMessageKey; icon: ReactNode }[] = [
+  { key: 'agents', labelKey: 'nav.agents', icon: <BotIcon /> },
+  { key: 'ext', labelKey: 'nav.ext', icon: <WrenchIcon /> },
+  { key: 'prov', labelKey: 'nav.prov', icon: <CloudIcon /> },
+  { key: 'live', labelKey: 'nav.live', icon: <ActivityIcon /> },
+  { key: 'use', labelKey: 'nav.use', icon: <ChartNoAxesColumnIcon /> },
 ];
 
 const NAV_W = 176;
@@ -72,6 +73,7 @@ const EMPTY_SNAPSHOT: UiSnapshot = {
   loaded: false,
   service: 'connecting',
   themeOverride: null,
+  localeOverride: null,
   agents: [],
   newAgents: [],
   choices: [],
@@ -131,6 +133,8 @@ const EMPTY_SNAPSHOT: UiSnapshot = {
   },
   prefs: {
     appearanceMode: 'light',
+    locale: 'system',
+    resolvedLocale: 'zh-CN',
     closeToTray: true,
     reduceMotion: false,
     hideAccounts: false,
@@ -147,6 +151,11 @@ const EMPTY_SNAPSHOT: UiSnapshot = {
   pendingUndos: [],
 };
 
+type RestoredToast = {
+  key: 'toast.agentAdded' | 'toast.agentDisabled';
+  name: string;
+};
+
 function ToastSync({
   snapshot,
   restored,
@@ -156,13 +165,14 @@ function ToastSync({
   onClearNotice,
 }: {
   snapshot: UiSnapshot;
-  restored: string | null;
+  restored: RestoredToast | null;
   onClearRestored: () => void;
   onUndo: (token: string) => void;
   onClearError: () => void;
   onClearNotice: () => void;
 }) {
   const toast = useToast();
+  const { t } = useI18n();
   const shownUndos = useRef<Map<string, string>>(new Map());
   const shownError = useRef<string | null>(null);
   const shownNotice = useRef<string | null>(null);
@@ -178,11 +188,11 @@ function ToastSync({
     for (const u of snapshot.pendingUndos) {
       if (!shownUndos.current.has(u.token)) {
         const id = toast.add({
-          title: `已删除“${u.label}”`,
-          description: '按 ⌘Z 可撤销',
+          title: t('toast.deleted', { label: u.label }),
+          description: t('toast.undoShortcut', { shortcut: IS_MAC ? '⌘Z' : 'Ctrl+Z' }),
           timeout: Math.max(1000, u.remainingMs || 8000),
           actionProps: {
-            children: '撤销',
+            children: t('common.undo'),
             onClick: () => {
               onUndo(u.token);
               toast.close(id);
@@ -193,17 +203,17 @@ function ToastSync({
         shownUndos.current.set(u.token, id);
       }
     }
-  }, [snapshot.pendingUndos, toast, onUndo]);
+  }, [snapshot.pendingUndos, toast, t, onUndo]);
 
   useEffect(() => {
     if (!restored) return;
     toast.add({
-      title: restored,
+      title: t(restored.key, { name: restored.name }),
       type: 'success',
       timeout: 4500,
     });
     onClearRestored();
-  }, [restored, toast, onClearRestored]);
+  }, [restored, toast, t, onClearRestored]);
 
   useEffect(() => {
     if (snapshot.lastError && snapshot.lastError !== shownError.current) {
@@ -251,7 +261,7 @@ function DesktopShell() {
   const currentViewRef = useRef<WorkspaceViewState>(defaultWorkspaceView('local'));
   const [rulesDirty, setRulesDirty] = useState(false);
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
-  const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
+  const [restoredNotice, setRestoredNotice] = useState<RestoredToast | null>(null);
   const turningOffRef = useRef<Set<string>>(new Set());
   const prevAgentIdsRef = useRef<Set<string> | null>(null);
   const [systemDark, setSystemDark] = useState<boolean>(() => {
@@ -259,6 +269,7 @@ function DesktopShell() {
     return window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
   const [themeOverrideActive, setThemeOverrideActive] = useState(true);
+  const [localeOverrideActive, setLocaleOverrideActive] = useState(true);
 
   const setWaiting = useCallback((id: string | null) => {
     waitingAgentRef.current = id;
@@ -325,7 +336,7 @@ function DesktopShell() {
         }
         if (allPrevPresent) {
           const added = next.agents.find((a) => !prev.has(a.id));
-          if (added) setRestoredNotice(`已添加 ${added.name}`);
+          if (added) setRestoredNotice({ key: 'toast.agentAdded', name: added.name });
         }
       }
     }
@@ -337,7 +348,7 @@ function DesktopShell() {
         const a = next.agents.find((x) => x.id === id);
         if (a && a.takeover === 'off') {
           turningOffRef.current.delete(id);
-          setRestoredNotice(`已停用 ${a.name}，原始配置已还原`);
+          setRestoredNotice({ key: 'toast.agentDisabled', name: a.name });
         }
       }
     }
@@ -360,12 +371,22 @@ function DesktopShell() {
 
   const effectiveOverride = themeOverrideActive ? snapshot.themeOverride : null;
   const themeMode = effectiveOverride ?? snapshot.prefs.appearanceMode;
+  const effectiveLocaleOverride = localeOverrideActive ? snapshot.localeOverride : null;
+  const localeMode: LocalePreference = effectiveLocaleOverride ?? snapshot.prefs.locale;
+  const activeLocale: Locale = effectiveLocaleOverride ?? snapshot.prefs.resolvedLocale;
   const favorites = snapshot.prefs.favoriteModels;
   const hiddenAgents = snapshot.prefs.hiddenAgents ?? EMPTY_LIST;
   const handleThemeMode = useCallback(
     (mode: 'system' | 'light' | 'dark') => {
       setThemeOverrideActive(false);
       apply(bridge.prefsSave({ appearanceMode: mode }));
+    },
+    [apply],
+  );
+  const handleLocaleMode = useCallback(
+    (mode: LocalePreference) => {
+      setLocaleOverrideActive(false);
+      apply(bridge.prefsSave({ locale: mode }));
     },
     [apply],
   );
@@ -647,12 +668,12 @@ function DesktopShell() {
   const handleInstallUsage = useCallback(
     (pluginId: string | null) => {
       if (pluginId) {
-        openDrawer({ kind: 'plugin', id: pluginId, title: '用量记录插件' });
+        openDrawer({ kind: 'plugin', id: pluginId, title: translate(activeLocale, 'app.plugin.usageTitle') });
       } else {
         goTab('set');
       }
     },
-    [openDrawer, goTab],
+    [activeLocale, openDrawer, goTab],
   );
 
   const handleGoRoutes = useCallback(() => {
@@ -667,7 +688,8 @@ function DesktopShell() {
   const isRemote = snapshot.workspace.active !== 'local';
   const visibleNav = isRemote ? NAV.filter((n) => n.key !== 'agents') : NAV;
   const activeTab: TabKey = isRemote && tab === 'agents' ? 'prov' : tab;
-  const title = visibleNav.find((n) => n.key === activeTab)?.label ?? '设置';
+  const activeNavItem = visibleNav.find((n) => n.key === activeTab);
+  const title = translate(activeLocale, activeNavItem ? activeNavItem.labelKey : 'nav.set');
   const appVersion = snapshot.ota.gui?.currentVersion || snapshot.ota.currentVersion;
 
   const handleSelectWorkspace = useCallback(
@@ -691,9 +713,10 @@ function DesktopShell() {
   }, [guardLeave, setWaiting]);
 
   return (
+    <I18nProvider locale={activeLocale}>
     <div className="flex h-screen w-screen overflow-clip bg-sidebar text-foreground">
       <NavRail
-        aria-label="主导航"
+        aria-label={translate(activeLocale, 'nav.mainLabel')}
         collapsible="none"
         expandedWidth={NAV_W}
         data-tauri-drag-region
@@ -750,7 +773,7 @@ function DesktopShell() {
                 data-t={`nav:${item.key}`}
                 onClick={() => goTab(item.key)}
               >
-                {item.label}
+                {translate(activeLocale, item.labelKey)}
               </NavRail.Item>
             ))}
           </NavRail.Group>
@@ -763,7 +786,7 @@ function DesktopShell() {
             data-t="nav:set"
             onClick={() => goTab('set')}
           >
-            设置
+            {translate(activeLocale, 'nav.set')}
           </NavRail.Item>
         </NavRail.Footer>
       </NavRail>
@@ -780,7 +803,7 @@ function DesktopShell() {
             <button
               type="button"
               data-t="window-close"
-              aria-label="关闭窗口"
+              aria-label={translate(activeLocale, 'nav.closeWindow')}
               onClick={() => void bridge.closeWindow()}
               className="flex size-8 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors duration-150 hover:bg-destructive/12 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring active:scale-95 motion-reduce:transition-none"
             >
@@ -806,13 +829,19 @@ function DesktopShell() {
                       className="-my-1.5"
                       onClick={() => apply(bridge.installLocalGateway())}
                     >
-                      {snapshot.workspace.localGateway.status === 'installing' ? '正在安装…' : '安装本地网关'}
+                      {snapshot.workspace.localGateway.status === 'installing'
+                        ? translate(activeLocale, 'app.gateway.installing')
+                        : translate(activeLocale, 'app.gateway.install')}
                     </Button>
                   }
                 >
                   {snapshot.workspace.localGateway.status === 'install_failed'
-                    ? `本地网关安装失败：${snapshot.workspace.localGateway.error ?? '请重试'}`
-                    : '未检测到本地 zenpie 网关，安装后即可在离线/本机模式下运行'}
+                    ? translate(activeLocale, 'app.gateway.installFailed', {
+                        error:
+                          snapshot.workspace.localGateway.error ??
+                          translate(activeLocale, 'app.gateway.retryHint'),
+                      })
+                    : translate(activeLocale, 'app.gateway.missing')}
                 </Notice>
               ) : (
                 <Notice
@@ -826,7 +855,7 @@ function DesktopShell() {
                         className="-my-1.5"
                         onClick={() => handleSelectWorkspace('local')}
                       >
-                        切回本机
+                        {translate(activeLocale, 'app.service.switchLocal')}
                       </Button>
                     ) : (
                       <Button
@@ -836,12 +865,14 @@ function DesktopShell() {
                         className="-my-1.5"
                         onClick={() => void bridge.restartDaemon()}
                       >
-                        启动
+                        {translate(activeLocale, 'app.service.start')}
                       </Button>
                     )
                   }
                 >
-                  {isRemote ? '远程网关连接已断开，请检查节点状态或切回本机' : '后台服务未运行'}
+                  {isRemote
+                    ? translate(activeLocale, 'app.service.remoteDisconnected')
+                    : translate(activeLocale, 'app.service.stopped')}
                 </Notice>
               )}
             </div>
@@ -904,7 +935,11 @@ function DesktopShell() {
                   }
                   onSaveRouter={(routes, def) => apply(bridge.routerSave(routes, def))}
                   onInstallRouter={(pluginId) => {
-                    openDrawer({ kind: 'plugin', id: pluginId, title: '智能路由插件' });
+                    openDrawer({
+                      kind: 'plugin',
+                      id: pluginId,
+                      title: translate(activeLocale, 'app.plugin.routerTitle'),
+                    });
                   }}
                 />
               ) : activeTab === 'live' ? (
@@ -929,6 +964,8 @@ function DesktopShell() {
                   onSection={setSettingsSection}
                   themeMode={themeMode}
                   onThemeMode={handleThemeMode}
+                  localeMode={localeMode}
+                  onLocaleMode={handleLocaleMode}
                   onSyncIndex={handleSyncIndex}
                   onApplyUpdates={() => apply(bridge.pluginApplyUpdates())}
                   onTogglePlugin={(id, host, on) => apply(bridge.pluginSetEnabled(id, host, on))}
@@ -1011,7 +1048,7 @@ function DesktopShell() {
           <Grain />
           <span className="relative flex items-center gap-3 text-[17px] font-semibold">
             <WrenchIcon className="size-5" />
-            松开以识别工具
+            {translate(activeLocale, 'app.dropTools')}
           </span>
         </div>
       ) : null}
@@ -1025,6 +1062,7 @@ function DesktopShell() {
         onClearNotice={handleClearNotice}
       />
     </div>
+    </I18nProvider>
   );
 }
 

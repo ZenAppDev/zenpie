@@ -12,6 +12,7 @@ use zenpie_api::{
 };
 use zenpie_decl::{LoadMode, Targets};
 use zenpie_gui_model::hub::{Request, Response};
+use zenpie_gui_model::i18n::{HostKey, host_f, host_t};
 use zenpie_gui_model::matrix::canonical_agent_id;
 use zenpie_gui_model::matrix::paste::{
     ParsedMcpServerItem, decode_mcp_import_response, decode_skill_import_response,
@@ -129,7 +130,7 @@ impl AppActor {
             .lock_state()
             .live
             .on_policy(plugin_id)
-            .ok_or("没有这个 Agent")?;
+            .ok_or_else(|| host_t(HostKey::ExtAgentNotFound).to_string())?;
         let (reply, answer) = oneshot::channel();
         self.send_commands(vec![Command::PreviewAgentChanges {
             plugin_id: plugin_id.into(),
@@ -139,7 +140,7 @@ impl AppActor {
         }]);
         answer
             .await
-            .map_err(|_| "后台服务无响应")?
+            .map_err(|_| host_t(HostKey::ErrorNoResponse).to_string())?
             .map(changes_of_dto)
     }
 
@@ -191,8 +192,8 @@ impl AppActor {
                 item.there = listed.iter().any(|e| e.is_the(f.kind(), &item));
                 let missing = f.program().filter(|p| !there.iter().any(|t| t == p));
                 item.warning = missing.map(|p| match program_name(p) {
-                    Some(name) => format!("本机未安装 {name}，安装后才能使用"),
-                    None => format!("本机没有 {p} 命令，安装后才能使用"),
+                    Some(name) => host_f(HostKey::ExtProgramMissing, &[("name", name)]),
+                    None => host_f(HostKey::ExtCommandMissing, &[("cmd", p)]),
                 });
                 item
             })
@@ -217,7 +218,7 @@ impl AppActor {
         let plugin = st
             .live
             .missing_hub(kind)
-            .ok_or("插件列表尚未加载完成，请稍后重试")?;
+            .ok_or_else(|| host_t(HostKey::ExtPluginsNotLoaded).to_string())?;
         Ok(Some(UiLook::Plugin {
             id: plugin.id,
             paused: plugin.paused,
@@ -228,7 +229,7 @@ impl AppActor {
     async fn look_for(&self, text: &str) -> Result<Vec<Found>, String> {
         let kind = Kind::of_text(text);
         let hub = self.lock_state().live.hub(kind).map(str::to_string);
-        let hub = hub.ok_or("插件列表尚未加载完成，请稍后重试")?;
+        let hub = hub.ok_or_else(|| host_t(HostKey::ExtPluginsNotLoaded).to_string())?;
         match kind {
             Kind::Skill => self.look_for_skills(hub, text).await,
             _ => self.look_for_servers(hub, text).await,
@@ -243,7 +244,7 @@ impl AppActor {
         };
         match self.ask_hub(request).await? {
             Response::PluginUiAction(answer) => Ok(answer),
-            _ => Err("无法识别此内容".into()),
+            _ => Err(host_t(HostKey::ExtUnrecognizedContent).into()),
         }
     }
 
@@ -264,8 +265,9 @@ impl AppActor {
             skill: parsed.skill,
         };
         let answer = self.ask_hub(request).await.map_err(|why| {
-            if why.contains("限流") {
-                "GitHub 访问次数已达上限，请稍后重试".into()
+            let lower = why.to_ascii_lowercase();
+            if why.contains("限流") || lower.contains("rate limit") || lower.contains("429") {
+                host_t(HostKey::ExtGithubRateLimit).into()
             } else {
                 why
             }
@@ -291,7 +293,7 @@ impl AppActor {
                     })
                     .collect())
             }
-            _ => Err("此仓库不包含技能。如需添加 MCP，请粘贴其启动命令或配置".into()),
+            _ => Err(host_t(HostKey::ExtRepoNoSkills).into()),
         }
     }
 
@@ -364,11 +366,11 @@ impl AppActor {
                     discovery_id: repository.session_id.clone(),
                     path: path.clone(),
                 },
-                _ => return Err("内容已变化，请重新识别".into()),
+                _ => return Err(host_t(HostKey::ExtContentChanged).into()),
             }
         };
         let Response::SkillsReview(done) = self.ask_hub(request).await? else {
-            return Err("技能下载失败".into());
+            return Err(host_t(HostKey::ExtSkillDownloadFailed).into());
         };
         let done = Arc::new(done);
         if let Some(Found::Skill { review, .. }) = self.lock_state().found.get_mut(index) {
@@ -380,12 +382,18 @@ impl AppActor {
     async fn step(&self, want: &Wanted, risks: &mut Vec<UiRisk>) -> Result<Step, String> {
         {
             let st = self.lock_state();
-            match st.found.get(want.index).ok_or("内容已变化，请重新识别")? {
+            match st
+                .found
+                .get(want.index)
+                .ok_or_else(|| host_t(HostKey::ExtContentChanged).to_string())?
+            {
                 Found::Skill { .. } => {}
                 Found::Folder(on_disk) => {
                     risks.extend(risks_of(&on_disk.skill.name, &on_disk.skill.findings));
-                    let files = read_skill_folder_files(&on_disk.dir)
-                        .map_err(|e| format!("读取本地技能目录失败：{e}"))?;
+                    let files = read_skill_folder_files(&on_disk.dir).map_err(|e| {
+                        let detail = e.to_string();
+                        host_f(HostKey::ExtReadLocalSkillFailed, &[("detail", &detail)])
+                    })?;
                     return Ok(Step::Folder(ImportSkillFilesRequest {
                         desired_id: on_disk.skill.name.clone(),
                         files,
@@ -398,7 +406,9 @@ impl AppActor {
                 }
                 Found::Server(item) => return Ok(Step::Server(filled(item, &want.values)?)),
                 Found::Bundle(bundle) => {
-                    let dir = bundle.home().ok_or("找不到 MCP 存放目录")?;
+                    let dir = bundle
+                        .home()
+                        .ok_or_else(|| host_t(HostKey::ExtMcpDirNotFound).to_string())?;
                     let server = bundle.server(&dir, &want.values)?;
                     return Ok(Step::Bundle {
                         index: want.index,
@@ -462,12 +472,14 @@ impl AppActor {
             Step::Folder(request) => {
                 let (reply, answer) = oneshot::channel();
                 self.send_commands(vec![Command::ImportSkillFiles { request, reply }]);
-                answer.await.map_err(|_| "后台服务无响应")?
+                answer
+                    .await
+                    .map_err(|_| host_t(HostKey::ErrorNoResponse).to_string())?
             }
             Step::Bundle { index, dir, server } => {
                 let moved = match self.lock_state().found.get(index) {
                     Some(Found::Bundle(bundle)) => keep(bundle, &dir),
-                    _ => Err("内容已变化，请重新识别".into()),
+                    _ => Err(host_t(HostKey::ExtContentChanged).into()),
                 };
                 moved?;
                 let added = self.ask_hub(add_server(&server, &plugin, agents)).await;
@@ -524,7 +536,7 @@ pub(super) fn scratch() -> Option<PathBuf> {
 }
 
 fn look_at_all(paths: &[PathBuf]) -> Result<Vec<Look>, String> {
-    let scratch = scratch().ok_or("找不到用户目录")?;
+    let scratch = scratch().ok_or_else(|| host_t(HostKey::ExtHomeDirNotFound).to_string())?;
     paths
         .iter()
         .map(|p: &PathBuf| look(p as &Path, &scratch))
