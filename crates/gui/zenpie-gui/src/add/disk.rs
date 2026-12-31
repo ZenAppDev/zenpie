@@ -44,16 +44,42 @@ pub fn path_in(text: &str) -> Option<PathBuf> {
     if bare.contains('\n') {
         return None;
     }
-    if let Some(url) = bare.strip_prefix("file://") {
-        return Some(PathBuf::from(url.replace("%20", " ")));
-    }
     if let Some(rest) = bare.strip_prefix("~/") {
         return Some(zenpie_x::dirs::home_dir()?.join(rest));
     }
-    let path = PathBuf::from(bare);
+    let target = if let Some(url) = bare.strip_prefix("file://") {
+        let decoded = url.replace("%20", " ");
+        if cfg!(windows) {
+            let trimmed = decoded.strip_prefix('/').unwrap_or(&decoded);
+            if trimmed.as_bytes().get(1) == Some(&b':') {
+                trimmed.to_string()
+            } else {
+                rooted_path(&decoded)
+            }
+        } else {
+            decoded
+        }
+    } else if cfg!(windows) && bare.starts_with('/') && !bare.starts_with("//") {
+        rooted_path(bare)
+    } else {
+        bare.replace("%20", " ")
+    };
+    let path = PathBuf::from(target);
     // `/usr/bin/tool --flag` is a command: only its first word is a path.
     let is_command = bare.contains(' ') && !path.exists();
     (path.is_absolute() && !is_command).then_some(path)
+}
+
+fn rooted_path(path: &str) -> String {
+    let drive = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| {
+            cwd.components()
+                .next()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "C:".into());
+    format!("{drive}{}", path.replace('/', "\\"))
 }
 
 /// Look at `path`. Archives are unpacked below `scratch`.
@@ -325,8 +351,13 @@ mod tests {
     fn a_path_is_told_from_a_command_and_a_link() {
         let home = zenpie_x::dirs::home_dir().expect("a home");
         assert_eq!(path_in("~/a b"), Some(home.join("a b")));
-        assert_eq!(path_in("'/a'"), Some("/a".into()));
-        assert_eq!(path_in("file:///a%20b"), Some("/a b".into()));
+        if cfg!(windows) {
+            assert_eq!(path_in("'/a'"), Some(rooted_path("/a").into()));
+            assert_eq!(path_in("file:///C:/a%20b"), Some(PathBuf::from("C:\\a b")));
+        } else {
+            assert_eq!(path_in("'/a'"), Some("/a".into()));
+            assert_eq!(path_in("file:///a%20b"), Some("/a b".into()));
+        }
         for text in [
             "/usr/bin/python3 server.py",
             "npx -y x",

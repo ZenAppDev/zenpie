@@ -95,7 +95,7 @@ zenpie key rotate <key-id>
 
 ## 开发指引
 
-通过 `rustup` 安装 Rust `stable`（`1.100.1+`）并安装 Node.js `22+`（用于构建 `apps/desktop-ui`）。本地快环检查运行 `./scripts/dev.sh check`（文档链路检查、文案词表校验、`oxlint`、`tsc -b`、`vite build`、双二进制依赖隔离守卫、`cargo clippy --workspace --all-targets --locked -- -D warnings` 与全 workspace `cargo nextest`）；PR CI 额外执行 `cargo fmt --all --check`、Linux/Windows 全量测试及 macOS 交叉检查。
+通过 `rustup` 安装 Rust `stable`（`1.100.1+`）并安装 Node.js `22+`（用于构建 `apps/desktop-ui`）。新拉代码先跑 `./scripts/dev.sh setup`（Windows 跑 `dev.cmd setup`）自动用 `cargo install` 安装 `sccache` 与 `cargo-nextest`；Windows 下 `dev.cmd setup` 还会把 `rustc-wrapper = "sccache"` 写入用户级 `~/.cargo/config.toml`，之后所有终端里的 `cargo build` 都自动走编译缓存（`dev.cmd clean --cache` 清理 sccache 缓存）。本地快环检查运行 `./scripts/dev.sh check`（Windows 可运行 `dev.cmd check`）（文档链路检查、文案词表校验、`oxlint`、`tsc -b`、`vite build`、双二进制依赖隔离守卫、`cargo clippy --workspace --all-targets --locked -- -D warnings` 与全 workspace `cargo nextest`）；PR CI 额外执行 `cargo fmt --all --check`、Linux/Windows 全量测试及 macOS 交叉检查。
 
 本地隔离开发（使用 `/tmp/zenpie-lab/dev` 与 `4625/4626` 隔离端口）直接运行 `make dev`。也可手动先构建前端产物（`cd apps/desktop-ui && npm ci && npm run build`），再分别启动无头网关 `cargo run --locked -p zenpie-gateway --bin zenpie -- --home target/dev-gateway serve` 与桌面端主窗口 `cargo run --locked -p zenpie-gui --bin zenpie-gui -- --home target/dev-gateway`（加 `--tray` 启动原生菜单栏）。
 

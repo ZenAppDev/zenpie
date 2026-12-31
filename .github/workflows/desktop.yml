@@ -36,6 +36,10 @@ env:
   RUSTFLAGS: -D warnings
   RUST_TOOLCHAIN: stable
   RUSTUP_TOOLCHAIN: stable
+  RUSTC_WRAPPER: sccache
+  SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_GHA_VERSION: v1
+  SCCACHE_CACHE_PROC_MACROS: "1"
   PLATFORM: ${{ inputs.platform }}
   TARGET: ${{ inputs.target }}
   VERSION: ${{ inputs.version }}
@@ -58,8 +62,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {bin: zenpie, package: zenpie-gateway, cache: gateway}
-          - {bin: zenpie-gui, package: zenpie-gui, cache: desktop}
+          - {bin: zenpie, package: zenpie-gateway}
+          - {bin: zenpie-gui, package: zenpie-gui}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,11 +72,9 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: ${{ inputs.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: mozilla-actions/sccache-action@v0.0.11
         with:
-          shared-key: ${{ matrix.cache }}-release-${{ inputs.platform }}${{ matrix.bin == 'zenpie' && runner.os == 'Linux' && '-gnu' || '' }}
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-          cache-on-failure: true
+          version: v0.23.0
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'

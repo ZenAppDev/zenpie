@@ -47,6 +47,10 @@ jobs:
               {"os":"windows-11-arm","platform":"windows-arm64","target":"aarch64-pc-windows-msvc"}' || '')) }}
     env:
       PLATFORM: ${{ matrix.platform }}
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: v1
+      SCCACHE_CACHE_PROC_MACROS: "1"
       TARGET: ${{ matrix.target }}
       VERSION: ${{ inputs.version }}
       TAG: ${{ inputs.tag }}
@@ -67,12 +71,10 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: mozilla-actions/sccache-action@v0.0.11
         if: matrix.os != 'zenappdev-macos-m4'
         with:
-          shared-key: gateway-release-${{ matrix.platform }}
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-          cache-on-failure: true
+          version: v0.23.0
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
