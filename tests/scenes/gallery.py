@@ -49,6 +49,8 @@ SHOTS = [
     ('gateway-missing-en', '英文 · 未安装本机网关'),
     ('settings-local-en', '英文 · 本机应用 · 未安装本机网关'),
     ('settings-update-en', '英文 · 本机应用 · 均可更新'),
+    ('responsive-860', '最小窗宽 860×520 · AddStrip 与窄窗布局'),
+    ('responsive-1024', '中等断点 1024×720 · 用量 QuotaCard'),
 ]
 SHOT_IDS = [shot_id for shot_id, _ in SHOTS]
 SHOT_SET = set(SHOT_IDS)
@@ -424,6 +426,7 @@ GALLERY_JS = r"""
       'live', 'live-heavy', 'usage', 'usage-heavy', 'offer-list', 'routes', 'settings', 'settings-network', 'settings-sync',
       'gateway-missing', 'settings-local', 'settings-update', 'settings-policy',
       'found-agents-en', 'usage-en', 'gateway-missing-en', 'settings-local-en', 'settings-update-en',
+      'responsive-860', 'responsive-1024',
     )) {
       if (switchedAgent) {
         // The notice of the switch above would come back with every real state and cover the pictures.
@@ -654,7 +657,7 @@ GALLERY_JS = r"""
 
       // 8. Live, Usage, Fallback Routes (in Vendors), and Settings pages with rich showcase data
       let richState = null;
-      if (wantAny('live', 'live-heavy', 'usage', 'usage-heavy', 'offer-list', 'routes', 'settings', 'settings-network', 'settings-sync', 'usage-en')) {
+      if (wantAny('live', 'live-heavy', 'usage', 'usage-heavy', 'offer-list', 'routes', 'settings', 'settings-network', 'settings-sync', 'usage-en', 'responsive-860', 'responsive-1024')) {
         const t0 = Date.now();
         const iso = (minutes) => new Date(t0 + minutes * 60000 + 30000).toISOString();
         const [soon, later, month] = [iso(3 * 60 + 18), iso(4 * 1440 + 125), iso(12 * 1440)];
@@ -1173,6 +1176,414 @@ GALLERY_JS = r"""
             await expect(() => `usage-en: ${texts()}`, () => /^Resets (tomorrow, )?\d\d:\d\d$/.test(texts()[0]) && /^Resets [A-Z][a-z]{2} \d+, \d\d:\d\d$/.test(texts()[1]));
           });
         }
+      }
+
+      // 11. In-place responsive breakpoint audits (860x520 minimum window & 1024x720 medium breakpoint)
+      if (wantAny('responsive-860', 'responsive-1024')) {
+        const responsiveStart = performance.now();
+        const englishState = (state) => ({ ...state, prefs: { ...state.prefs, locale: 'en-US', resolvedLocale: 'en-US' } });
+        const zhState = (state) => ({ ...state, prefs: { ...state.prefs, locale: 'zh-CN', resolvedLocale: 'zh-CN' } });
+        const isVis = (el) => {
+          if (!el || el.closest('[inert], [aria-hidden="true"]')) return false;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        };
+        const rectsOverlap = (a, b, tol = 1) =>
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right - tol && a.right > b.left + tol &&
+          a.top < b.bottom - tol && a.bottom > b.top + tol;
+        const textLineCount = (el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
+          if (rects.length <= 1) return rects.length;
+          const rows = [];
+          for (const r of rects) {
+            if (!rows.some((y) => Math.abs(y - r.top) < 4)) rows.push(r.top);
+          }
+          return rows.length;
+        };
+        const pushViolation = (msg) => report.domViolations.push(msg);
+
+        const setViewport = async (width, height) => {
+          await call('verify_set_size', { width, height });
+          await waitFor(
+            () => Math.abs(window.innerWidth - width) <= 2 && Math.abs(window.innerHeight - height) <= 2,
+            5000,
+          ).catch(() => {
+            throw new Error(`timeout resizing viewport to ${width}x${height} (got ${window.innerWidth}x${window.innerHeight})`);
+          });
+          await raf2();
+        };
+
+        const applyFast = async (payload, ready, label = 'applyFast') => {
+          await emitShowcase(payload);
+          await raf2();
+          if (!ready()) {
+            await waitFor(async () => {
+              await emitShowcase(payload);
+              await raf2();
+              return ready();
+            }, 5000).catch(() => {
+              throw new Error(`timeout in ${label}`);
+            });
+          }
+        };
+
+        const openTabFast = async (tabKey, payload, ready, label = tabKey, settleMs = 0) => {
+          const nav = document.querySelector(`[data-t="nav:${tabKey}"]`);
+          if (!nav) {
+            pushViolation(`responsive: missing nav:${tabKey}`);
+            return false;
+          }
+          nav.click();
+          if (settleMs > 0) await sleep(settleMs);
+          await emitShowcase(payload);
+          await raf2();
+          if (!ready()) {
+            await waitFor(async () => {
+              await emitShowcase(payload);
+              await raf2();
+              return ready();
+            }, 5000).catch(() => {
+              throw new Error(`timeout opening tab ${label}`);
+            });
+          }
+          return true;
+        };
+
+        const auditShell = (label) => {
+          auditDom(label);
+          const main = document.querySelector('main');
+          if (!main) {
+            pushViolation(`${label}: missing <main>`);
+            return;
+          }
+          const mainRect = main.getBoundingClientRect();
+          if (main.scrollWidth > main.clientWidth + 1 || mainRect.right > window.innerWidth + 1) {
+            pushViolation(`${label}: main horizontal overflow (scrollWidth=${main.scrollWidth}, clientWidth=${main.clientWidth}, right=${Math.round(mainRect.right)}/${window.innerWidth})`);
+          }
+          const sc = scroller();
+          if (sc && sc.scrollWidth > sc.clientWidth + 1) {
+            pushViolation(`${label}: primary scroller horizontal overflow (${sc.scrollWidth} > ${sc.clientWidth})`);
+          }
+          const header = document.querySelector('header[data-tauri-drag-region]');
+          if (header) {
+            const hRect = header.getBoundingClientRect();
+            if (header.scrollWidth > header.clientWidth + 1 || hRect.right > window.innerWidth + 1) {
+              pushViolation(`${label}: header horizontal overflow (${header.scrollWidth} > ${header.clientWidth})`);
+            }
+            const hKids = [...header.children].filter(isVis);
+            for (let i = 0; i < hKids.length; i++) {
+              const r = hKids[i].getBoundingClientRect();
+              if (r.right > hRect.right + 1 || hKids[i].scrollWidth > hKids[i].clientWidth + 1) {
+                pushViolation(`${label}: header control clipped (${hKids[i].textContent?.trim().slice(0, 24)})`);
+              }
+              for (let j = i + 1; j < hKids.length; j++) {
+                if (rectsOverlap(r, hKids[j].getBoundingClientRect())) {
+                  pushViolation(`${label}: header controls overlap`);
+                }
+              }
+            }
+          }
+          const rail = document.querySelector('[data-slot="nav-rail"]');
+          if (rail) {
+            const railRect = rail.getBoundingClientRect();
+            for (const item of rail.querySelectorAll('[data-t^="nav:"]')) {
+              if (!isVis(item)) continue;
+              const r = item.getBoundingClientRect();
+              if (r.right > railRect.right + 1 || item.scrollWidth > item.clientWidth + 1) {
+                pushViolation(`${label}: nav item clipped (${item.dataset.t})`);
+              }
+            }
+          }
+        };
+
+        const auditAddStrip = (label) => {
+          const mainRect = document.querySelector('main').getBoundingClientRect();
+          const st = strip();
+          if (!st || !isVis(st)) {
+            pushViolation(`${label}: AddStrip missing`);
+            return;
+          }
+          const stRect = st.getBoundingClientRect();
+          if (st.scrollWidth > st.clientWidth + 1 || stRect.right > mainRect.right + 1) {
+            pushViolation(`${label}: AddStrip horizontal overflow (scrollWidth=${st.scrollWidth}, clientWidth=${st.clientWidth}, right=${Math.round(stRect.right)}/${Math.round(mainRect.right)})`);
+          }
+          const kids = [...st.children].filter(isVis);
+          for (let i = 0; i < kids.length; i++) {
+            const kr = kids[i].getBoundingClientRect();
+            if (kr.left < stRect.left - 1 || kr.right > stRect.right + 1) {
+              pushViolation(`${label}: AddStrip child overflows strip (${kids[i].dataset.t || kids[i].textContent?.trim().slice(0, 20)})`);
+            }
+            for (let j = i + 1; j < kids.length; j++) {
+              if (rectsOverlap(kr, kids[j].getBoundingClientRect())) {
+                pushViolation(`${label}: AddStrip children overlap (${kids[i].dataset.t || 'label'} vs ${kids[j].dataset.t || 'label'})`);
+              }
+            }
+          }
+          const titleSpan = kids.find((el) => el.tagName === 'SPAN');
+          if (titleSpan) {
+            const tr = titleSpan.getBoundingClientRect();
+            if (titleSpan.scrollWidth > titleSpan.clientWidth + 1 || tr.height > 24) {
+              pushViolation(`${label}: AddStrip label squeezed/wrapped (${Math.round(tr.width)}x${Math.round(tr.height)})`);
+            }
+          }
+          const capsules = [...st.querySelectorAll('[data-t^="add:"]')];
+          if (capsules.length === 0) {
+            pushViolation(`${label}: AddStrip has no capsules`);
+          }
+          for (const cap of capsules) {
+            const capRect = cap.getBoundingClientRect();
+            if (capRect.right > stRect.right + 1 || cap.scrollWidth > cap.clientWidth + 1) {
+              pushViolation(`${label}: AddStrip capsule overflows (${cap.dataset.t})`);
+            }
+            const nameEl = cap.querySelector('span.truncate');
+            if (nameEl) {
+              const nr = nameEl.getBoundingClientRect();
+              if (nr.width < 24 || nr.height > 24 || nameEl.scrollWidth > nameEl.clientWidth + 1) {
+                pushViolation(`${label}: AddStrip capsule text squeezed (${cap.dataset.t}: ${Math.round(nr.width)}x${Math.round(nr.height)}, scroll=${nameEl.scrollWidth})`);
+              }
+            }
+            const parts = [...cap.children].filter(isVis);
+            for (let i = 0; i < parts.length; i++) {
+              const pr = parts[i].getBoundingClientRect();
+              if (pr.right > capRect.right + 1) {
+                pushViolation(`${label}: AddStrip capsule child clipped (${cap.dataset.t})`);
+              }
+              for (let j = i + 1; j < parts.length; j++) {
+                if (rectsOverlap(pr, parts[j].getBoundingClientRect())) {
+                  pushViolation(`${label}: AddStrip capsule internals overlap (${cap.dataset.t})`);
+                }
+              }
+            }
+          }
+          const moreBtn = addAll();
+          if (moreBtn) {
+            const mr = moreBtn.getBoundingClientRect();
+            if (mr.right > stRect.right + 1 || moreBtn.scrollWidth > moreBtn.clientWidth + 1 || mr.height > 36) {
+              pushViolation(`${label}: AddStrip more button clipped/wrapped (${Math.round(mr.width)}x${Math.round(mr.height)})`);
+            }
+          }
+          for (const unit of document.querySelectorAll('main .unit')) {
+            if (!isVis(unit)) continue;
+            const ur = unit.getBoundingClientRect();
+            if (unit.scrollWidth > unit.clientWidth + 1 || ur.right > mainRect.right + 1) {
+              pushViolation(`${label}: agent row overflows (${unit.scrollWidth} > ${unit.clientWidth})`);
+            }
+            if (window.innerWidth <= 940) {
+              const extra = unit.querySelector('.unit-extra');
+              if (extra && getComputedStyle(extra).display !== 'none') {
+                pushViolation(`${label}: .unit-extra still visible at ${window.innerWidth}px`);
+              }
+            }
+            const cells = [...unit.children].filter((el) => el.tagName !== 'CANVAS' && isVis(el));
+            for (let i = 0; i < cells.length; i++) {
+              const cr = cells[i].getBoundingClientRect();
+              for (let j = i + 1; j < cells.length; j++) {
+                if (rectsOverlap(cr, cells[j].getBoundingClientRect())) {
+                  pushViolation(`${label}: agent row columns overlap`);
+                }
+              }
+            }
+          }
+        };
+
+        const auditDrawer = (label) => {
+          const panelEl = document.querySelector('[data-panel]');
+          if (!panelEl || !isVis(panelEl)) {
+            pushViolation(`${label}: drawer did not open`);
+            return;
+          }
+          const pr = panelEl.getBoundingClientRect();
+          if (pr.left < -1 || pr.right > window.innerWidth + 1 || pr.bottom > window.innerHeight + 1) {
+            pushViolation(`${label}: drawer outside viewport (${Math.round(pr.left)}..${Math.round(pr.right)} / ${window.innerWidth})`);
+          }
+          const body = panelEl.querySelector('.drawer-body');
+          if (body && body.scrollWidth > body.clientWidth + 1) {
+            pushViolation(`${label}: drawer body horizontal overflow (${body.scrollWidth} > ${body.clientWidth})`);
+          }
+          const vp = panelEl.querySelector('[data-slot="scroll-area-viewport"]');
+          if (vp && vp.scrollWidth > vp.clientWidth + 1) {
+            pushViolation(`${label}: drawer viewport horizontal overflow (${vp.scrollWidth} > ${vp.clientWidth})`);
+          }
+          const titleEl = document.getElementById('drawer-title');
+          const closeBtn = panelEl.querySelector('[data-t="close"]');
+          if (titleEl && closeBtn && isVis(titleEl) && isVis(closeBtn)) {
+            const tr = titleEl.getBoundingClientRect();
+            const cr = closeBtn.getBoundingClientRect();
+            if (rectsOverlap(tr, cr)) {
+              pushViolation(`${label}: drawer title overlaps close button`);
+            }
+            if (tr.right > pr.right + 1) {
+              pushViolation(`${label}: drawer title overflows drawer`);
+            }
+          }
+        };
+
+        const auditQuotaCards = (label) => {
+          const mainRect = document.querySelector('main').getBoundingClientRect();
+          const remoteCard = document.querySelector('main [data-t^="remote-quota:"]');
+          const grid = remoteCard?.parentElement;
+          const cards = grid ? [...grid.children].filter(isVis) : [];
+          if (cards.length < 2) {
+            pushViolation(`${label}: expected >= 2 QuotaCards, found ${cards.length}`);
+            return;
+          }
+          for (const [idx, card] of cards.entries()) {
+            const tag = card.dataset.t || `local-quota-${idx}`;
+            const cr = card.getBoundingClientRect();
+            if (cr.right > mainRect.right + 1 || card.scrollWidth > card.clientWidth + 1) {
+              pushViolation(`${label}: QuotaCard ${tag} overflows (${card.scrollWidth} > ${card.clientWidth})`);
+            }
+            // Check every reset time and its multi-window row siblings.
+            const resets = [...card.querySelectorAll('[data-t="quota-reset"]')].filter(isVis);
+            for (const reset of resets) {
+              const rr = reset.getBoundingClientRect();
+              const rText = reset.textContent?.trim() || '';
+              if (rr.left < cr.left - 1 || rr.right > cr.right + 1) {
+                pushViolation(`${label}: QuotaCard ${tag} reset "${rText}" outside card (${Math.round(rr.right)} > ${Math.round(cr.right)})`);
+              }
+              if (reset.scrollWidth > reset.clientWidth + 1) {
+                pushViolation(`${label}: QuotaCard ${tag} reset "${rText}" truncated (${reset.scrollWidth} > ${reset.clientWidth})`);
+              }
+              if (rr.height > 22 || textLineCount(reset) > 1) {
+                pushViolation(`${label}: QuotaCard ${tag} reset "${rText}" wrapped (${Math.round(rr.height)}px, lines=${textLineCount(reset)})`);
+              }
+              // Multi-window row: reset sits beside window name + progress meter/percentage.
+              const labelGroup = reset.parentElement;
+              const winRow = labelGroup?.parentElement;
+              if (labelGroup && winRow && labelGroup.tagName === 'SPAN' && winRow.children.length >= 2) {
+                const nameEl = [...labelGroup.children].find((el) => el !== reset && isVis(el));
+                const meterBox = [...winRow.children].find((el) => el !== labelGroup && isVis(el));
+                if (nameEl) {
+                  const nr = nameEl.getBoundingClientRect();
+                  const nText = nameEl.textContent?.trim() || '';
+                  if (nr.width < 16 || nameEl.scrollWidth > nameEl.clientWidth + 1) {
+                    pushViolation(`${label}: QuotaCard ${tag} window "${nText}" squeezed/truncated (${nameEl.scrollWidth} > ${nameEl.clientWidth}, w=${Math.round(nr.width)})`);
+                  }
+                  if (nr.height > 22 || textLineCount(nameEl) > 1) {
+                    pushViolation(`${label}: QuotaCard ${tag} window "${nText}" wrapped (${Math.round(nr.height)}px)`);
+                  }
+                  if (rectsOverlap(nr, rr)) {
+                    pushViolation(`${label}: QuotaCard ${tag} window "${nText}" overlaps reset "${rText}"`);
+                  }
+                }
+                if (meterBox) {
+                  const mr = meterBox.getBoundingClientRect();
+                  if (mr.right > cr.right + 1) {
+                    pushViolation(`${label}: QuotaCard ${tag} meter overflows card`);
+                  }
+                  if (rectsOverlap(rr, mr)) {
+                    pushViolation(`${label}: QuotaCard ${tag} reset "${rText}" overlaps meter`);
+                  }
+                  if (nameEl && rectsOverlap(nameEl.getBoundingClientRect(), mr)) {
+                    pushViolation(`${label}: QuotaCard ${tag} window overlaps meter`);
+                  }
+                }
+              }
+            }
+            // Check all visible leaf text nodes fit inside the card.
+            for (const el of card.querySelectorAll('span, div')) {
+              if (!isVis(el)) continue;
+              const hasDirectText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim());
+              if (!hasDirectText) continue;
+              const br = el.getBoundingClientRect();
+              if (br.right > cr.right + 1 || br.width <= 8) {
+                pushViolation(`${label}: QuotaCard ${tag} text "${el.textContent?.trim().slice(0, 24)}" does not fit card`);
+              }
+            }
+          }
+        };
+
+        const auditAllTabs = async (bpLabel, agentsState, pageState, useSettleMs = 160) => {
+          await openTabFast('agents', agentsState, () => document.querySelector('[data-t="add-strip"]'), `${bpLabel}:agents`);
+          auditShell(`${bpLabel}:agents`);
+          auditAddStrip(`${bpLabel}:agents`);
+
+          await openTabFast('ext', pageState, () => document.querySelector('[data-t="addext"]'), `${bpLabel}:ext`);
+          auditShell(`${bpLabel}:ext`);
+
+          await openTabFast('prov', pageState, () => document.querySelector('[data-t="addprov"], [data-t="prov-sec:vendors"]'), `${bpLabel}:prov`);
+          if (!document.querySelector('[data-t="addprov"]')) {
+            document.querySelector('[data-t="prov-sec:vendors"]')?.click();
+            await waitFor(async () => {
+              await raf2();
+              return document.querySelector('[data-t="addprov"]');
+            }, 5000).catch(() => {
+              throw new Error(`timeout switching ${bpLabel}:prov to vendors view`);
+            });
+          }
+          auditShell(`${bpLabel}:prov`);
+
+          await openTabFast('live', pageState, () => document.querySelector('[data-t="trace:tr-1"]'), `${bpLabel}:live`);
+          auditShell(`${bpLabel}:live`);
+
+          await openTabFast('set', pageState, () => document.querySelector('[data-t="set-sec:general"]'), `${bpLabel}:set`);
+          auditShell(`${bpLabel}:set`);
+
+          await openTabFast('use', pageState, () => document.querySelector('[data-t="remote-quota:n1"]'), `${bpLabel}:use`, useSettleMs);
+          auditShell(`${bpLabel}:use`);
+          auditQuotaCards(`${bpLabel}:use`);
+        };
+
+        still.disabled = false;
+        try {
+          if (want('responsive-860')) {
+            await setViewport(860, 520);
+            await auditAllTabs('bp-860', zhState(some), zhState(richState));
+
+            // Check English AddStrip at 860x520 as well.
+            await openTabFast('agents', englishState(some), () => strip()?.innerText.startsWith('Available locally'), 'bp-860:agents-en');
+            auditShell('bp-860:agents-en');
+            auditAddStrip('bp-860:agents-en');
+
+            // Return to Chinese AgentsPage, verify modeless drawer at 860x520, then capture clean narrow shot.
+            await applyFast(zhState(some), () => strip()?.innerText.startsWith('本机可用'), 'bp-860:agents-zh');
+            const confBtn = document.querySelector('[data-t^="conf:"]');
+            if (confBtn) {
+              confBtn.click();
+              await waitFor(() => document.querySelector('[data-panel="agent"]'), 5000);
+              await raf2();
+              auditDrawer('bp-860:agent-drawer');
+              document.querySelector('[data-panel="agent"] [data-t="close"]')?.click();
+              await waitFor(() => !document.querySelector('[data-panel]'), 5000);
+              await raf2();
+            }
+            if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+            await raf2();
+            await shoot('responsive-860');
+            report.steps.push('responsive-860');
+          }
+
+          if (want('responsive-1024')) {
+            await setViewport(1024, 720);
+            // Wait briefly on UsagePage for its mount `usage_load` RPC to settle before capturing.
+            await auditAllTabs('bp-1024', zhState(some), zhState(richState), 200);
+            if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+            await emitShowcase(zhState(richState));
+            await raf2();
+            await shoot('responsive-1024');
+            if (!document.querySelector('[data-t="remote-quota:n1"]')) {
+              pushViolation('bp-1024:use: showcase state was overwritten during capture');
+            }
+            report.steps.push('responsive-1024');
+
+            await applyFast(
+              englishState(richState),
+              () => [...document.querySelectorAll('[data-t="remote-quota:n1"] [data-t="quota-reset"]')].some((e) => e.textContent?.startsWith('Resets')),
+              'bp-1024:use-en',
+            );
+            auditShell('bp-1024:use-en');
+            auditQuotaCards('bp-1024:use-en');
+          }
+        } finally {
+          await setViewport(1200, 800);
+          settle();
+        }
+        report.responsiveMs = Math.round(performance.now() - responsiveStart);
       }
 
       const finalScroller = scroller();
