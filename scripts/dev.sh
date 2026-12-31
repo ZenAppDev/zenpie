@@ -174,6 +174,36 @@ cmd_check_ui() {
   py=$(command -v python3 2>/dev/null || command -v python)
   "$py" "$ROOT/scripts/check-words.py"
   "$py" "$ROOT/scripts/check-i18n.py"
+  "$py" - "$ROOT" <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+pat = re.compile(
+    r'(?<![\w-])(?:text-\[(?:length:)?|\[font-size:)((?:\d+(?:\.\d+)?|\.\d+))(px|rem|pt)\]',
+    re.IGNORECASE,
+)
+comment = re.compile(r'^\s*(//|/\*|\*|\{/\*)')
+bad = []
+for path in sorted((root / 'apps/desktop-ui/src').rglob('*')):
+    # Exempt vendored PanelUI component primitives (aligned with scripts/check-words.py).
+    if path.suffix not in ('.ts', '.tsx', '.css') or 'panelui' in path.parts:
+        continue
+    for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        if comment.match(line):
+            continue
+        for match in pat.finditer(line):
+            value, unit = float(match.group(1)), match.group(2).lower()
+            if (
+                (unit == 'px' and value < 12.0)
+                or (unit == 'rem' and value < 0.75)
+                or (unit == 'pt' and value < 9.0)
+            ):
+                bad.append(f'{path.relative_to(root)}:{lineno}: {match.group(0)} (< 12px floor)')
+if bad:
+    print('\n'.join(bad))
+    sys.exit(1)
+print('font-size ok')
+PY
   (cd "$ROOT/apps/desktop-ui" && npm run lint && npm test && npm run build >/dev/null)
 }
 

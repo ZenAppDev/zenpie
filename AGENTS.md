@@ -31,7 +31,7 @@
 - 国际化与文案资源：`locales/{zh-CN,en-US}/{desktop-pages,desktop-components,tray,host}.json`、`apps/desktop-ui/src/i18n/`、`crates/gui/zenpie-gui-model/src/i18n.rs`、`scripts/check-i18n.py`（语言覆盖：`--lang` / `ZENPIE_LANG`）
 - 前端规范与源码：`apps/desktop-ui/AGENTS.md`、`apps/desktop-ui/`
 - 桌面宿主与菜单栏规范：`crates/gui/zenpie-gui/AGENTS.md`、`crates/gui/zenpie-gui/`
-- 端到端与视觉验收脚本：`tests/scenes/`、`scripts/dev.sh`
+- 端到端核心旅程与视觉验收：`tests/scenes/README.md`、`tests/scenes/`、`scripts/dev.sh`
 - 风险分区与验证策略：`docs/guides/验证策略.md`
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
