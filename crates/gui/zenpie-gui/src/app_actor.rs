@@ -125,24 +125,24 @@ impl AppActor {
                     bg.app.exit(0);
                     break;
                 }
-                let is_prefs_update = matches!(update, Update::DesktopPrefs(_));
-                let (questions, busy, snap) = {
+                let (questions, busy, snap, updated_locale) = {
+                    let is_prefs_update = matches!(update, Update::DesktopPrefs(_));
                     let mut st = bg.lock_state();
                     if let Some(err) = st.live.receive(update) {
                         st.last_error = Some(err);
                     }
-                    if is_prefs_update {
+                    let updated_locale = is_prefs_update.then(|| {
                         let resolved = crate::locale::resolve_active_locale(st.live.prefs().locale);
                         zenpie_gui_model::i18n::set_current_locale(resolved);
-                    }
+                        resolved
+                    });
                     let questions = st.live.questions();
                     let busy = st.live.busy() || st.live.has_recent_terminal();
                     let snap = snapshot_locked(&st);
-                    (questions, busy, snap)
+                    (questions, busy, snap, updated_locale)
                 };
-                #[cfg(target_os = "macos")]
-                if is_prefs_update {
-                    crate::native_menu::refresh(&bg.app);
+                if let Some(locale) = updated_locale {
+                    bg.refresh_menu(locale);
                 }
                 bg.send_commands(questions);
                 bg.emit_snapshot(&snap);
@@ -739,6 +739,13 @@ impl AppActor {
         })
     }
 
+    fn refresh_menu(&self, locale: zenpie_gui_model::i18n::Locale) {
+        #[cfg(target_os = "macos")]
+        crate::native_menu::refresh(&self.app, locale);
+        #[cfg(not(target_os = "macos"))]
+        let _ = locale;
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors Tauri prefs_save IPC parameters one-to-one"
@@ -753,7 +760,7 @@ impl AppActor {
         favorite_models: Option<Vec<String>>,
         hidden_agents: Option<Vec<String>>,
     ) -> UiSnapshot {
-        let mut locale_changed = false;
+        let mut selected_locale = None;
         let snap = self.mutate(|st| {
             let mut prefs = st.live.prefs().clone();
             if let Some(mode) = appearance_mode {
@@ -771,7 +778,7 @@ impl AppActor {
                 }
                 let resolved = crate::locale::resolve_preference_locale(prefs.locale);
                 zenpie_gui_model::i18n::set_current_locale(resolved);
-                locale_changed = true;
+                selected_locale = Some(resolved);
             }
             if let Some(v) = close_to_tray {
                 prefs.close_to_tray = v;
@@ -793,9 +800,8 @@ impl AppActor {
             vec![Command::SaveDesktopPrefs(prefs)]
         });
 
-        if locale_changed {
-            #[cfg(target_os = "macos")]
-            crate::native_menu::refresh(&self.app);
+        if let Some(locale) = selected_locale {
+            self.refresh_menu(locale);
             let runtime_dir = match self.home.as_deref() {
                 Some(h) => Ok(zenpie_x::dirs::Dirs::under(h).runtime),
                 None => zenpie_x::dirs::Dirs::resolve(None).map(|d| d.runtime),

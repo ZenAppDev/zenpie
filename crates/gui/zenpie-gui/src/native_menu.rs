@@ -22,20 +22,26 @@ pub fn build_current<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     Ok(menu)
 }
 
-/// Rebuild and install the menu bar when the active locale changed since the last build.
-pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
-    let locale = current_locale();
-    if APPLIED_LOCALE.load(Ordering::Acquire) == locale as u8 {
-        return;
+/// Use the locale resolved by the window, not the process-wide startup override.
+pub fn refresh<R: Runtime>(app: &AppHandle<R>, locale: Locale) {
+    let result = install_if_changed(&APPLIED_LOCALE, locale, |locale| {
+        app.set_menu(build(app, locale)?).map(|_| ())
+    });
+    if let Err(error) = result {
+        tracing::warn!(%error, "failed to refresh localized native menu");
     }
-    match build_current(app) {
-        Ok(menu) => {
-            if let Err(error) = app.set_menu(menu) {
-                tracing::warn!(%error, "failed to install localized native menu");
-            }
-        }
-        Err(error) => tracing::warn!(%error, "failed to build localized native menu"),
+}
+
+fn install_if_changed<E>(
+    applied: &AtomicU8,
+    locale: Locale,
+    install: impl FnOnce(Locale) -> Result<(), E>,
+) -> Result<(), E> {
+    if applied.load(Ordering::Acquire) != locale as u8 {
+        install(locale)?;
+        applied.store(locale as u8, Ordering::Release);
     }
+    Ok(())
 }
 
 fn build<R: Runtime>(app: &AppHandle<R>, locale: Locale) -> tauri::Result<Menu<R>> {
@@ -139,6 +145,24 @@ fn build<R: Runtime>(app: &AppHandle<R>, locale: Locale) -> tauri::Result<Menu<R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_selection_replaces_startup_override_and_retries_failed_installs() {
+        for (startup, selected) in [(Locale::EnUs, Locale::ZhCn), (Locale::ZhCn, Locale::EnUs)] {
+            let applied = AtomicU8::new(startup as u8);
+            let mut attempts = Vec::new();
+            let mut install = |locale| {
+                attempts.push(locale);
+                if attempts.len() == 1 { Err(()) } else { Ok(()) }
+            };
+            assert!(install_if_changed(&applied, selected, &mut install).is_err());
+            assert_eq!(applied.load(Ordering::Acquire), startup as u8);
+            install_if_changed(&applied, selected, &mut install).expect("retry installs the menu");
+            install_if_changed(&applied, selected, &mut install).expect("skip unchanged locale");
+            assert_eq!(attempts, [selected, selected]);
+            assert_eq!(applied.load(Ordering::Acquire), selected as u8);
+        }
+    }
 
     #[test]
     fn menu_labels_follow_locale() {
