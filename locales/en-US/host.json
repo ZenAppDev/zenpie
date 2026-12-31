@@ -668,5 +668,29 @@
   "theme.forestMoss": "Forest Moss",
   "theme.mode.system": "System",
   "theme.mode.light": "Light",
-  "theme.mode.dark": "Dark"
+  "theme.mode.dark": "Dark",
+
+  "menu.file": "File",
+  "menu.edit": "Edit",
+  "menu.view": "View",
+  "menu.window": "Window",
+  "menu.help": "Help",
+
+  "menu.about": "About {name}",
+  "menu.services": "Services",
+  "menu.hide": "Hide {name}",
+  "menu.hideOthers": "Hide Others",
+  "menu.quit": "Quit {name}",
+
+  "menu.undo": "Undo",
+  "menu.redo": "Redo",
+  "menu.cut": "Cut",
+  "menu.copy": "Copy",
+  "menu.paste": "Paste",
+  "menu.selectAll": "Select All",
+
+  "menu.closeWindow": "Close Window",
+  "menu.minimize": "Minimize",
+  "menu.zoom": "Zoom",
+  "menu.fullscreen": "Toggle Full Screen"
 }

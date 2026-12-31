@@ -979,6 +979,9 @@ pub fn run_window(options: crate::GuiStartOptions) {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![dispatch]);
 
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(crate::native_menu::build_current);
+
     let home_opt = options.home.clone();
     let session_opts = options.session.clone();
     let theme_opt = options.theme.clone();

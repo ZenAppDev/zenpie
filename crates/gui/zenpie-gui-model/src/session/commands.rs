@@ -501,7 +501,8 @@ pub async fn dispatch_command(
             }
         }
         Command::SaveDesktopPrefs(prefs) => {
-            crate::i18n::sync_current_locale_from_pref(prefs.locale);
+            // The window already applied the user's selection. Reapplying the startup
+            // override here would race the menu refresh, even on unrelated saves.
             if let Err(e) = prefs.save(&rt.config_dir) {
                 let detail = e.to_string();
                 send_err(
