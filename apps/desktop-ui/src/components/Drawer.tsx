@@ -17,7 +17,11 @@ import { Sheet } from '@/components/panelui/sheet';
 import { Switch } from '@/components/panelui/switch';
 import { AgentPic, BrandLogo } from '../art';
 import { bridge } from '../bridge';
-import { applySavedPluginSettings, restoreFocusOutside } from '../drawer-state';
+import {
+  applySavedPluginSettings,
+  restoreFocusOutside,
+  type VendorSettingsSaveSource,
+} from '../drawer-state';
 import { useChanges, useIndexOnce } from '../hooks';
 import { useI18n, type TranslateFn } from '../i18n';
 import { AddToolDrawer } from './AddToolDrawer';
@@ -1482,7 +1486,7 @@ export function DrawerHost({
   onScheduleRemove: (plugin: string, id: string, keyId: number | null, label: string) => void;
   onSnapshot: (snap: UiSnapshot) => void;
   /** Commits snapshot after vendor settings save; returns true if the drawer closed and focus should move outside. */
-  onVendorSettingsSaved: (snap: UiSnapshot) => boolean;
+  onVendorSettingsSaved: (snap: UiSnapshot, source: VendorSettingsSaveSource) => boolean;
   onSyncIndex: () => void;
   onLookInto: (id: string) => void;
   onConfirmInstall: () => void;
@@ -1504,8 +1508,8 @@ export function DrawerHost({
   }, [onClose]);
 
   const handleVendorSettingsSaved = useCallback(
-    (snap: UiSnapshot) => {
-      if (onVendorSettingsSaved(snap)) {
+    (snap: UiSnapshot, source: VendorSettingsSaveSource) => {
+      if (onVendorSettingsSaved(snap, source)) {
         restoreFocusOutside(box.current, document.activeElement, outside.current);
       }
     },
@@ -1563,7 +1567,13 @@ export function DrawerHost({
             onSaveAddress={(n, a, p) => onSaveAddress(row.plugin, row.id, n, a, p)}
             onScheduleRemove={(keyId, label) => onScheduleRemove(row.plugin, row.id, keyId, label)}
             onSnapshot={onSnapshot}
-            onSettingsSaved={handleVendorSettingsSaved}
+            onSettingsSaved={(nextSnap) =>
+              handleVendorSettingsSaved(nextSnap, {
+                kind: 'vendor',
+                plugin: row.plugin,
+                id: row.id,
+              })
+            }
             onOpenExternalUrl={onOpenExternalUrl}
             onClose={dismissDrawer}
           />
@@ -1654,7 +1664,9 @@ export function DrawerHost({
             onAddKey={onAddKey}
             onAddAddress={onAddAddress}
             onSnapshot={onSnapshot}
-            onSettingsSaved={handleVendorSettingsSaved}
+            onSettingsSaved={(nextSnap) =>
+              handleVendorSettingsSaved(nextSnap, { kind: 'new-vendor' })
+            }
             onOpenVendor={openVendor}
             onOpenExternalUrl={onOpenExternalUrl}
           />

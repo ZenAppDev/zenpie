@@ -259,6 +259,14 @@ export function DeclarativeSettingsForm({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const settingsSig = `${settings.plugin}:${settings.module}:${JSON.stringify(settings.values)}:${settings.grantedHosts.join(',')}`;
   const [prevSig, setPrevSig] = useState(settingsSig);
@@ -320,9 +328,9 @@ export function DeclarativeSettingsForm({
       });
       onSaved(nextSnap, { values: built.payload, grantedHosts });
     } catch (err) {
-      setProblem(String(err));
+      if (mountedRef.current) setProblem(String(err));
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 

@@ -5,6 +5,23 @@ export interface SavedPluginSettingsPayload {
   grantedHosts: string[] | null;
 }
 
+export type VendorSettingsSaveSource =
+  | { kind: 'vendor'; plugin: string; id: string }
+  | { kind: 'new-vendor' };
+
+/**
+ * Checks whether `drawer` is still the exact vendor / new-vendor drawer that initiated
+ * an async `vendorSaveSettings` request.
+ */
+export function matchesVendorSettingsSaveSource(
+  drawer: DrawerState,
+  source: VendorSettingsSaveSource,
+): boolean {
+  if (!drawer || drawer.kind !== source.kind) return false;
+  if (source.kind === 'new-vendor') return true;
+  return drawer.kind === 'vendor' && drawer.plugin === source.plugin && drawer.id === source.id;
+}
+
 export interface WaitingAgentHandoff {
   nextDrawer: DrawerState;
   nextWaitingAgent: string | null;
@@ -36,6 +53,45 @@ export function resolveWaitingAgentHandoff(
   };
 }
 
+/**
+ * Determines whether opening `nextDrawer` should keep a pending `waitingAgent` armed:
+ * - Preserves `waitingAgent` while completing vendor onboarding (`new-vendor`, `vendor`,
+ *   or the waiting agent's own drawer).
+ * - Clears `waitingAgent` when the operator moves on to any unrelated drawer so a late
+ *   background model refresh cannot hijack the open drawer.
+ */
+export function resolveWaitingAgentOnDrawerOpen(
+  waitingAgent: string | null,
+  nextDrawer: DrawerState,
+): string | null {
+  if (waitingAgent === null || !nextDrawer) return null;
+  if (nextDrawer.kind === 'new-vendor' || nextDrawer.kind === 'vendor') {
+    return waitingAgent;
+  }
+  if (nextDrawer.kind === 'agent' && nextDrawer.id === waitingAgent) {
+    return waitingAgent;
+  }
+  return null;
+}
+
+/**
+ * Clears a background `waitingAgent` (armed after auto-closing a vendor drawer with zero
+ * choices) if an async `RefreshProviderModels` fails or finishes with no models available,
+ * preventing a silent leftover `waitingAgent` from hijacking a future session state.
+ */
+export function shouldClearBackgroundWaitingAgent(input: {
+  waitingAgent: string | null;
+  currentDrawer: DrawerState;
+  nextChoicesCount: number;
+  freshError: boolean;
+  waitingFetchSettled: boolean;
+}): boolean {
+  if (input.waitingAgent === null) return false;
+  if (input.currentDrawer !== null) return false;
+  if (input.nextChoicesCount > 0) return false;
+  return input.freshError || input.waitingFetchSettled;
+}
+
 export interface PostVendorSettingsSaveOutcome {
   nextDrawer: DrawerState;
   nextWaitingAgent: string | null;
@@ -47,12 +103,15 @@ export interface PostVendorSettingsSaveOutcome {
  * Resolves drawer and waitingAgent state after DeclarativeSettingsForm saves:
  * - If `waitingAgent` can immediately hand off (`nextChoicesCount > 0`), opens the
  *   Agent confirmation drawer instead of closing (`closed: false`).
- * - Otherwise, closes an open vendor / new-vendor drawer while preserving `waitingAgent`
- *   so an asynchronous `RefreshProviderModels` snapshot can still trigger Agent confirmation.
- * - Never clobbers an unrelated drawer if the operator already navigated elsewhere.
+ * - Otherwise, closes `currentDrawer` ONLY when it still matches `sourceDrawer`, while
+ *   preserving `waitingAgent` so an asynchronous `RefreshProviderModels` snapshot can
+ *   still trigger Agent confirmation.
+ * - Never clobbers an unrelated drawer (including another vendor or new-vendor drawer)
+ *   if the operator already navigated elsewhere before the save resolved.
  */
 export function resolvePostVendorSettingsSave(input: {
   currentDrawer: DrawerState;
+  sourceDrawer: VendorSettingsSaveSource;
   waitingAgent: string | null;
   nextChoicesCount: number;
 }): PostVendorSettingsSaveOutcome {
@@ -65,13 +124,12 @@ export function resolvePostVendorSettingsSave(input: {
       closed: false,
     };
   }
-  const isVendorDrawer =
-    input.currentDrawer?.kind === 'vendor' || input.currentDrawer?.kind === 'new-vendor';
+  const matchesSource = matchesVendorSettingsSaveSource(input.currentDrawer, input.sourceDrawer);
   return {
-    nextDrawer: isVendorDrawer ? null : input.currentDrawer,
+    nextDrawer: matchesSource ? null : input.currentDrawer,
     nextWaitingAgent: input.waitingAgent,
     nextTab: null,
-    closed: isVendorDrawer,
+    closed: matchesSource,
   };
 }
 

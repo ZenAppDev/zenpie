@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   applySavedPluginSettings,
+  matchesVendorSettingsSaveSource,
   planNoticeToast,
   resolvePostVendorSettingsSave,
   resolveWaitingAgentHandoff,
+  resolveWaitingAgentOnDrawerOpen,
   restoreFocusOutside,
+  shouldClearBackgroundWaitingAgent,
   type FocusContainerLike,
   type FocusTargetLike,
   type NoticeSyncState,
@@ -46,9 +49,11 @@ function makePluginSettings(overrides: Partial<UiPluginSettings> = {}): UiPlugin
 }
 
 describe('vendor settings post-save drawer transitions', () => {
-  it('closes VendorDrawer after saving when no agent is waiting', () => {
+  it('closes VendorDrawer after saving when source matches and no agent is waiting', () => {
+    const source = { kind: 'vendor' as const, plugin: 'provider-opendesign', id: 'opendesign' };
     const out = resolvePostVendorSettingsSave({
-      currentDrawer: { kind: 'vendor', plugin: 'provider-opendesign', id: 'opendesign' },
+      currentDrawer: source,
+      sourceDrawer: source,
       waitingAgent: null,
       nextChoicesCount: 2,
     });
@@ -59,9 +64,10 @@ describe('vendor settings post-save drawer transitions', () => {
     assert.equal(out.nextTab, null);
   });
 
-  it('closes NewVendorDrawer after keyless save when no agent is waiting', () => {
+  it('closes NewVendorDrawer after keyless save when source matches and no agent is waiting', () => {
     const out = resolvePostVendorSettingsSave({
       currentDrawer: { kind: 'new-vendor' },
+      sourceDrawer: { kind: 'new-vendor' },
       waitingAgent: null,
       nextChoicesCount: 0,
     });
@@ -75,6 +81,7 @@ describe('vendor settings post-save drawer transitions', () => {
   it('preserves waitingAgent on async model refresh after keyless NewVendorDrawer save, then opens Agent confirm drawer', () => {
     const afterSave = resolvePostVendorSettingsSave({
       currentDrawer: { kind: 'new-vendor' },
+      sourceDrawer: { kind: 'new-vendor' },
       waitingAgent: 'agent-claude',
       nextChoicesCount: 0,
     });
@@ -97,8 +104,10 @@ describe('vendor settings post-save drawer transitions', () => {
   });
 
   it('preserves waitingAgent on async model refresh after VendorDrawer settings save (e.g. Open Design)', () => {
+    const source = { kind: 'vendor' as const, plugin: 'provider-opendesign', id: 'opendesign' };
     const afterSave = resolvePostVendorSettingsSave({
-      currentDrawer: { kind: 'vendor', plugin: 'provider-opendesign', id: 'opendesign' },
+      currentDrawer: source,
+      sourceDrawer: source,
       waitingAgent: 'agent-claude',
       nextChoicesCount: 0,
     });
@@ -117,12 +126,13 @@ describe('vendor settings post-save drawer transitions', () => {
   });
 
   it('does not clobber sync transition to Agent confirm drawer when models are already present', () => {
-    for (const currentDrawer of [
+    for (const source of [
       { kind: 'new-vendor' as const },
       { kind: 'vendor' as const, plugin: 'provider-ollama', id: 'ollama' },
     ]) {
       const out = resolvePostVendorSettingsSave({
-        currentDrawer,
+        currentDrawer: source,
+        sourceDrawer: source,
         waitingAgent: 'agent-claude',
         nextChoicesCount: 4,
       });
@@ -141,12 +151,178 @@ describe('vendor settings post-save drawer transitions', () => {
   it('does not clobber an unrelated open drawer if navigation occurred before save resolved', () => {
     const out = resolvePostVendorSettingsSave({
       currentDrawer: { kind: 'ext', key: 'rules:global' },
+      sourceDrawer: { kind: 'vendor', plugin: 'provider-opendesign', id: 'opendesign' },
       waitingAgent: null,
       nextChoicesCount: 0,
     });
 
     assert.equal(out.closed, false);
     assert.deepEqual(out.nextDrawer, { kind: 'ext', key: 'rules:global' });
+  });
+
+  it('does not close Vendor B when an in-flight save from Vendor A resolves', () => {
+    const vendorA = { kind: 'vendor' as const, plugin: 'provider-opendesign', id: 'opendesign' };
+    const vendorB = { kind: 'vendor' as const, plugin: 'provider-ollama', id: 'ollama' };
+
+    assert.equal(matchesVendorSettingsSaveSource(vendorB, vendorA), false);
+
+    const out = resolvePostVendorSettingsSave({
+      currentDrawer: vendorB,
+      sourceDrawer: vendorA,
+      waitingAgent: null,
+      nextChoicesCount: 1,
+    });
+
+    assert.equal(out.closed, false);
+    assert.deepEqual(out.nextDrawer, vendorB);
+    assert.equal(out.nextWaitingAgent, null);
+    assert.equal(out.nextTab, null);
+  });
+
+  it('does not close NewVendorDrawer when an in-flight save from Vendor A resolves', () => {
+    const vendorA = { kind: 'vendor' as const, plugin: 'provider-opendesign', id: 'opendesign' };
+    const out = resolvePostVendorSettingsSave({
+      currentDrawer: { kind: 'new-vendor' },
+      sourceDrawer: vendorA,
+      waitingAgent: null,
+      nextChoicesCount: 1,
+    });
+
+    assert.equal(out.closed, false);
+    assert.deepEqual(out.nextDrawer, { kind: 'new-vendor' });
+  });
+
+  it('does not close Vendor A when an in-flight save from NewVendorDrawer resolves', () => {
+    const vendorA = { kind: 'vendor' as const, plugin: 'provider-opendesign', id: 'opendesign' };
+    const out = resolvePostVendorSettingsSave({
+      currentDrawer: vendorA,
+      sourceDrawer: { kind: 'new-vendor' },
+      waitingAgent: null,
+      nextChoicesCount: 0,
+    });
+
+    assert.equal(out.closed, false);
+    assert.deepEqual(out.nextDrawer, vendorA);
+  });
+});
+
+describe('waitingAgent onboarding lifecycle & stale-arm cleanup', () => {
+  it('keeps waitingAgent across new-vendor -> vendor -> save -> async models happy path', () => {
+    let waiting: string | null = 'agent-claude';
+
+    // NewVendorDrawer hands off to VendorDrawer for newly added keyed provider.
+    waiting = resolveWaitingAgentOnDrawerOpen(waiting, {
+      kind: 'vendor',
+      plugin: 'provider-opendesign',
+      id: 'opendesign',
+    });
+    assert.equal(waiting, 'agent-claude');
+
+    // Reopening new-vendor or the waiting agent itself also preserves waitingAgent.
+    assert.equal(resolveWaitingAgentOnDrawerOpen(waiting, { kind: 'new-vendor' }), 'agent-claude');
+    assert.equal(
+      resolveWaitingAgentOnDrawerOpen(waiting, { kind: 'agent', id: 'agent-claude' }),
+      'agent-claude',
+    );
+
+    // Save closes VendorDrawer while models refresh asynchronously.
+    const saved = resolvePostVendorSettingsSave({
+      currentDrawer: { kind: 'vendor', plugin: 'provider-opendesign', id: 'opendesign' },
+      sourceDrawer: { kind: 'vendor', plugin: 'provider-opendesign', id: 'opendesign' },
+      waitingAgent: waiting,
+      nextChoicesCount: 0,
+    });
+    assert.equal(saved.closed, true);
+    assert.equal(saved.nextWaitingAgent, 'agent-claude');
+
+    // Intermediate notice snapshot while vendor fetch is still waiting must NOT clear waitingAgent.
+    assert.equal(
+      shouldClearBackgroundWaitingAgent({
+        waitingAgent: saved.nextWaitingAgent,
+        currentDrawer: saved.nextDrawer,
+        nextChoicesCount: 0,
+        freshError: false,
+        waitingFetchSettled: false,
+      }),
+      false,
+    );
+
+    // Async models arrive -> transitions to Agent confirm drawer.
+    const handoff = resolveWaitingAgentHandoff(saved.nextWaitingAgent, 2);
+    assert.equal(handoff.transitioned, true);
+    assert.equal(handoff.nextTab, 'agents');
+    assert.deepEqual(handoff.nextDrawer, {
+      kind: 'agent',
+      id: 'agent-claude',
+      confirming: true,
+    });
+  });
+
+  it('clears waitingAgent when operator moves on to an unrelated drawer', () => {
+    for (const nextDrawer of [
+      { kind: 'agent' as const, id: 'agent-codex' },
+      { kind: 'new-agent' as const },
+      { kind: 'ext' as const, key: 'rules:global' },
+      { kind: 'kit' as const, id: 'kit-1' },
+      { kind: 'new-ext' as const },
+      { kind: 'plugin' as const, id: 'usage', title: 'Usage' },
+      null,
+    ]) {
+      const nextWaiting = resolveWaitingAgentOnDrawerOpen('agent-claude', nextDrawer);
+      assert.equal(nextWaiting, null);
+      // Late model arrival must not hijack the open drawer.
+      assert.equal(resolveWaitingAgentHandoff(nextWaiting, 3).transitioned, false);
+    }
+  });
+
+  it('clears background waitingAgent when async RefreshProviderModels fails or settles with 0 choices', () => {
+    // RPC / provider error arrives while drawer is closed.
+    assert.equal(
+      shouldClearBackgroundWaitingAgent({
+        waitingAgent: 'agent-claude',
+        currentDrawer: null,
+        nextChoicesCount: 0,
+        freshError: true,
+        waitingFetchSettled: false,
+      }),
+      true,
+    );
+
+    // Vendor fetch transitioned from waiting -> failed/ready with 0 choices while drawer is closed.
+    assert.equal(
+      shouldClearBackgroundWaitingAgent({
+        waitingAgent: 'agent-claude',
+        currentDrawer: null,
+        nextChoicesCount: 0,
+        freshError: false,
+        waitingFetchSettled: true,
+      }),
+      true,
+    );
+
+    // Must NOT clear while operator still has a vendor drawer open (e.g. retrying a failed key/URL).
+    assert.equal(
+      shouldClearBackgroundWaitingAgent({
+        waitingAgent: 'agent-claude',
+        currentDrawer: { kind: 'vendor', plugin: 'provider-ollama', id: 'ollama' },
+        nextChoicesCount: 0,
+        freshError: true,
+        waitingFetchSettled: true,
+      }),
+      false,
+    );
+
+    // Must NOT clear if choices arrived (handoff handles it instead).
+    assert.equal(
+      shouldClearBackgroundWaitingAgent({
+        waitingAgent: 'agent-claude',
+        currentDrawer: null,
+        nextChoicesCount: 1,
+        freshError: true,
+        waitingFetchSettled: true,
+      }),
+      false,
+    );
   });
 });
 
@@ -195,6 +371,7 @@ describe('drawer focus restoration on close', () => {
   it('keeps focus inside drawer when post-save transitions synchronously to Agent confirm drawer', () => {
     const out = resolvePostVendorSettingsSave({
       currentDrawer: { kind: 'new-vendor' },
+      sourceDrawer: { kind: 'new-vendor' },
       waitingAgent: 'agent-claude',
       nextChoicesCount: 2,
     });

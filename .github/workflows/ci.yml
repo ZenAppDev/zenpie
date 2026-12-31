@@ -69,12 +69,13 @@ jobs:
             librsvg2-dev \
             libxdo-dev \
             libssl-dev
-      - name: Check wording & build desktop UI
+      - name: Check wording, test & build desktop UI
         run: |
           python3 scripts/check-words.py
           cd apps/desktop-ui
           npm ci
           npm run lint
+          npm test
           npm run build
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -131,10 +132,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Build desktop UI
+      - name: Test & build desktop UI
         run: |
           cd apps/desktop-ui
           npm ci
+          npm test
           npm run build
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -162,10 +164,11 @@ jobs:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: apps/desktop-ui/package-lock.json
-      - name: Build desktop UI
+      - name: Test & build desktop UI
         run: |
           cd apps/desktop-ui
           npm ci
+          npm test
           npm run build
       - uses: dtolnay/rust-toolchain@master
         with:
