@@ -1,0 +1,40 @@
+name: UI / UX（界面与交互体验）
+description: 反馈桌面界面、菜单栏托盘、双语文案或交互体验问题与优化建议
+title: "ui/ux: <简短描述界面或交互问题>"
+labels: ["ui/ux"]
+assignees: ["linhai0872"]
+body:
+  - type: input
+    id: location
+    attributes:
+      label: 所属页面与入口
+      description: 问题出现在哪个页面、弹窗、抽屉或原生菜单栏入口
+      placeholder: 例如：供应商页 -> 编辑路由抽屉 / 原生菜单栏托盘
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: 截图或录屏
+      description: 粘贴截图或录屏（如涉及外观差异，建议附浅色/深色主题对照）
+      placeholder: 直接拖拽或粘贴图片或录屏到此处
+    validations:
+      required: true
+  - type: textarea
+    id: problem_and_expected
+    attributes:
+      label: 当前体验问题与预期效果
+      description: 说明当前遇到的视觉、文案或交互问题，以及期望呈现的效果
+      placeholder: |
+        当前问题：...
+        预期效果：...
+    validations:
+      required: true
+  - type: input
+    id: context
+    attributes:
+      label: 环境信息（可选）
+      description: 操作系统、应用版本、主题（浅色/深色）与语言（zh-CN / en-US）
+      placeholder: 例如：macOS 15 / v0.4.1 / 深色 / zh-CN
+    validations:
+      required: false

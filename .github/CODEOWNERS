@@ -1,1 +1,8 @@
+# Repository automation & governance
 /.github/ @linhai0872
+
+# UI/UX design specs, desktop frontend & i18n locales
+/DESIGN.md @linhai0872
+/docs/guides/界面规范.md @linhai0872
+/apps/desktop-ui/ @linhai0872
+/locales/ @linhai0872
