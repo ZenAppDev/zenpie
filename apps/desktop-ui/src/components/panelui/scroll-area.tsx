@@ -14,10 +14,12 @@ const scrollAreaVariants = tv({
     ],
     // Passes the radius on, for children that round their own top corners.
     content: 'rounded-[inherit]',
+    // `data-hovering` means anywhere in the box, so the bar listens to its own edge instead.
     scrollbar: [
       'z-10 m-1 flex touch-none select-none rounded-full p-px opacity-0 transition-opacity delay-300 duration-150',
       'data-[orientation=vertical]:w-2 data-[orientation=horizontal]:h-2 data-[orientation=horizontal]:flex-col',
-      'data-hovering:opacity-100 data-hovering:delay-0 data-scrolling:opacity-100 data-scrolling:delay-0',
+      'before:absolute before:-inset-1 before:content-[""]',
+      'hover:opacity-100 hover:delay-0 active:opacity-100 data-scrolling:opacity-100 data-scrolling:delay-0',
       'motion-reduce:transition-none',
     ],
     thumb: [
@@ -64,6 +66,8 @@ export interface ScrollAreaProps extends Omit<ComponentProps<'div'>, 'dir'> {
    * instead of letting the bar sit over it. Default `false`.
    */
   gutter?: boolean;
+  /** Draws the bar. Without it the box still scrolls. Default `true`. */
+  bar?: boolean;
   /**
    * The element that scrolls, for code that listens to it: pass it as a
    * table of contents' `root` or a scroll header's `scrollRef`.
@@ -76,12 +80,16 @@ export interface ScrollAreaProps extends Omit<ComponentProps<'div'>, 'dir'> {
   children?: ReactNode;
 }
 
+/** A menu with fewer options than this shows no bar, even when it scrolls. */
+export const BAR_FROM_OPTIONS = 8;
+
 /** A box that scrolls, with a thin bar drawn over its content. */
 const ScrollAreaBase = forwardRef<HTMLDivElement, ScrollAreaProps>(function ScrollArea(
   {
     orientation = 'vertical',
     fade = false,
     gutter = false,
+    bar = true,
     viewportRef,
     viewportClassName,
     contentClassName,
@@ -110,9 +118,9 @@ const ScrollAreaBase = forwardRef<HTMLDivElement, ScrollAreaProps>(function Scro
           {children}
         </Primitive.Content>
       </Primitive.Viewport>
-      {vertical ? <ScrollAreaScrollbar orientation="vertical" /> : null}
-      {horizontal ? <ScrollAreaScrollbar orientation="horizontal" /> : null}
-      {vertical && horizontal ? <ScrollAreaCorner /> : null}
+      {bar && vertical ? <ScrollAreaScrollbar orientation="vertical" /> : null}
+      {bar && horizontal ? <ScrollAreaScrollbar orientation="horizontal" /> : null}
+      {bar && vertical && horizontal ? <ScrollAreaCorner /> : null}
     </Primitive.Root>
   );
 });

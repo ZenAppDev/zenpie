@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 
 use zenpie_gui_model::i18n::{Locale, TrayKey, is_singular, tray_fmt, tray_text};
+use zenpie_gui_model::session::quota_cache::parse_reset_unix_secs;
+use zenpie_x::local_time::{civil_local_from_unix_secs, days_from_civil, parse_iso8601_unix_secs};
 
 use crate::live::Live;
 use crate::snapshot::{
@@ -215,14 +217,14 @@ impl TraySummary {
             .iter()
             .enumerate()
             .map(|(idx, v)| {
-                let (mut entry, key) = adapt_vendor_quota_locale(v, locale);
+                let (mut entry, key) = adapt_vendor_quota_locale(v, locale, now_ms / 1000);
                 entry.icon_svg = v.icon.clone().or_else(|| lookup_vendor_svg(&snap.marks, v));
                 (idx, key, entry)
             })
             .collect();
         let local_len = adapted.len();
         for (offset, rq) in snap.remote_quotas.iter().enumerate() {
-            let (mut entry, key) = adapt_remote_quota(rq, locale);
+            let (mut entry, key) = adapt_remote_quota(rq, locale, now_ms / 1000);
             entry.icon_svg = rq
                 .icon
                 .clone()
@@ -318,12 +320,13 @@ pub struct QuotaSortKey {
 /// Unified presentation Adapter: turns any provider plugin's `UiQuota` schema into one of 3
 /// standardized display primitives (multi-window `Meters`, prepaid `Balance`, or `Fallback`).
 pub fn adapt_vendor_quota(v: &UiVendorRow) -> (TrayQuotaEntry, QuotaSortKey) {
-    adapt_vendor_quota_locale(v, Locale::ZhCn)
+    adapt_vendor_quota_locale(v, Locale::ZhCn, zenpie_x::now_unix_secs())
 }
 
 pub fn adapt_vendor_quota_locale(
     v: &UiVendorRow,
     locale: Locale,
+    now_secs: u64,
 ) -> (TrayQuotaEntry, QuotaSortKey) {
     let Some(q) = &v.quota else {
         let enabled = v.models.iter().filter(|m| m.on).count();
@@ -369,18 +372,23 @@ pub fn adapt_vendor_quota_locale(
         );
     };
 
-    adapt_quota_fields(v.title.clone(), q, locale)
+    adapt_quota_fields(v.title.clone(), q, locale, now_secs)
 }
 
-fn adapt_remote_quota(rq: &UiRemoteQuotaRow, locale: Locale) -> (TrayQuotaEntry, QuotaSortKey) {
+fn adapt_remote_quota(
+    rq: &UiRemoteQuotaRow,
+    locale: Locale,
+    now_secs: u64,
+) -> (TrayQuotaEntry, QuotaSortKey) {
     let title = format!("{} · {}", rq.name, rq.node_name);
-    adapt_quota_fields(title, &rq.quota, locale)
+    adapt_quota_fields(title, &rq.quota, locale, now_secs)
 }
 
 fn adapt_quota_fields(
     title: String,
     q: &UiQuota,
     locale: Locale,
+    now_secs: u64,
 ) -> (TrayQuotaEntry, QuotaSortKey) {
     // 1. Multi-window structured quota reported by provider plugin.
     let primary_windows: Vec<_> = {
@@ -417,7 +425,7 @@ fn adapt_quota_fields(
                     reset_hint: w
                         .resets_at
                         .as_deref()
-                        .and_then(|raw| compact_reset_label(raw, locale)),
+                        .and_then(|raw| compact_reset_label(raw, now_secs, locale)),
                     ratio: (rem / 100.0).clamp(0.0, 1.0),
                     pct_text: format!("{rem:.0}%"),
                     warn,
@@ -627,35 +635,78 @@ fn cached_rasterize_svg_png(svg: &str, px: u32) -> Option<(Vec<u8>, bool)> {
     Some(rendered)
 }
 
-fn compact_reset_label(raw: &str, locale: Locale) -> Option<String> {
+/// When a quota resets, as a local clock time that stays true without a timer.
+/// `formatReset` in the desktop UI says the same.
+fn compact_reset_label(raw: &str, now_secs: u64, locale: Locale) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    // Keep short human hints (e.g. "3h后", "2d后", "明日 00:00") verbatim in zh-CN;
-    // translate compact "<ascii>后" plugin hints in en-US and strip long ISO tails.
-    if trimmed.len() <= 14 && !trimmed.contains('T') {
-        if locale == Locale::EnUs
-            && let Some(dur) = trimmed.strip_suffix('后')
-            && !dur.is_empty()
-            && dur.bytes().all(|b| b.is_ascii_alphanumeric())
-        {
-            return Some(tray_fmt(
-                locale,
-                TrayKey::QuotaResetIn,
-                &[("duration", dur)],
-            ));
-        }
-        return Some(trimmed.to_string());
+    // A time without a zone is UTC.
+    if let Some(at) =
+        parse_reset_unix_secs(trimmed).or_else(|| parse_iso8601_unix_secs(trimmed, false))
+    {
+        return reset_clock_label(at, now_secs, locale, civil_local_from_unix_secs);
     }
-    if let Some((_, time_part)) = trimmed.split_once('T') {
-        let hhmm: String = time_part.chars().take(5).collect();
-        if hhmm.len() == 5 && hhmm.as_bytes()[2] == b':' {
-            return Some(tray_fmt(locale, TrayKey::QuotaResetsAt, &[("time", &hhmm)]));
-        }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // A plugin may still send a ready-made hint such as "3h后".
+    if locale == Locale::EnUs
+        && let Some(dur) = trimmed.strip_suffix('后')
+        && !dur.is_empty()
+        && dur.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Some(tray_fmt(
+            locale,
+            TrayKey::QuotaResetIn,
+            &[("duration", dur)],
+        ));
     }
     Some(trimmed.chars().take(12).collect())
 }
+
+fn reset_clock_label(
+    at: u64,
+    now_secs: u64,
+    locale: Locale,
+    civil: impl Fn(u64) -> (i64, u32, u32, u32, u32, u32, i32),
+) -> Option<String> {
+    if at <= now_secs || at >= MAX_RESET_SECS {
+        return None;
+    }
+    let (year, month, day, hour, minute, ..) = civil(at);
+    let (now_year, now_month, now_day, ..) = civil(now_secs);
+    // Days of the calendar, which a change of the clocks does not stretch.
+    let days_ahead =
+        days_from_civil(year, month, day) - days_from_civil(now_year, now_month, now_day);
+    let time = format!("{hour:02}:{minute:02}");
+    if at - now_secs > 86_400 || days_ahead > 1 {
+        let month = match locale {
+            Locale::ZhCn => month.to_string(),
+            Locale::EnUs => MONTHS_EN[month as usize - 1].to_string(),
+        };
+        let day = day.to_string();
+        return Some(tray_fmt(
+            locale,
+            TrayKey::QuotaResetsOn,
+            &[("month", &month), ("day", &day), ("time", &time)],
+        ));
+    }
+    let key = if days_ahead == 0 {
+        TrayKey::QuotaResetsAt
+    } else {
+        TrayKey::QuotaResetsTomorrow
+    };
+    Some(tray_fmt(locale, key, &[("time", &time)]))
+}
+
+/// Where the range of a JavaScript `Date` ends, so both formatters give up at the same size.
+const MAX_RESET_SECS: u64 = 8_640_000_000_000;
+
+const MONTHS_EN: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 fn phase_priority(phase: &str) -> u8 {
     match phase {
@@ -906,7 +957,15 @@ fn project_trace_row(t: &UiTraceRow, now_ms: u64, locale: Locale) -> TrayRequest
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn showcase_summary(kind: &str, locale: Locale) -> Option<TraySummary> {
-    let reset_in = |dur: &str| tray_fmt(locale, TrayKey::QuotaResetIn, &[("duration", dur)]);
+    let resets = |key: TrayKey, time: &str| tray_fmt(locale, key, &[("time", time)]);
+    let resets_on = |day: &str, time: &str| {
+        let month = if locale == Locale::ZhCn { "1" } else { "Jan" };
+        tray_fmt(
+            locale,
+            TrayKey::QuotaResetsOn,
+            &[("month", month), ("day", day), ("time", time)],
+        )
+    };
     let usage_line = |cost: &str, tokens: &str, cache_pct: &str, reqs: &str| {
         [
             cost.to_string(),
@@ -964,14 +1023,14 @@ pub(crate) fn showcase_summary(kind: &str, locale: Locale) -> Option<TraySummary
                         items: vec![
                             TrayQuotaMeter {
                                 label: tray_text(locale, TrayKey::QuotaWindow5h).into(),
-                                reset_hint: Some(reset_in("3h")),
+                                reset_hint: Some(resets(TrayKey::QuotaResetsAt, "13:00")),
                                 ratio: 0.78,
                                 pct_text: "78%".into(),
                                 warn: false,
                             },
                             TrayQuotaMeter {
                                 label: tray_text(locale, TrayKey::QuotaWindowWeekly).into(),
-                                reset_hint: Some(reset_in("2d")),
+                                reset_hint: Some(resets_on("3", "09:00")),
                                 ratio: 0.62,
                                 pct_text: "62%".into(),
                                 warn: false,
@@ -988,7 +1047,7 @@ pub(crate) fn showcase_summary(kind: &str, locale: Locale) -> Option<TraySummary
                     display: TrayQuotaDisplay::Meters {
                         items: vec![TrayQuotaMeter {
                             label: tray_text(locale, TrayKey::QuotaWindow5h).into(),
-                            reset_hint: Some(reset_in("4h")),
+                            reset_hint: Some(resets(TrayKey::QuotaResetsAt, "14:20")),
                             ratio: 0.89,
                             pct_text: "89%".into(),
                             warn: false,
@@ -1064,14 +1123,14 @@ pub(crate) fn showcase_summary(kind: &str, locale: Locale) -> Option<TraySummary
                         items: vec![
                             TrayQuotaMeter {
                                 label: tray_text(locale, TrayKey::QuotaWindow5h).into(),
-                                reset_hint: Some(reset_in("42m")),
+                                reset_hint: Some(resets(TrayKey::QuotaResetsAt, "13:42")),
                                 ratio: 0.14,
                                 pct_text: "14%".into(),
                                 warn: true,
                             },
                             TrayQuotaMeter {
                                 label: tray_text(locale, TrayKey::QuotaWindowWeekly).into(),
-                                reset_hint: Some(reset_in("2d")),
+                                reset_hint: Some(resets_on("3", "09:00")),
                                 ratio: 0.41,
                                 pct_text: "41%".into(),
                                 warn: false,
@@ -1089,14 +1148,14 @@ pub(crate) fn showcase_summary(kind: &str, locale: Locale) -> Option<TraySummary
                         items: vec![
                             TrayQuotaMeter {
                                 label: tray_text(locale, TrayKey::QuotaWindow5h).into(),
-                                reset_hint: Some(reset_in("2h")),
+                                reset_hint: Some(resets(TrayKey::QuotaResetsTomorrow, "02:15")),
                                 ratio: 0.32,
                                 pct_text: "32%".into(),
                                 warn: false,
                             },
                             TrayQuotaMeter {
                                 label: tray_text(locale, TrayKey::QuotaWindowWeekly).into(),
-                                reset_hint: Some(reset_in("5d")),
+                                reset_hint: Some(resets_on("6", "09:00")),
                                 ratio: 0.74,
                                 pct_text: "74%".into(),
                                 warn: false,
@@ -1685,6 +1744,118 @@ mod macos {
                     "...##..##...",
                 ],
             },
+            "agy" => SpriteDef {
+                rgb: Some((0.310, 0.576, 0.902)),
+                ex: [4, 7],
+                ey: 2,
+                grid: &[
+                    "....####....",
+                    "...######...",
+                    "..########..",
+                    "..########..",
+                    ".##########.",
+                    ".##########.",
+                    ".###....###.",
+                    "###......###",
+                    "##........##",
+                ],
+            },
+            "kiro-crew" => SpriteDef {
+                rgb: Some((0.635, 0.482, 0.910)),
+                ex: [4, 7],
+                ey: 2,
+                grid: &[
+                    "...######...",
+                    "..########..",
+                    ".##########.",
+                    ".##########.",
+                    ".##########.",
+                    ".##########.",
+                    ".##########.",
+                    ".##########.",
+                    ".##..##..##.",
+                ],
+            },
+            "trae" => SpriteDef {
+                rgb: Some((0.271, 0.741, 0.525)),
+                ex: [4, 8],
+                ey: 3,
+                grid: &[
+                    "############",
+                    "############",
+                    "############",
+                    "############",
+                    "############",
+                    "############",
+                    "############",
+                    "..##########",
+                    "..##########",
+                ],
+            },
+            "zed" => SpriteDef {
+                rgb: Some((0.373, 0.498, 0.839)),
+                ex: [3, 8],
+                ey: 1,
+                grid: &[
+                    "############",
+                    "############",
+                    "############",
+                    "############",
+                    ".....#####..",
+                    "...#####....",
+                    ".#####......",
+                    "############",
+                    "############",
+                ],
+            },
+            "roo" => SpriteDef {
+                rgb: None,
+                ex: [4, 7],
+                ey: 4,
+                grid: &[
+                    "..##....##..",
+                    "..##....##..",
+                    "..###..###..",
+                    "..########..",
+                    "..########..",
+                    "..########..",
+                    "...######...",
+                    "...######...",
+                    "....####....",
+                ],
+            },
+            "omp" => SpriteDef {
+                rgb: Some((0.878, 0.404, 0.604)),
+                ex: [3, 8],
+                ey: 2,
+                grid: &[
+                    ".....##.....",
+                    "############",
+                    "############",
+                    "############",
+                    "############",
+                    "..##....##..",
+                    "..##....##..",
+                    "..##....##..",
+                    ".###....###.",
+                ],
+            },
+            "freehand" => SpriteDef {
+                rgb: Some((0.898, 0.541, 0.310)),
+                ex: [4, 7],
+                ey: 3,
+                grid: &[
+                    "..##.##.##..",
+                    "..##.##.##..",
+                    "..########..",
+                    "..########..",
+                    "############",
+                    "############",
+                    "..########..",
+                    "..########..",
+                    "...######...",
+                ],
+            },
             other => {
                 let hash = other.bytes().fold(0usize, |acc, b| {
                     acc.wrapping_mul(31).wrapping_add(b as usize)
@@ -1731,6 +1902,94 @@ mod macos {
                     grid: shapes[hash % shapes.len()],
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod sprite_tests {
+        use super::*;
+
+        const FACES: [&str; 20] = [
+            "claude",
+            "codex",
+            "pi",
+            "gemini",
+            "opencode",
+            "copilot",
+            "qwen",
+            "kimi",
+            "aider",
+            "goose",
+            "crush",
+            "cursor",
+            "cline",
+            "agy",
+            "kiro-crew",
+            "trae",
+            "zed",
+            "roo",
+            "omp",
+            "freehand",
+        ];
+
+        fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+            let tail = &text[text.find(from).expect(from) + from.len()..];
+            &tail[..tail.find(to).expect(to)]
+        }
+
+        /// The tray draws the same characters as the main window, whose registry is the source.
+        #[test]
+        fn every_curated_face_matches_the_frontend_registry() {
+            let source = include_str!("../../../../apps/desktop-ui/src/sprites.ts");
+            let registry = between(source, "CURATED_SPRITES", "\n};");
+            assert_eq!(registry.matches("    ey: ").count(), FACES.len());
+            for id in FACES {
+                let body = [format!("\n  {id}: {{"), format!("\n  '{id}': {{")]
+                    .iter()
+                    .find(|head| registry.contains(head.as_str()))
+                    .map(|head| between(registry, head, "\n  },"))
+                    .unwrap_or_else(|| panic!("{id} is missing in sprites.ts"));
+                let grid: Vec<&str> = if body.contains("Array(9).fill(") {
+                    vec![between(body, "fill('", "'"); 9]
+                } else {
+                    between(body, "g: [", "]")
+                        .split('\'')
+                        .filter(|row| row.len() == 12 && !row.contains(' '))
+                        .collect()
+                };
+                let rgb = between(body, "c: '", "'").strip_prefix('#').map(|hex| {
+                    [0, 2, 4].map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex"))
+                });
+                for raw in [
+                    id.to_string(),
+                    format!("agent-{id}"),
+                    format!("agent-{id}-cli"),
+                ] {
+                    let sprite = sprite_for_id(&raw);
+                    assert_eq!(sprite.grid, grid, "{raw}");
+                    assert_eq!(
+                        format!("[{}, {}]", sprite.ex[0], sprite.ex[1]),
+                        format!("[{}]", between(body, "ex: [", "]")),
+                        "{raw}"
+                    );
+                    assert_eq!(sprite.ey.to_string(), between(body, "ey: ", ","), "{raw}");
+                    assert_eq!(
+                        sprite
+                            .rgb
+                            .map(|c| [c.0, c.1, c.2].map(|v| (v * 255.0).round() as u8)),
+                        rgb,
+                        "{raw}"
+                    );
+                }
+            }
+            assert_eq!(
+                sprite_for_id("agent-claude-code").rgb,
+                sprite_for_id("claude").rgb
+            );
+            assert_eq!(
+                sprite_for_id("agent-roo-code").grid,
+                sprite_for_id("roo").grid
+            );
         }
     }
 
@@ -3686,21 +3945,171 @@ mod tests {
             "2d ago"
         );
 
+        let now_secs = now / 1000;
+        for (raw, locale, want) in [
+            ("42m后", Locale::ZhCn, Some("42m后")),
+            ("42m后", Locale::EnUs, Some("in 42m")),
+            ("  ", Locale::ZhCn, None),
+            ("2001-01-01T00:00:00Z", Locale::ZhCn, None),
+        ] {
+            assert_eq!(compact_reset_label(raw, now_secs, locale).as_deref(), want);
+        }
+    }
+
+    #[test]
+    fn reset_times_are_local_clock_times() {
+        // 2026-12-30 09:42 at UTC+8.
+        let now = parse_reset_unix_secs("2026-12-30T01:42:00Z").expect("now");
+        let east = |secs: u64| {
+            let local = secs as i64 + 8 * 3600;
+            let (y, m, d) = zenpie_x::local_time::civil_from_days(local.div_euclid(86_400));
+            let of_day = local.rem_euclid(86_400) as u32;
+            (
+                y,
+                m,
+                d,
+                of_day / 3600,
+                of_day / 60 % 60,
+                of_day % 60,
+                8 * 3600,
+            )
+        };
+        for (at, zh, en) in [
+            ("2026-12-30T05:00:00Z", "13:00 重置", "Resets 13:00"),
+            ("2026-12-30T15:59:00Z", "23:59 重置", "Resets 23:59"),
+            (
+                "2026-12-30T16:00:00Z",
+                "明日 00:00 重置",
+                "Resets tomorrow, 00:00",
+            ),
+            (
+                "2026-12-30T18:15:00Z",
+                "明日 02:15 重置",
+                "Resets tomorrow, 02:15",
+            ),
+            (
+                "2026-12-31T01:42:00Z",
+                "明日 09:42 重置",
+                "Resets tomorrow, 09:42",
+            ),
+            (
+                "2026-12-31T01:43:00Z",
+                "12月31日 09:43 重置",
+                "Resets Dec 31, 09:43",
+            ),
+            (
+                "2027-01-03T01:00:00Z",
+                "1月3日 09:00 重置",
+                "Resets Jan 3, 09:00",
+            ),
+        ] {
+            let at = parse_reset_unix_secs(at).expect("reset");
+            assert_eq!(
+                reset_clock_label(at, now, Locale::ZhCn, east).as_deref(),
+                Some(zh)
+            );
+            assert_eq!(
+                reset_clock_label(at, now, Locale::EnUs, east).as_deref(),
+                Some(en)
+            );
+        }
+        assert_eq!(reset_clock_label(now, now, Locale::ZhCn, east), None);
+    }
+
+    /// New York in 2026: UTC-5, and UTC-4 from March 8 to November 1.
+    fn new_york(secs: u64) -> (i64, u32, u32, u32, u32, u32, i32) {
+        let at = |raw| parse_reset_unix_secs(raw).expect(raw);
+        let summer = (at("2026-03-08T07:00:00Z")..at("2026-11-01T06:00:00Z")).contains(&secs);
+        let offset = if summer { -4 * 3600 } else { -5 * 3600 };
+        let local = secs as i64 + i64::from(offset);
+        let (y, m, d) = zenpie_x::local_time::civil_from_days(local.div_euclid(86_400));
+        let of_day = local.rem_euclid(86_400) as u32;
+        (
+            y,
+            m,
+            d,
+            of_day / 3600,
+            of_day / 60 % 60,
+            of_day % 60,
+            offset,
+        )
+    }
+
+    #[test]
+    fn reset_days_follow_the_calendar_across_clock_changes() {
+        for (now, at, zh, en) in [
+            // The clock jumps from 02:00 to 03:00 on March 8, a day of 23 hours.
+            (
+                "2026-03-08T04:30:00Z",
+                "2026-03-08T07:30:00Z",
+                "明日 03:30 重置",
+                "Resets tomorrow, 03:30",
+            ),
+            // 24 hours later it is already the day after tomorrow.
+            (
+                "2026-03-08T04:30:00Z",
+                "2026-03-09T04:30:00Z",
+                "3月9日 00:30 重置",
+                "Resets Mar 9, 00:30",
+            ),
+            // The clock falls back from 02:00 to 01:00 on November 1, a day of 25 hours.
+            (
+                "2026-11-01T04:30:00Z",
+                "2026-11-02T04:30:00Z",
+                "23:30 重置",
+                "Resets 23:30",
+            ),
+            (
+                "2026-11-01T16:00:00Z",
+                "2026-11-02T05:00:00Z",
+                "明日 00:00 重置",
+                "Resets tomorrow, 00:00",
+            ),
+            // Over a year's end.
+            (
+                "2027-01-01T04:59:00Z",
+                "2027-01-01T05:00:00Z",
+                "明日 00:00 重置",
+                "Resets tomorrow, 00:00",
+            ),
+        ] {
+            let at = parse_reset_unix_secs(at).expect("reset");
+            let now = parse_reset_unix_secs(now).expect("now");
+            let label = |locale| reset_clock_label(at, now, locale, new_york);
+            assert_eq!(label(Locale::ZhCn).as_deref(), Some(zh));
+            assert_eq!(label(Locale::EnUs).as_deref(), Some(en));
+        }
+    }
+
+    #[test]
+    fn reset_labels_take_every_form_of_time_and_no_nonsense() {
+        let now = parse_reset_unix_secs("2026-12-30T01:42:00Z").expect("now");
+        let label = |raw: &str| compact_reset_label(raw, now, Locale::ZhCn);
+        let want = label("2026-12-30T05:00:00Z").expect("label");
+        assert!(want.ends_with("重置"), "{want}");
+        for raw in [
+            "1798606800",
+            "1798606800000",
+            "2026-12-30T13:00:00+08:00",
+            // Without a time zone it is UTC, as in the desktop UI.
+            "2026-12-30T05:00:00",
+            "2026-12-30 05:00:00.250",
+            "2026-12-30T05:00",
+        ] {
+            assert_eq!(label(raw).as_deref(), Some(want.as_str()), "{raw}");
+        }
+        for raw in [
+            "0",
+            "8640000000000001",
+            "18446744073709551615",
+            "99999999999999999999999999",
+        ] {
+            assert_eq!(label(raw), None, "{raw}");
+        }
+        assert_eq!(label("2d后").as_deref(), Some("2d后"));
         assert_eq!(
-            compact_reset_label("2026-12-27T18:30:00Z", Locale::ZhCn).as_deref(),
-            Some("18:30 重置")
-        );
-        assert_eq!(
-            compact_reset_label("2026-12-27T18:30:00Z", Locale::EnUs).as_deref(),
-            Some("Resets 18:30")
-        );
-        assert_eq!(
-            compact_reset_label("42m后", Locale::ZhCn).as_deref(),
-            Some("42m后")
-        );
-        assert_eq!(
-            compact_reset_label("42m后", Locale::EnUs).as_deref(),
-            Some("in 42m")
+            compact_reset_label("2d后", now, Locale::EnUs).as_deref(),
+            Some("in 2d")
         );
     }
 
@@ -3722,20 +4131,21 @@ mod tests {
                 used: None,
                 remaining: None,
                 text: String::new(),
+                resets_at: None,
                 plan: None,
                 balance_text: None,
                 windows: vec![UiQuotaWindow {
                     name: String::new(),
                     used: None,
                     remaining: Some(50.0),
-                    resets_at: Some("2026-12-27T09:00:00Z".into()),
+                    resets_at: Some("tonight".into()),
                     aside: false,
                 }],
             }),
         );
 
         assert_eq!(
-            adapt_vendor_quota_locale(&v_one_model, Locale::EnUs)
+            adapt_vendor_quota_locale(&v_one_model, Locale::EnUs, 0)
                 .0
                 .display,
             TrayQuotaDisplay::Fallback {
@@ -3744,7 +4154,7 @@ mod tests {
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_three_models, Locale::EnUs)
+            adapt_vendor_quota_locale(&v_three_models, Locale::EnUs, 0)
                 .0
                 .display,
             TrayQuotaDisplay::Fallback {
@@ -3753,7 +4163,7 @@ mod tests {
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_one_key, Locale::EnUs)
+            adapt_vendor_quota_locale(&v_one_key, Locale::EnUs, 0)
                 .0
                 .display,
             TrayQuotaDisplay::Fallback {
@@ -3762,7 +4172,7 @@ mod tests {
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_two_keys, Locale::EnUs)
+            adapt_vendor_quota_locale(&v_two_keys, Locale::EnUs, 0)
                 .0
                 .display,
             TrayQuotaDisplay::Fallback {
@@ -3771,14 +4181,16 @@ mod tests {
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_failed, Locale::EnUs).0.display,
+            adapt_vendor_quota_locale(&v_failed, Locale::EnUs, 0)
+                .0
+                .display,
             TrayQuotaDisplay::Fallback {
                 text: "Error".into(),
                 warn: true
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_waiting, Locale::EnUs)
+            adapt_vendor_quota_locale(&v_waiting, Locale::EnUs, 0)
                 .0
                 .display,
             TrayQuotaDisplay::Fallback {
@@ -3787,7 +4199,7 @@ mod tests {
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_one_model, Locale::ZhCn)
+            adapt_vendor_quota_locale(&v_one_model, Locale::ZhCn, 0)
                 .0
                 .display,
             TrayQuotaDisplay::Fallback {
@@ -3796,7 +4208,7 @@ mod tests {
             }
         );
         assert_eq!(
-            adapt_vendor_quota_locale(&v_two_keys, Locale::ZhCn)
+            adapt_vendor_quota_locale(&v_two_keys, Locale::ZhCn, 0)
                 .0
                 .display,
             TrayQuotaDisplay::Fallback {
@@ -3805,13 +4217,13 @@ mod tests {
             }
         );
 
-        match adapt_vendor_quota_locale(&v_default_win, Locale::EnUs)
+        match adapt_vendor_quota_locale(&v_default_win, Locale::EnUs, 0)
             .0
             .display
         {
             TrayQuotaDisplay::Meters { items, .. } => {
                 assert_eq!(items[0].label, "Quota");
-                assert_eq!(items[0].reset_hint.as_deref(), Some("Resets 09:00"));
+                assert_eq!(items[0].reset_hint.as_deref(), Some("tonight"));
             }
             other => panic!("expected Meters, got {other:?}"),
         }
@@ -3961,9 +4373,9 @@ mod tests {
         match &heavy_en.vendors[0].display {
             TrayQuotaDisplay::Meters { items, .. } => {
                 assert_eq!(items[0].label, "5h");
-                assert_eq!(items[0].reset_hint.as_deref(), Some("in 42m"));
+                assert_eq!(items[0].reset_hint.as_deref(), Some("Resets 13:42"));
                 assert_eq!(items[1].label, "Weekly");
-                assert_eq!(items[1].reset_hint.as_deref(), Some("in 2d"));
+                assert_eq!(items[1].reset_hint.as_deref(), Some("Resets Jan 3, 09:00"));
             }
             other => panic!("expected Meters, got {other:?}"),
         }

@@ -13,6 +13,7 @@ import { ModelPicker, type ModelPickerItem, type ModelPickerProvider } from '@/c
 import { Select } from '@/components/panelui/select';
 import { Tabs } from '@/components/panelui/tabs';
 import { BrandLogo } from '../art';
+import { formatReset } from '../format';
 import { useI18n } from '../i18n';
 import type { UiAgent, UiQuota, UiSnapshot, UiVendorRow } from '../types';
 
@@ -98,23 +99,44 @@ export function Seg({
   on,
   t,
   label,
+  disabled,
 }: {
   v: string;
   opts: [string, ReactNode][];
   on: (v: string) => void;
   t?: string;
   label: string;
+  disabled?: boolean;
 }) {
   return (
     <Tabs variant="segmented" value={v} onValueChange={(x) => on(String(x))}>
       <Tabs.List aria-label={label} data-t={t}>
         {opts.map(([k, l]) => (
-          <Tabs.Trigger key={k} value={k} data-t={t ? `${t}:${k}` : undefined}>
+          <Tabs.Trigger key={k} value={k} disabled={disabled} data-t={t ? `${t}:${k}` : undefined}>
             {l}
           </Tabs.Trigger>
         ))}
       </Tabs.List>
     </Tabs>
+  );
+}
+
+/** A shade under the percentage beside it; on dark that shade needs more ink to stay readable. */
+export function ResetTime({ at, className = '' }: { at?: string | null; className?: string }) {
+  const { t, locale } = useI18n();
+  const reset = formatReset(at, t, locale);
+  if (!reset) return null;
+  return (
+    <span
+      data-t="quota-reset"
+      title={reset.left}
+      className={`text-[12px] font-normal text-muted-foreground/75 tabular-nums dark:text-muted-foreground/90 ${className}`}
+      onPointerEnter={(e) => {
+        e.currentTarget.title = formatReset(at, t, locale)?.left ?? '';
+      }}
+    >
+      {reset.text}
+    </span>
   );
 }
 
@@ -143,6 +165,7 @@ export function QuotaBar({ quota }: { quota?: UiQuota | null }) {
       <span className="block truncate text-[13px]" title={quota.text}>
         {quota.text}
       </span>
+      {pct !== null ? <ResetTime at={quota.resetsAt} className="block truncate" /> : null}
     </div>
   );
 }

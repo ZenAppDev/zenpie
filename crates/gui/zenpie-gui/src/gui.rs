@@ -1019,6 +1019,13 @@ pub fn run_window(options: crate::GuiStartOptions) {
                 tauri::window::Color(255, 255, 255, 255)
             });
 
+        // A locked screen hides the window, and WebKit would slow the timers of a scenario to a halt.
+        let win = if is_verify {
+            win.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+        } else {
+            win
+        };
+
         #[cfg(target_os = "macos")]
         let win = win
             .title_bar_style(tauri::TitleBarStyle::Overlay)

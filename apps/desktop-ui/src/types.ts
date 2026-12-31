@@ -24,6 +24,8 @@ export interface UiQuota {
   used: number | null;
   remaining: number | null;
   text: string;
+  /** When the window that `text` speaks of resets. */
+  resetsAt?: string | null;
   plan?: string | null;
   balanceText?: string | null;
   windows?: UiQuotaWindow[];

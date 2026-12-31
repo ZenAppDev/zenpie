@@ -14,6 +14,7 @@ import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { BrandLogo } from '../art';
 import { Line, Notice, Seg, Sub } from '../components/shared';
+import { installGatewayLabel, localGatewayText } from '../format';
 import { useI18n } from '../i18n';
 import type { LocalePreference, UiOtaComponentState, UiOtaPrefs, UiSnapshot } from '../types';
 
@@ -88,6 +89,7 @@ function PluginsSection({
               size="sm"
               variant="ghost"
               data-t="plugins-sync"
+              aria-label={t('settings.plugins.checkIndex')}
               loading={snapshot.indexLoading}
               disabled={Boolean(snapshot.pluginsUpdating)}
               className="-mr-2.5 text-muted-foreground"
@@ -744,6 +746,7 @@ function UpdateComponentRow({
   emptyVersionLabel,
   comp,
   primaryAction,
+  locked,
   actionTestId,
   onDownload,
   onApply,
@@ -754,6 +757,8 @@ function UpdateComponentRow({
   emptyVersionLabel?: string;
   comp?: UiOtaComponentState;
   primaryAction: boolean;
+  /** One half downloads or restarts: the host drops a second update action until it is done. */
+  locked: boolean;
   actionTestId?: string;
   onDownload: () => void;
   onApply: () => void;
@@ -822,7 +827,7 @@ function UpdateComponentRow({
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {state === 'applying' ? (
-          <Button size="sm" loading disabled data-t={actionTestId}>
+          <Button size="sm" loading disabled data-t={actionTestId} aria-label={t('settings.ota.action.applying')}>
             {t('settings.ota.action.applying')}
           </Button>
         ) : state === 'ready' ? (
@@ -830,12 +835,20 @@ function UpdateComponentRow({
             size="sm"
             variant={primaryAction ? 'default' : 'secondary'}
             data-t={actionTestId}
+            disabled={locked}
             onClick={onApply}
           >
             {t('settings.ota.action.apply')}
           </Button>
         ) : state === 'downloading' ? (
-          <Button size="sm" variant="secondary" loading disabled data-t={actionTestId}>
+          <Button
+            size="sm"
+            variant="secondary"
+            loading
+            disabled
+            data-t={actionTestId}
+            aria-label={t('settings.ota.action.downloading')}
+          >
             {t('settings.ota.action.downloading')}
           </Button>
         ) : state === 'available' ? (
@@ -843,12 +856,13 @@ function UpdateComponentRow({
             size="sm"
             variant={primaryAction ? 'default' : 'secondary'}
             data-t={actionTestId}
+            disabled={locked}
             onClick={onDownload}
           >
             {t('settings.ota.action.download')}
           </Button>
         ) : state === 'failed' ? (
-          <Button size="sm" variant="secondary" onClick={onRetry}>
+          <Button size="sm" variant="secondary" data-t={actionTestId} disabled={locked} onClick={onRetry}>
             {t('settings.ota.action.retry')}
           </Button>
         ) : state === 'checking' ? (
@@ -915,7 +929,10 @@ function GeneralSection({
     snapshot.workspace.active;
 
   const guiOta = ota.gui;
-  const gwOta = ota.gateway;
+  const gatewayMissing = localGw !== undefined && localGw.status !== 'available';
+  /** The cache, the service and its updates are the gateway's own. */
+  const serviceMissing = !isRemote && gatewayMissing;
+  const gwOta = serviceMissing ? undefined : ota.gateway;
   const guiVer = guiOta?.currentVersion || ota.currentVersion;
   const gwVer = gwOta?.currentVersion || (isRemote ? null : prefs.serviceVersion);
   const guiState = guiOta?.state ?? ota.state;
@@ -1016,31 +1033,36 @@ function GeneralSection({
             size="sm"
             variant="secondary"
             data-t="set-cli"
+            aria-label={prefs.cliInstalled ? t('settings.general.cliUninstall') : t('settings.general.cliInstall')}
             loading={prefs.cliBusy}
+            disabled={gatewayMissing && !prefs.cliInstalled}
             onClick={() => onCliInstall(!prefs.cliInstalled)}
           >
             {prefs.cliInstalled ? t('settings.general.cliUninstall') : t('settings.general.cliInstall')}
           </Button>
-          {prefs.cliPath ? <span className="font-mono text-[12px] text-muted-foreground">{prefs.cliPath}</span> : null}
+          {gatewayMissing && !prefs.cliInstalled ? (
+            <span className="text-[13px] text-muted-foreground">{t('settings.general.cliNeedsGateway')}</span>
+          ) : prefs.cliPath ? (
+            <span className="font-mono text-[12px] text-muted-foreground">{prefs.cliPath}</span>
+          ) : null}
         </Line>
-        {localGw && localGw.status !== 'available' ? (
+        {gatewayMissing ? (
           <Line n={t('settings.general.localGateway')}>
             <Button
               size="sm"
               variant="secondary"
               data-t="set-install-gateway"
+              aria-label={installGatewayLabel(localGw, t)}
               loading={localGw.status === 'installing'}
               onClick={onInstallLocalGateway}
             >
-              {localGw.status === 'installing'
-                ? t('settings.general.installing')
-                : t('settings.general.installGateway')}
+              {installGatewayLabel(localGw, t)}
             </Button>
-            {localGw.error ? (
-              <span className="text-[12px] text-destructive">{localGw.error}</span>
-            ) : (
-              <span className="text-[12px] text-muted-foreground">{t('settings.general.gatewayMissing')}</span>
-            )}
+            <span
+              className={`min-w-0 text-[13px] break-words ${localGw.status === 'install_failed' ? 'text-destructive' : 'text-muted-foreground'}`}
+            >
+              {localGatewayText(localGw, t, 'settings.general.gatewayMissing')}
+            </span>
           </Line>
         ) : null}
       </div>
@@ -1071,8 +1093,9 @@ function GeneralSection({
                 size="sm"
                 variant="ghost"
                 data-t="ota-check"
-                loading={ota.state === 'checking'}
-                disabled={ota.state === 'applying'}
+                aria-label={t('settings.ota.action.check')}
+                loading={guiState === 'checking' || gwState === 'checking'}
+                disabled={busyOta}
                 className="-mr-2.5 text-muted-foreground"
                 onClick={onOtaCheck}
               >
@@ -1089,30 +1112,34 @@ function GeneralSection({
           version={guiVer || null}
           comp={guiOta}
           primaryAction={!canUpdateBoth && guiActionable}
+          locked={busyOta}
           actionTestId={!canUpdateBoth && guiActionable ? 'ota-action' : 'ota-action-gui'}
           onDownload={() => onOtaDownload('gui')}
           onApply={() => onOtaApply('gui')}
           onRetry={onOtaCheck}
         />
-        <UpdateComponentRow
-          title={
-            isRemote
-              ? t('settings.ota.component.remoteGateway')
-              : t('settings.ota.component.localGateway')
-          }
-          version={gwVer || null}
-          emptyVersionLabel={
-            isRemote ? t('settings.ota.empty.disconnected') : t('settings.ota.empty.stopped')
-          }
-          comp={gwOta}
-          primaryAction={!canUpdateBoth && !guiActionable && gwActionable}
-          actionTestId={
-            !canUpdateBoth && !guiActionable && gwActionable ? 'ota-action' : 'ota-action-gateway'
-          }
-          onDownload={() => onOtaDownload('gateway')}
-          onApply={() => onOtaApply('gateway')}
-          onRetry={onOtaCheck}
-        />
+        {serviceMissing ? null : (
+          <UpdateComponentRow
+            title={
+              isRemote
+                ? t('settings.ota.component.remoteGateway')
+                : t('settings.ota.component.localGateway')
+            }
+            version={gwVer || null}
+            emptyVersionLabel={
+              isRemote ? t('settings.ota.empty.disconnected') : t('settings.ota.empty.stopped')
+            }
+            comp={gwOta}
+            primaryAction={!canUpdateBoth && !guiActionable && gwActionable}
+            locked={busyOta}
+            actionTestId={
+              !canUpdateBoth && !guiActionable && gwActionable ? 'ota-action' : 'ota-action-gateway'
+            }
+            onDownload={() => onOtaDownload('gateway')}
+            onApply={() => onOtaApply('gateway')}
+            onRetry={onOtaCheck}
+          />
+        )}
       </div>
       </section>
 
@@ -1121,6 +1148,7 @@ function GeneralSection({
           <Seg
             label={t('settings.ota.prefs.channel')}
             t="ota-channel"
+            disabled={busyOta}
             v={otaPrefs.channel}
             opts={[
               ['stable', t('settings.ota.prefs.channelStable')],
@@ -1187,14 +1215,17 @@ function GeneralSection({
           <FolderOpenIcon className="size-3.5" />
           {t('settings.general.openLogs')}
         </Button>
-        <Button size="sm" variant="secondary" data-t="set-cache" onClick={onClearCache}>
+        <Button size="sm" variant="secondary" data-t="set-cache" disabled={serviceMissing} onClick={onClearCache}>
           {isRemote ? t('settings.general.clearRemoteCache') : t('settings.general.clearCache')}
         </Button>
         {!isRemote ? (
-          <Button size="sm" variant="secondary" data-t="set-restart" onClick={onRestartDaemon}>
+          <Button size="sm" variant="secondary" data-t="set-restart" disabled={serviceMissing} onClick={onRestartDaemon}>
             <RotateCwIcon className="size-3.5" />
             {t('settings.general.restartDaemon')}
           </Button>
+        ) : null}
+        {serviceMissing ? (
+          <span className="text-[13px] text-muted-foreground">{t('settings.general.maintenanceNeedsGateway')}</span>
         ) : null}
       </div>
     </div>

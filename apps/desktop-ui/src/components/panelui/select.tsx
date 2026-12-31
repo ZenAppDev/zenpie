@@ -40,10 +40,11 @@
  * in a prompt.
  */
 import { Select as BaseSelect } from '@base-ui/react/select';
-import type { ComponentProps, ReactNode } from 'react';
+import { Children, type ComponentProps, type ReactNode } from 'react';
 import { tv } from 'tailwind-variants';
 import { mergeProps } from '@base-ui/react/merge-props';
 import { useRender } from '@base-ui/react/use-render';
+import { BAR_FROM_OPTIONS, ScrollArea } from '@/components/panelui/scroll-area';
 import type { ElementType as RenderElementType } from 'react';
 
 /** Draws a part as another element, or composes it with a component: `render={<a href="/" />}`. */
@@ -61,8 +62,9 @@ const selectVariants = tv({
     icon: 'flex text-muted-foreground transition-transform duration-200 group-data-popup-open/select-trigger:rotate-180 motion-reduce:transition-none',
     value: 'flex min-w-0 flex-1 items-center gap-2 truncate text-start data-placeholder:text-muted-foreground/80',
     positioner: 'z-50 outline-none',
+    // A column, so a `max-h-*` from the caller shrinks the scroller inside instead of cutting it off.
     popup: [
-      'min-w-(--anchor-width) origin-(--transform-origin) overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg outline-none',
+      'flex min-w-(--anchor-width) origin-(--transform-origin) flex-col overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg outline-none',
       'transition-[opacity,scale] duration-150 ease-out',
       'data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0',
       // Placed over the trigger, it only fades: growing from a point inside
@@ -70,7 +72,9 @@ const selectVariants = tv({
       'data-[side=none]:data-starting-style:scale-100 data-[side=none]:data-ending-style:scale-100',
       'motion-reduce:transition-none',
     ],
-    list: 'max-h-(--available-height) scroll-py-1 overflow-y-auto p-1 [scrollbar-color:var(--border)_transparent] [scrollbar-width:thin]',
+    // The room left in the window, kept apart from the popup so that a caller's `max-h-*` does not replace it.
+    scroller: 'max-h-(--available-height)',
+    list: 'scroll-py-1 p-1',
     item: [
       'flex cursor-default items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm outline-none select-none',
       'data-highlighted:bg-accent data-highlighted:text-accent-foreground',
@@ -229,7 +233,12 @@ function SelectContent({
         className={slots.positioner()}
       >
         <BaseSelect.Popup data-slot="select-content" className={slots.popup({ className })} {...props}>
-          <BaseSelect.List className={slots.list()}>{children}</BaseSelect.List>
+          <ScrollArea.Root className={slots.scroller()}>
+            <BaseSelect.List render={<ScrollArea.Viewport className={slots.list()} />}>
+              <ScrollArea.Content>{children}</ScrollArea.Content>
+            </BaseSelect.List>
+            {Children.count(children) >= BAR_FROM_OPTIONS ? <ScrollArea.Scrollbar /> : null}
+          </ScrollArea.Root>
         </BaseSelect.Popup>
       </BaseSelect.Positioner>
     </BaseSelect.Portal>

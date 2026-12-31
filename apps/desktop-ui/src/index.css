@@ -259,6 +259,7 @@
 :root[data-reduce-motion="true"] .async-reveal,
 :root[data-reduce-motion="true"] .matrix-ripple-ring { animation: none !important; opacity: 1; }
 :root[data-reduce-motion="true"] .matrix-ripple-ring { display: none; }
+:root[data-reduce-motion="true"] [data-slot="scroll-area-scrollbar"] { transition: none; }
 
 /* Smooth entrance for async fetched sections and newly installed rows */
 @keyframes async-reveal {

@@ -70,6 +70,7 @@
  */
 import { Drawer } from '@base-ui/react/drawer';
 import { ScrollArea } from '@base-ui/react/scroll-area';
+import { ScrollAreaScrollbar } from '@/components/panelui/scroll-area';
 import {
   Children,
   createContext,
@@ -176,9 +177,6 @@ const sheetVariants = tv({
     body: 'relative flex min-h-0 flex-1 flex-col',
     bodyViewport: 'min-h-0 flex-1 overscroll-contain outline-none',
     bodyContent: 'px-6 pb-2',
-    scrollbar:
-      'my-3 me-1 flex w-1.5 opacity-0 transition-opacity delay-300 data-hovering:opacity-100 data-hovering:delay-0 data-scrolling:opacity-100 data-scrolling:delay-0',
-    thumb: 'relative flex-1 rounded-full bg-foreground/20',
     footer: 'flex shrink-0 flex-col gap-2 px-6 pt-3 pb-6',
     /*
      * Slides. As a deck the viewport is a size container, so a slide can be
@@ -797,9 +795,7 @@ function SheetBody({ className, children, ...props }: SheetBodyProps) {
       <ScrollArea.Viewport className={slots.bodyViewport()}>
         {inline ? content : <Drawer.Content render={content} />}
       </ScrollArea.Viewport>
-      <ScrollArea.Scrollbar orientation="vertical" className={slots.scrollbar()}>
-        <ScrollArea.Thumb className={slots.thumb()} />
-      </ScrollArea.Scrollbar>
+      <ScrollAreaScrollbar className="my-3" />
     </ScrollArea.Root>
   );
 }
@@ -1134,9 +1130,7 @@ function SheetSlides({
             ))}
           </ScrollArea.Content>
         </ScrollArea.Viewport>
-        <ScrollArea.Scrollbar orientation="vertical" className={slots.scrollbar()}>
-          <ScrollArea.Thumb className={slots.thumb()} />
-        </ScrollArea.Scrollbar>
+        <ScrollAreaScrollbar className="my-3" />
         {(counter ?? snap) && count > 1 ? (
           <div data-slot="sheet-slides-counter" aria-hidden="true" className={slots.counter()}>
             {current + 1} / {count}

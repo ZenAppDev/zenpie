@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from 'lucide-react';
 import { Button } from '@/components/panelui/button';
 import { Switch } from '@/components/panelui/switch';
 import { AgentPic } from '../art';
@@ -13,11 +14,20 @@ import {
   useBootSleep,
   useDwellPhase,
 } from '../motion';
-import { resolveCanvasColor, spriteColorOf } from '../sprites';
-import type { DrawerState, UiAgent, UiQuota, UiSnapshot } from '../types';
+import { canonicalFaceKey, CURATED_SPRITES, resolveCanvasColor, spriteColorOf } from '../sprites';
+import type { DrawerState, UiAgent, UiNewAgent, UiQuota, UiSnapshot } from '../types';
 
 /** From here on a list is one of many: lower rows, smaller characters. */
 const MANY = 5;
+/** Detected agents shown before the rest is one press away. */
+const FIRST = 4;
+
+/** The index is sorted by id, which would hide the best-known agents behind the fold. */
+const KNOWN = Object.keys(CURATED_SPRITES);
+function rankOf(agent: UiNewAgent): number {
+  const at = KNOWN.indexOf(canonicalFaceKey(agent.canonicalId));
+  return at < 0 ? KNOWN.length : at;
+}
 
 function runRipple(canvas: HTMLCanvasElement | null, canonicalId: string, dir: 'boot' | 'sleep') {
   if (!canvas) return;
@@ -214,6 +224,141 @@ function AgentRow({
   );
 }
 
+/** Agents this machine has, before any is in use: a few at first, the rest behind one switch. */
+function FoundAgents({
+  found,
+  addingId,
+  onAdd,
+  onHide,
+}: {
+  found: UiNewAgent[];
+  addingId?: string;
+  onAdd: (id: string) => void;
+  onHide: (id: string) => void;
+}) {
+  const { t, plural } = useI18n();
+  const [open, setOpen] = useState(false);
+  const dense = found.length >= MANY;
+  const rest = found.slice(FIRST);
+
+  const row = (a: UiNewAgent) => (
+    <Unit
+      key={a.id}
+      active={addingId === a.id}
+      dense={dense}
+      pic={<AgentPic id={a.canonicalId} icon={a.icon} w={dense ? 28 : 34} s="off" stage />}
+      name={a.name}
+      sub={t('agents.detectedSub')}
+      action={
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            data-t={`hide:${a.id}`}
+            aria-label={t('agents.hideAria', { name: a.name })}
+            className="shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground"
+            onClick={() => onHide(a.id)}
+          >
+            {t('common.hide')}
+          </Button>
+          <Button
+            size="sm"
+            className="min-w-[42px] px-2.5"
+            data-t={`add:${a.id}`}
+            aria-label={t('agents.addAria', { name: a.name })}
+            onClick={() => onAdd(a.id)}
+          >
+            {t('agents.addAction')}
+          </Button>
+        </div>
+      }
+    />
+  );
+
+  return (
+    <>
+      {found.slice(0, FIRST).map(row)}
+      {rest.length > 0 ? (
+        <>
+          <button
+            type="button"
+            data-t="found-more"
+            aria-expanded={open}
+            className="unit -mx-3 min-h-[44px] w-[calc(100%+1.5rem)] border-b px-3 text-left text-muted-foreground transition-colors hover:bg-accent/45 hover:text-foreground"
+            onClick={() => setOpen((v) => !v)}
+          >
+            <span className="grid w-[56px] place-items-center">
+              <ChevronDownIcon
+                className={`size-4 transition-transform duration-150 motion-reduce:transition-none ${open ? 'rotate-180' : ''}`}
+              />
+            </span>
+            <span className="col-start-2 -col-end-1 text-[13px] font-medium tabular-nums">
+              {open
+                ? t('agents.foundFewer')
+                : plural(rest.length, { one: 'agents.foundMoreOne', other: 'agents.foundMoreOther' })}
+            </span>
+          </button>
+          {open ? rest.map(row) : null}
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/** Below the agents in use: one quiet strip that holds everything that can still be added. */
+function AddStrip({
+  found,
+  hiddenCount,
+  adding,
+  onOpen,
+}: {
+  found: UiNewAgent[];
+  hiddenCount: number;
+  adding: { id?: string } | null;
+  onOpen: (id?: string) => void;
+}) {
+  const { t } = useI18n();
+  const more = found.length - FIRST;
+  return (
+    <div data-t="add-strip" className="mt-4 flex min-h-12 items-center gap-2 rounded-xl bg-secondary/55 px-3 py-2">
+      {found.length > 0 ? (
+        <span className="mr-1 shrink-0 text-[13px] text-muted-foreground">{t('agents.available')}</span>
+      ) : null}
+      {found.slice(0, FIRST).map((a) => (
+        <button
+          key={a.id}
+          type="button"
+          data-t={`add:${a.id}`}
+          title={a.name}
+          aria-label={t('agents.addAria', { name: a.name })}
+          className={`flex h-8 min-w-0 items-center gap-1.5 rounded-full pr-2 pl-2.5 text-[13px] font-medium transition-colors ${
+            adding?.id === a.id ? 'bg-accent' : 'bg-background hover:bg-accent'
+          }`}
+          onClick={() => onOpen(a.id)}
+        >
+          <span className="shrink-0">
+            <AgentPic id={a.canonicalId} icon={a.icon} w={18} />
+          </span>
+          <span className="truncate">{a.name}</span>
+          <PlusIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        </button>
+      ))}
+      <button
+        type="button"
+        data-t="addagent"
+        className={`flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[13px] font-medium tabular-nums transition-colors hover:bg-accent hover:text-foreground ${
+          adding && !adding.id ? 'bg-accent text-foreground' : 'text-muted-foreground'
+        }`}
+        onClick={() => onOpen()}
+      >
+        {more > 0 ? t('agents.moreAndAdd', { count: more }) : t('agents.addOther')}
+        {hiddenCount > 0 ? <span className="font-normal">{t('agents.hiddenNote', { count: hiddenCount })}</span> : null}
+        <ChevronRightIcon className="size-3.5" />
+      </button>
+    </div>
+  );
+}
+
 export function AgentsPage({
   snapshot,
   drawer,
@@ -252,12 +397,15 @@ export function AgentsPage({
   const hiddenSet = new Set(hiddenAgents.map((id) => id.toLowerCase()));
   const visibleAgents = snapshot.agents.filter((a) => a.on || !hiddenSet.has(a.id.toLowerCase()));
   const allFound = snapshot.newAgents.filter((a) => a.found);
-  const found = allFound.filter((a) => !hiddenSet.has(a.id.toLowerCase()));
+  const found = allFound
+    .filter((a) => !hiddenSet.has(a.id.toLowerCase()))
+    .sort((a, b) => rankOf(a) - rankOf(b));
   const hiddenCount =
     snapshot.agents.length - visibleAgents.length + (allFound.length - found.length);
-  const dense = visibleAgents.length + found.length >= MANY;
+  const dense = visibleAgents.length >= MANY;
   const size = dense ? { on: 32, off: 28 } : { on: 38, off: 34 };
   const adding = drawer?.kind === 'new-agent' ? drawer : null;
+  const toggleAdd = (id?: string) => onOpenDrawer(adding && adding.id === id ? null : { kind: 'new-agent', id });
   const down = snapshot.service === 'stopped' || snapshot.service === 'disconnected';
   void onRestartDaemon;
 
@@ -321,52 +469,23 @@ export function AgentsPage({
 
       {snapshot.loaded && !down ? (
         <>
-          {found.map((a) => (
-            <Unit
-              key={a.id}
-              active={adding?.id === a.id}
-              dense={dense}
-              pic={<AgentPic id={a.canonicalId} icon={a.icon} w={size.off} s="off" stage />}
-              name={a.name}
-              sub={t('agents.detectedSub')}
-              action={
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    data-t={`hide:${a.id}`}
-                    aria-label={t('agents.hideAria', { name: a.name })}
-                    className="shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground"
-                    onClick={() => onHideAgent(a.id)}
-                  >
-                    {t('common.hide')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    className="min-w-[42px] px-2.5"
-                    data-t={`add:${a.id}`}
-                    onClick={() => onOpenDrawer({ kind: 'new-agent', id: a.id })}
-                  >
-                    {t('agents.addAction')}
-                  </Button>
-                </div>
-              }
-            />
-          ))}
-          <AddRow
-            t="addagent"
-            active={adding !== null && !adding.id}
-            onClick={() => onOpenDrawer(adding && !adding.id ? null : { kind: 'new-agent' })}
-          >
-            <span className="flex items-center gap-2">
-              <span>{visibleAgents.length + found.length > 0 ? t('agents.addAnother') : t('agents.add')}</span>
-              {hiddenCount > 0 ? (
-                <span className="text-[13px] font-normal text-muted-foreground tabular-nums">
-                  {t('agents.hiddenCount', { count: hiddenCount })}
+          {visibleAgents.length > 0 ? (
+            <AddStrip found={found} hiddenCount={hiddenCount} adding={adding} onOpen={toggleAdd} />
+          ) : (
+            <>
+              <FoundAgents found={found} addingId={adding?.id} onAdd={toggleAdd} onHide={onHideAgent} />
+              <AddRow t="addagent" active={adding !== null && !adding.id} onClick={() => toggleAdd()}>
+                <span className="flex items-center gap-2">
+                  <span>{found.length > 0 ? t('agents.addAnother') : t('agents.add')}</span>
+                  {hiddenCount > 0 ? (
+                    <span className="text-[13px] font-normal text-muted-foreground tabular-nums">
+                      {t('agents.hiddenCount', { count: hiddenCount })}
+                    </span>
+                  ) : null}
                 </span>
-              ) : null}
-            </span>
-          </AddRow>
+              </AddRow>
+            </>
+          )}
           {visibleAgents.length === 0 && hiddenCount === 0 ? (
             <IndexState snapshot={snapshot} what={t('agents.indexSubject')} onSyncIndex={onSyncIndex} />
           ) : null}

@@ -54,6 +54,7 @@
  */
 import { Dialog as Primitive } from '@base-ui/react/dialog';
 import { ScrollArea } from '@base-ui/react/scroll-area';
+import { ScrollAreaScrollbar } from '@/components/panelui/scroll-area';
 import {
   createContext,
   useContext,
@@ -104,9 +105,6 @@ const dialogVariants = tv({
     ],
     bodyViewport: 'min-h-0 flex-1 overscroll-contain rounded-[inherit] outline-none',
     bodyContent: 'flex flex-col gap-4',
-    scrollbar:
-      'my-2 me-1 flex w-1.5 opacity-0 transition-opacity delay-300 data-hovering:opacity-100 data-hovering:delay-0 data-scrolling:opacity-100 data-scrolling:delay-0',
-    thumb: 'relative flex-1 rounded-full bg-foreground/20',
     footer: [
       'flex shrink-0 items-center',
       // The footer sits on a tinted surface, and the secondary fill is a tint
@@ -406,9 +404,7 @@ function DialogBody({ className, children, ...props }: DialogBodyProps) {
           {children}
         </ScrollArea.Content>
       </ScrollArea.Viewport>
-      <ScrollArea.Scrollbar orientation="vertical" className={slots.scrollbar()}>
-        <ScrollArea.Thumb className={slots.thumb()} />
-      </ScrollArea.Scrollbar>
+      <ScrollAreaScrollbar className="my-2" />
     </ScrollArea.Root>
   );
 }

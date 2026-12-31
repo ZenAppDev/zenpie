@@ -65,7 +65,9 @@ pub struct QuotaWindow {
 pub struct Quota {
     /// Used share of the tightest primary window, 0 to 100.
     pub used: Option<f64>,
+    /// Speaks of the tightest primary window, and `resets_at` belongs to that same window.
     pub text: String,
+    pub resets_at: Option<String>,
     pub plan: Option<String>,
     pub balance_text: Option<String>,
     pub windows: Vec<QuotaWindow>,
@@ -872,13 +874,13 @@ fn project_quota_snapshot(quota: &ProviderQuotaSnapshot) -> Option<Quota> {
     let tightest = windows
         .iter()
         .filter(|w| !w.aside)
-        .filter_map(|w| Some((w.used?, w.name.as_str())))
+        .filter_map(|w| Some((w.used?, w)))
         .max_by(|a, b| a.0.total_cmp(&b.0));
 
     if let Some((used, window)) = tightest {
         let remaining = (100. - used).clamp(0., 100.);
         let pct = format!("{remaining:.0}");
-        let text = match window {
+        let text = match window.name.as_str() {
             "" => host_f(HostKey::VendorQuotaRemaining, &[("pct", &pct)]),
             name => host_f(
                 HostKey::VendorQuotaRemainingWindow,
@@ -888,6 +890,7 @@ fn project_quota_snapshot(quota: &ProviderQuotaSnapshot) -> Option<Quota> {
         return Some(Quota {
             used: Some(used),
             text,
+            resets_at: window.resets_at.clone(),
             plan,
             balance_text,
             windows,
@@ -897,6 +900,7 @@ fn project_quota_snapshot(quota: &ProviderQuotaSnapshot) -> Option<Quota> {
     Some(Quota {
         used: None,
         text,
+        resets_at: None,
         plan,
         balance_text,
         windows,

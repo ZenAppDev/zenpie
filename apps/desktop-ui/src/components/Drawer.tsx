@@ -1588,6 +1588,7 @@ export function DrawerHost({
             snapshot={snap}
             start={target.id}
             hiddenAgents={hiddenAgents}
+            onHideAgent={onHideAgent}
             onShowAgent={onShowAgent}
             onSyncIndex={onSyncIndex}
             onLookInto={onLookInto}

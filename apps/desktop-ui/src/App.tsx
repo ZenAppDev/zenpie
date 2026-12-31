@@ -24,7 +24,8 @@ import {
   shouldClearBackgroundWaitingAgent,
   type VendorSettingsSaveSource,
 } from './drawer-state';
-import { I18nProvider, translate, useI18n, type PlainMessageKey } from './i18n';
+import { installGatewayLabel, localGatewayText } from './format';
+import { I18nProvider, translate, useI18n, type PlainMessageKey, type TranslateFn } from './i18n';
 import { AgentsPage } from './pages/AgentsPage';
 import { LivePage } from './pages/LivePage';
 import { SettingsPage, type SettingsSection } from './pages/SettingsPage';
@@ -774,6 +775,12 @@ function DesktopShell() {
   const activeTab: TabKey = isRemote && tab === 'agents' ? 'prov' : tab;
   const activeNavItem = visibleNav.find((n) => n.key === activeTab);
   const title = translate(activeLocale, activeNavItem ? activeNavItem.labelKey : 'nav.set');
+  const t: TranslateFn = (key, ...args) => translate(activeLocale, key, ...args);
+
+  const localGateway = snapshot.workspace.localGateway;
+  const gatewayMissing = !isRemote && localGateway !== undefined && localGateway.status !== 'available';
+  /** Settings has its own row for installing the gateway. */
+  const installsBelow = gatewayMissing && activeTab === 'set' && settingsSection === 'general';
   const appVersion = snapshot.ota.gui?.currentVersion || snapshot.ota.currentVersion;
 
   const handleSelectWorkspace = useCallback(
@@ -897,35 +904,26 @@ function DesktopShell() {
         </header>
 
         <main className="flex min-h-0 flex-1 flex-col">
-          {snapshot.service === 'stopped' || snapshot.service === 'disconnected' ? (
+          {(snapshot.service === 'stopped' || snapshot.service === 'disconnected') && !installsBelow ? (
             <div className="shrink-0 px-7 pt-3">
-              {!isRemote &&
-              snapshot.workspace.localGateway &&
-              snapshot.workspace.localGateway.status !== 'available' ? (
+              {gatewayMissing ? (
                 <Notice
-                  tone="warn"
+                  tone={localGateway.status === 'install_failed' ? 'danger' : 'muted'}
                   action={
                     <Button
                       size="sm"
                       variant="secondary"
                       data-t="install-local-gateway"
-                      loading={snapshot.workspace.localGateway.status === 'installing'}
+                      aria-label={installGatewayLabel(localGateway, t)}
+                      loading={localGateway.status === 'installing'}
                       className="-my-1.5"
                       onClick={() => apply(bridge.installLocalGateway())}
                     >
-                      {snapshot.workspace.localGateway.status === 'installing'
-                        ? translate(activeLocale, 'app.gateway.installing')
-                        : translate(activeLocale, 'app.gateway.install')}
+                      {installGatewayLabel(localGateway, t)}
                     </Button>
                   }
                 >
-                  {snapshot.workspace.localGateway.status === 'install_failed'
-                    ? translate(activeLocale, 'app.gateway.installFailed', {
-                        error:
-                          snapshot.workspace.localGateway.error ??
-                          translate(activeLocale, 'app.gateway.retryHint'),
-                      })
-                    : translate(activeLocale, 'app.gateway.missing')}
+                  {localGatewayText(localGateway, t, 'app.gateway.missing')}
                 </Notice>
               ) : (
                 <Notice
@@ -982,7 +980,7 @@ function DesktopShell() {
               />
             </div>
           ) : (
-            <Scroll at={activeTab} className="min-h-0 flex-1 px-7 pb-10">
+            <Scroll at={activeTab} className="flex-1" inset="px-7 pb-10">
               {activeTab === 'agents' ? (
                 <AgentsPage
                   key={snapshot.workspace.active}
