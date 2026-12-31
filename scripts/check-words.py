@@ -6,7 +6,11 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PLACES = [('apps/desktop-ui/src', ('.ts', '.tsx')), ('crates/gui/zenpie-gui/src', ('.rs',))]
+PLACES = [
+    ('apps/desktop-ui/src', ('.ts', '.tsx')),
+    ('crates/gui/zenpie-gui/src', ('.rs',)),
+    ('crates/gui/zenpie-gui-model/src', ('.rs',)),
+]
 ZH_LOCALES_DIR = ROOT / 'locales' / 'zh-CN'
 INSTEAD = {
     '连不上': '无法连接', '取不到': '无法获取', '读不了': '无法读取', '读不出': '无法读取', '打不开': '无法打开',
@@ -15,6 +19,7 @@ INSTEAD = {
     '还没有': '尚未、暂无，或「请……」', '出错了': '请求失败', '不对"': '无效', '它': '写出名称，或省略',
     '这台电脑': '本机', '信得过': '来源可信', '用到再': '按需', '一开始就': '始终', '自己填': '自定义',
     '公仔': '界面文案不暴露内部设计隐喻', 'P50 首字': '首字延迟（P50）', '首字 TTFT': '首字延迟', '速度与首字': '生成速度',
+    '二进制': '具体服务或程序名（如「网关服务」「桌面应用」）',
 }
 TEXT = re.compile(r'"[^"\n]*"|\'[^\'\n]*\'|`[^`]*`|>[^<>{}\n]+<|^\s*[^\s/*#{}<>()=;]*[\u4e00-\u9fff][^{}<>=;]*$', re.M)
 COMMENT = re.compile(r'^\s*(//|/\*|\*|#|\{/\*)')
@@ -22,7 +27,7 @@ COMMENT = re.compile(r'^\s*(//|/\*|\*|#|\{/\*)')
 bad = []
 for place, ends in PLACES:
     for path in sorted((ROOT / place).rglob('*')):
-        if path.suffix not in ends or 'panelui' in path.parts:
+        if path.suffix not in ends or path.name.endswith('.d.ts') or 'panelui' in path.parts:
             continue
         source = path.read_text(encoding='utf-8').split('#[cfg(test)]')[0]
         for number, line in enumerate(source.splitlines(), 1):
