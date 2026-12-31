@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct Search {
-    #[deser(alias = "q")]
+    #[serde(alias = "q")]
     pub query: String,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     pub cursor: Option<String>,
     pub cache_only: bool,
@@ -22,11 +22,11 @@ pub struct Listing {
     pub title: String,
     pub description: String,
     pub streamable_http: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_slug: Option<String>,
 }
 
@@ -43,7 +43,7 @@ pub struct SearchPage {
 pub struct PreviewRequest {
     pub name: String,
     pub version: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }
 
@@ -68,7 +68,7 @@ pub struct Preview {
     pub endpoints: Vec<Endpoint>,
     pub unavailable: Vec<String>,
     pub sha256: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution: Option<String>,
 }
 

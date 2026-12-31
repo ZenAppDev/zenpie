@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::{RouteDecisionTrace, TraceHop, TraceToolCall, is_false};
 
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum UsagePurpose {
     #[default]
@@ -84,7 +84,7 @@ impl UsagePurpose {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum BillingMode {
     #[default]
@@ -144,7 +144,7 @@ impl BillingMode {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum RequestPhase {
     #[default]
@@ -176,36 +176,36 @@ impl RequestPhase {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct InFlightRequest {
     pub request_id: String,
     pub instance_id: String,
     pub kind: String,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
     pub phase: RequestPhase,
     pub started_at_ms: u64,
     pub phase_since_ms: u64,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ttft_ms: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_tool: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens_est: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_read_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct ContextBreakdownDto {
     pub tokens: u64,
     pub counted: bool,
@@ -215,7 +215,7 @@ pub struct ContextBreakdownDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct ContextPartDto {
     pub kind: String,
     pub tokens: u64,
@@ -223,7 +223,7 @@ pub struct ContextPartDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct ContextItemDto {
     pub name: String,
     pub tag: String,
@@ -232,7 +232,7 @@ pub struct ContextItemDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct PromptPieceDto {
     pub role: String,
     pub name: String,
@@ -241,7 +241,7 @@ pub struct PromptPieceDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct ContextPreviewSectionDto {
     pub kind: String,
     pub item_name: String,
@@ -250,97 +250,97 @@ pub struct ContextPreviewSectionDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct UsageStatusDto {
     pub available: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     pub schema_version: u32,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
     pub capture_prompt_preview: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct UsageSummaryQuery {
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub range: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tz_offset_mins: Option<i32>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose_tag: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub billing_mode: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct UsageTracesQuery {
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<usize>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose_tag: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub billing_mode: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status_class: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub range: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub now_ms: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub day_start_ms: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tz_offset_mins: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct UsageTimePointDto {
     pub bucket_start_ms: u64,
     pub bucket_secs: u64,
@@ -357,9 +357,9 @@ pub struct UsageTimePointDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct UsageBucketDto {
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub requests: u64,
     pub failed_requests: u64,
@@ -383,12 +383,12 @@ pub struct UsageBucketDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct UsageSummaryDto {
     pub available: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
     pub schema_version: u32,
     pub range: String,
@@ -407,23 +407,23 @@ pub struct UsageSummaryDto {
     pub cache_write_tokens: u64,
     pub cache_write_1h_tokens: u64,
     pub total_tokens: u64,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_hit_rate_pct: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_hit_ratio: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_ttft_ms: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_thinking_ms: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub p50_ttft_ms: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_latency_ms: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub p95_latency_ms: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tps: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_tokens_per_sec: Option<f64>,
     pub billed_cost_usd: f64,
     pub list_cost_usd: f64,
@@ -434,7 +434,7 @@ pub struct UsageSummaryDto {
     pub lifetime_cost_usd: f64,
     pub lifetime_billed_cost_usd: f64,
     pub lifetime_list_cost_usd: f64,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub timeseries: Vec<UsageTimePointDto>,
     pub by_purpose: BTreeMap<String, UsageBucketDto>,
     pub by_billing_mode: BTreeMap<String, UsageBucketDto>,
@@ -448,133 +448,133 @@ pub struct UsageSummaryDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct UsageTraceSummaryDto {
     pub request_id: String,
     pub instance_id: String,
     pub started_at_ms: u64,
     pub kind: String,
     pub purpose: UsagePurpose,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose_tag: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_agent: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub subagent: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key_label: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub route_name: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub route_kind: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub actual_model: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub served_model: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_plugin: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
     pub billing_mode: BillingMode,
-    #[deser(skip_serializing_if = is_false)]
+    #[serde(skip_serializing_if = "is_false")]
     pub has_images: bool,
-    #[deser(skip_serializing_if = is_false)]
+    #[serde(skip_serializing_if = "is_false")]
     pub is_compact: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream_protocol: Option<String>,
-    #[deser(skip_serializing_if = is_false)]
+    #[serde(skip_serializing_if = "is_false")]
     pub translated: bool,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub translation_warnings: Vec<String>,
     pub status: u16,
     pub total_ms: u64,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ttft_ms: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub first_text_ms: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_ms: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_tokens: Option<u64>,
-    #[deser(skip_serializing_if = is_false)]
+    #[serde(skip_serializing_if = "is_false")]
     pub reasoning_observed: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_read_tokens: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write_1h_tokens: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub asked_effort: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error_summary: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub web_search_requests: Option<u32>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub web_search_mode: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tools_offered: Option<u32>,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<TraceToolCall>,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hops: Vec<TraceHop>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<RouteDecisionTrace>,
     pub billed_cost_usd: f64,
     pub list_cost_usd: f64,
     pub cache_saved_usd: f64,
     pub estimated_cost_usd: f64,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context_breakdown: Option<ContextBreakdownDto>,
-    #[deser(skip_serializing_if = is_false)]
+    #[serde(skip_serializing_if = "is_false")]
     pub has_preview: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub has_pricing: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct TraceDetailDto {
     pub available: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
     pub found: bool,
     pub has_preview: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<UsageTraceSummaryDto>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct TracePreviewDto {
     pub available: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
     pub request_id: String,
     pub kind: String,
@@ -584,25 +584,25 @@ pub struct TracePreviewDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct FlowNodeMetricsDto {
     pub today_requests: u64,
     pub today_tokens: u64,
     pub cost_usd: f64,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct FlowMetricsDto {
     pub available: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
     pub tok_per_sec: f64,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub p50_ttft_ms: Option<u64>,
     pub requests_last_min: u64,
     pub by_agent: BTreeMap<String, FlowNodeMetricsDto>,
@@ -611,10 +611,10 @@ pub struct FlowMetricsDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct BudgetRuleStatusDto {
     pub scope: String,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     pub period: String,
     pub spent_usd: f64,
@@ -624,23 +624,23 @@ pub struct BudgetRuleStatusDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct BudgetStatusDto {
     pub available: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
     pub capability: String,
     pub include_subscription_list_cost: bool,
     pub today_spent_usd: f64,
     pub month_spent_usd: f64,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub daily_limit_usd: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub monthly_limit_usd: Option<f64>,
     pub alert_level: String,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<BudgetRuleStatusDto>,
     pub updated_at_ms: u64,
 }

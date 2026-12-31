@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::{HostPolicy, Manifest, PluginKind, Version};
 
@@ -14,16 +14,16 @@ const AUTO_UPDATE_STATE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallState {
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
     pub repository: String,
     pub installed_version: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_tag: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_sha256: Option<String>,
     pub combined_sha256: String,
-    #[deser(default)]
+    #[serde(default)]
     pub pinned: bool,
     pub origin_kind: String,
 }
@@ -33,7 +33,7 @@ fn state_path(data_dir: &Path, id: &str) -> PathBuf {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 enum AutoUpdateEntry {
     ManualReview {
         version: String,
@@ -47,9 +47,9 @@ enum AutoUpdateEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct AutoUpdateStateFile {
-    #[deser(default = auto_update_schema_version())]
+    #[serde(default = "auto_update_schema_version")]
     schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     entries: BTreeMap<String, AutoUpdateEntry>,
 }
 
@@ -293,7 +293,7 @@ pub struct Discovered {
     pub entry: RegistryEntry,
     pub installed: bool,
     pub new_in_registry: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incompatible: Option<String>,
 }
 

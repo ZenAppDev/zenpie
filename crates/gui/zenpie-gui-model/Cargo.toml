@@ -11,7 +11,7 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
-deser.workspace = true
+serde.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 zenpie-api = { workspace = true }

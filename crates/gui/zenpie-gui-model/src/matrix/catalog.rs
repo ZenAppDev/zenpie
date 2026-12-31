@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::mcp_registry as mcp;
 
 use crate::i18n::{HostKey, Locale, current_locale, host_t, host_text};
@@ -65,15 +65,15 @@ fn is_safe_http_url(raw: &str) -> bool {
 pub struct McpSourceMeta {
     pub id: String,
     pub label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub badge_label: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub preview_hint: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub optional_key_pool: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub optional_key_label: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub attribution: Option<String>,
 }
 
@@ -86,27 +86,27 @@ pub struct McpCategoryMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCategoryRule {
     pub category: String,
-    #[deser(default)]
+    #[serde(default)]
     pub keywords: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCategoryRules {
-    #[deser(default)]
+    #[serde(default)]
     pub default_category: String,
-    #[deser(default)]
+    #[serde(default)]
     pub rules: Vec<McpCategoryRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct McpAuthBadgeRules {
-    #[deser(default = default_keyless_label())]
+    #[serde(default = "default_keyless_label")]
     pub keyless_label: String,
-    #[deser(default = default_required_label())]
+    #[serde(default = "default_required_label")]
     pub required_label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub keyless_hints: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub required_hints: Vec<String>,
 }
 
@@ -131,60 +131,60 @@ impl Default for McpAuthBadgeRules {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCuratedHeaderMeta {
     pub name: String,
-    #[deser(default)]
+    #[serde(default)]
     pub description: String,
-    #[deser(default)]
+    #[serde(default)]
     pub required: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub bearer: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub console_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCuratedEntryMeta {
     pub name: String,
-    #[deser(default)]
+    #[serde(default)]
     pub title: String,
-    #[deser(default)]
+    #[serde(default)]
     pub category: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub description: String,
-    #[deser(default)]
+    #[serde(default)]
     pub url: String,
-    #[deser(default)]
+    #[serde(default)]
     pub host: String,
-    #[deser(default)]
+    #[serde(default)]
     pub keywords: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub required_key: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub optional_key_available: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub oauth_supported: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub auth_mode: String,
-    #[deser(default)]
+    #[serde(default)]
     pub auth_badge: String,
-    #[deser(default)]
+    #[serde(default)]
     pub console_url: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub headers: Vec<McpCuratedHeaderMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct McpCuratedCatalogMeta {
-    #[deser(default)]
+    #[serde(default)]
     pub schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub sources: Vec<McpSourceMeta>,
-    #[deser(default)]
+    #[serde(default)]
     pub categories: Vec<McpCategoryMeta>,
-    #[deser(default)]
+    #[serde(default)]
     pub category_rules: McpCategoryRules,
-    #[deser(default)]
+    #[serde(default)]
     pub auth_badge_rules: McpAuthBadgeRules,
-    #[deser(default)]
+    #[serde(default)]
     pub entries: Vec<McpCuratedEntryMeta>,
 }
 

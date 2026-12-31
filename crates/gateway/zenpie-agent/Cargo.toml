@@ -8,7 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-deser.workspace = true
+serde.workspace = true
 tokio.workspace = true
 toml_edit.workspace = true
 zenpie-api.workspace = true

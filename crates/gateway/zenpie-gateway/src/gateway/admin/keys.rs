@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use crate::gateway::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{
     AddPoolKeyRequest, KeySummary, NetworkZone, NewKeyRequest, NewKeyResponse, PoolKeyStatus,
     PoolStatus, UpdatePoolKeyRequest, mask_secret,
@@ -592,7 +592,7 @@ fn apply_host_pkce(value: &mut Value) -> Result<(), AdminError> {
 
 #[derive(Deserialize)]
 pub(super) struct AuthorizeReq {
-    #[deser(default)]
+    #[serde(default)]
     method: String,
 }
 
@@ -616,9 +616,9 @@ pub(super) async fn authorize(
 #[derive(Deserialize)]
 pub(super) struct FinishReq {
     auth_id: String,
-    #[deser(default)]
+    #[serde(default)]
     input: String,
-    #[deser(default)]
+    #[serde(default)]
     label: String,
 }
 

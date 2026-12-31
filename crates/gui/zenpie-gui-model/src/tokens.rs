@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 pub mod fonts;
 mod surfaces;
@@ -38,11 +38,7 @@ pub struct ShadowLayerSpec {
     pub alpha: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[deser(
-    serialize_as = deser::adapters::DisplayFromStr,
-    deserialize_as = deser::adapters::DefaultOnError<deser::adapters::DisplayFromStr>
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ThemePreset {
     #[default]
     GoogleBlue,
@@ -55,6 +51,18 @@ pub enum ThemePreset {
     OceanMist,
     TwilightViolet,
     ForestMoss,
+}
+
+impl Serialize for ThemePreset {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        zenpie_x::json::display_from_str_or_default::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ThemePreset {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        zenpie_x::json::display_from_str_or_default::deserialize(deserializer)
+    }
 }
 
 impl fmt::Display for ThemePreset {
@@ -175,7 +183,7 @@ impl ThemePreset {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum AppearanceMode {
     System,
     #[default]

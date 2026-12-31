@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use deser::Serialize;
+use serde::Serialize;
 use zenpie_host::probe::CrashGuard;
 use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, TrustLedger, Version, digest_dir, gate, scan_root,

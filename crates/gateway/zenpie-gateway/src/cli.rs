@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use deser::Serialize;
+use serde::Serialize;
 
 #[derive(Debug)]
 pub(crate) enum Command {

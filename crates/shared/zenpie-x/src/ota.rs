@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 pub use auto::{
     DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, MAX_AUTO_APPLY_FAILURES, UPDATE_PREFS_FILE,
@@ -225,7 +225,7 @@ impl fmt::Display for SemVer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[deser(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 pub enum UpdateChannel {
     #[default]
     Stable,
@@ -239,7 +239,7 @@ impl UpdateChannel {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 pub enum AssetFamily {
     Gateway,
     Gui,
@@ -450,10 +450,10 @@ pub struct ReleaseOffer {
     pub download_url: String,
     pub checksum_url: String,
     pub notes_url: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
     pub is_zip: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub is_prerelease: bool,
 }
 
@@ -476,15 +476,15 @@ pub struct PendingManifest {
     pub version: String,
     pub family: AssetFamily,
     pub entries: Vec<PendingBinary>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_bundle: Option<PendingAppBundle>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relaunch_target: Option<PathBuf>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relaunch_args: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_url: Option<String>,
 }
 
@@ -571,15 +571,15 @@ pub(crate) fn brief(msg: &str) -> String {
 #[derive(Debug, Clone, Deserialize)]
 struct GithubRelease {
     tag_name: String,
-    #[deser(default)]
+    #[serde(default)]
     draft: bool,
-    #[deser(default)]
+    #[serde(default)]
     prerelease: bool,
-    #[deser(default)]
+    #[serde(default)]
     html_url: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     body: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     assets: Vec<GithubAsset>,
 }
 
@@ -623,17 +623,17 @@ pub fn validate_download_url(
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct OtaLatestCache {
-    #[deser(default)]
+    #[serde(default)]
     schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     channel: UpdateChannel,
-    #[deser(default)]
+    #[serde(default)]
     etag: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     fetched_at: u64,
-    #[deser(default)]
+    #[serde(default)]
     body: String,
-    #[deser(default)]
+    #[serde(default)]
     not_found: bool,
 }
 

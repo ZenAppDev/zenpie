@@ -6,7 +6,7 @@ use crate::gateway::Json;
 use crate::gateway::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{
     KeyPoolSpec, NetworkZone, PeerHealth, ProviderAuthMethod, ProviderCapabilityInfo,
     ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus,
@@ -88,77 +88,77 @@ fn opt_str_field(v: &Value, key: &str) -> Option<String> {
 
 #[derive(Deserialize)]
 struct RawKeyPoolSpec {
-    #[deser(default)]
+    #[serde(default)]
     pool: String,
-    #[deser(default)]
+    #[serde(default)]
     label: String,
-    #[deser(default)]
+    #[serde(default)]
     description: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     purpose: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     optional: bool,
-    #[deser(default)]
+    #[serde(default)]
     prefixes: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     console_url: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RawProviderAuthMethod {
-    #[deser(default)]
+    #[serde(default)]
     id: String,
-    #[deser(default)]
+    #[serde(default)]
     label: String,
-    #[deser(default)]
+    #[serde(default)]
     flow: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RawProviderDescriptor {
-    #[deser(default)]
+    #[serde(default)]
     id: String,
-    #[deser(default, alias = "label")]
+    #[serde(default, alias = "label")]
     name: String,
-    #[deser(default)]
+    #[serde(default)]
     pool: String,
-    #[deser(default)]
+    #[serde(default)]
     auth: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     quota_supported: Option<bool>,
-    #[deser(default)]
+    #[serde(default)]
     quota_pool: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     protocols: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     supports_custom_instances: Option<bool>,
-    #[deser(default)]
+    #[serde(default)]
     supports_custom_endpoints: bool,
-    #[deser(default)]
+    #[serde(default)]
     default_base_url: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     kind: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     brand_label: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     short_label: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     aliases: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     region: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     plan: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     plan_label: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     key_prefixes: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     console_url: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     auth_methods: Vec<RawProviderAuthMethod>,
-    #[deser(default)]
+    #[serde(default)]
     extra_pools: Vec<RawKeyPoolSpec>,
-    #[deser(default)]
+    #[serde(default)]
     quota_exhausted_markers: Vec<String>,
 }
 
@@ -548,11 +548,11 @@ pub(super) async fn put_provider_protocol(
 
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct ProvidersQuotaQuery {
-    #[deser(default)]
+    #[serde(default)]
     configured_only: bool,
-    #[deser(default)]
+    #[serde(default)]
     force: bool,
-    #[deser(default)]
+    #[serde(default)]
     include_remotes: bool,
 }
 

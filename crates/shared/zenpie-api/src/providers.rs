@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_abi::json::Value;
 
 use crate::{default_true, is_false, one};
@@ -10,9 +10,9 @@ use crate::{default_true, is_false, one};
 pub struct AddPoolKeyRequest {
     pub label: String,
     pub secret: String,
-    #[deser(default = one())]
+    #[serde(default = "one")]
     pub weight: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub priority: u32,
 }
 
@@ -28,15 +28,15 @@ impl fmt::Debug for AddPoolKeyRequest {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct UpdatePoolKeyRequest {
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub weight: Option<u32>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<u32>,
 }
 
@@ -54,53 +54,53 @@ impl fmt::Debug for UpdatePoolKeyRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProviderAuthMethod {
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProviderDescriptorInfo {
     pub plugin_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub plugin_name: String,
     pub provider_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub name: String,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_supported: Option<bool>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_pool: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brand_label: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_label: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_label: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_prefixes: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_url: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth_methods: Vec<ProviderAuthMethod>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_pools: Vec<KeyPoolSpec>,
-    #[deser(default, skip_serializing_if = is_false)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub supports_custom_endpoints: bool,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quota_exhausted_markers: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_protocol: Option<String>,
 }
 
@@ -108,74 +108,74 @@ pub struct ProviderDescriptorInfo {
 pub struct UpdateProviderProtocolRequest {
     pub plugin_id: String,
     pub provider_id: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct KeyPoolSpec {
     pub pool: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub optional: bool,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prefixes: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProviderCapabilityInfo {
     pub plugin_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub plugin_name: String,
     pub provider_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub name: String,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_supported: Option<bool>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_pool: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protocols: Vec<String>,
-    #[deser(default, skip_serializing_if = is_false)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub supports_custom_instances: bool,
-    #[deser(default, skip_serializing_if = is_false)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub supports_custom_endpoints: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_base_url: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brand_label: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_label: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_label: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_prefixes: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_url: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth_methods: Vec<ProviderAuthMethod>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_pools: Vec<KeyPoolSpec>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quota_exhausted_markers: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_protocol: Option<String>,
 }
 
@@ -212,32 +212,32 @@ fn is_true(v: &bool) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct RouterCandidateDto {
-    #[deser(default = default_true(), skip_serializing_if = is_true)]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_images: Option<bool>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_id: Option<String>,
     pub model: String,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub protocols: Vec<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_protocol_translation: Option<bool>,
 }
 
@@ -263,24 +263,24 @@ impl Default for RouterCandidateDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterRouteDto {
-    #[deser(default = default_true(), skip_serializing_if = is_true)]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
     pub name: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u64>,
-    #[deser(default = default_router_strategy())]
+    #[serde(default = "default_router_strategy")]
     pub strategy: String,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub allow_protocol_translation: bool,
-    #[deser(default, skip_serializing_if = is_false)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub auto_discovered: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Value>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub candidates: Vec<RouterCandidateDto>,
 }
 
@@ -306,15 +306,15 @@ impl Default for RouterRouteDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct RouterConfigDto {
     pub routes: Vec<RouterRouteDto>,
     pub aliases: BTreeMap<String, String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_route: Option<String>,
-    #[deser(skip_serializing_if = BTreeSet::is_empty)]
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_direct_models: BTreeSet<String>,
-    #[deser(skip_serializing_if = is_false)]
+    #[serde(skip_serializing_if = "is_false")]
     pub auto_group_models: bool,
 }
 
@@ -326,7 +326,7 @@ impl RouterConfigDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct ProviderAuthorizeRequest {
     pub method: String,
 }
@@ -334,9 +334,9 @@ pub struct ProviderAuthorizeRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProviderFinishRequest {
     pub auth_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub input: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
 }
 
@@ -344,9 +344,9 @@ pub struct ProviderFinishRequest {
 pub struct McpServerAuthHeaderInfo {
     pub name: String,
     pub pool: String,
-    #[deser(default)]
+    #[serde(default)]
     pub bearer: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub keys: Vec<PoolKeyStatus>,
 }
 
@@ -354,39 +354,39 @@ pub struct McpServerAuthHeaderInfo {
 pub struct McpServerEnvInfo {
     pub name: String,
     pub pool: String,
-    #[deser(default)]
+    #[serde(default)]
     pub keys: Vec<PoolKeyStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct McpServerOAuthInfo {
     pub enabled: bool,
     pub signed_in: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
-    #[deser(skip_serializing_if = is_false)]
+    #[serde(skip_serializing_if = "is_false")]
     pub has_client_secret: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_port: Option<u16>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_scopes: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub signed_in_at: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
     pub has_refresh_token: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<u64>,
-    #[deser(skip_serializing_if = is_false)]
+    #[serde(skip_serializing_if = "is_false")]
     pub dead: bool,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<PoolKeyStatus>,
 }
 
@@ -394,25 +394,25 @@ pub struct McpServerOAuthInfo {
 pub struct McpServerInfo {
     pub plugin_id: String,
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub url: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub args: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub env: Vec<McpServerEnvInfo>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_pool: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub auth_headers: Vec<McpServerAuthHeaderInfo>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Value>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_slug: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<McpServerOAuthInfo>,
 }
 
@@ -433,11 +433,11 @@ impl McpServerInfo {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct McpEnvInput {
     pub name: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
 
@@ -455,13 +455,13 @@ impl fmt::Debug for McpEnvInput {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct McpAuthHeaderInput {
     pub name: String,
-    #[deser(default)]
+    #[serde(default)]
     pub bearer: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
 
@@ -478,18 +478,18 @@ impl fmt::Debug for McpAuthHeaderInput {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct McpOAuthAppInput {
     pub enabled: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
-    #[deser(skip_serializing_if = is_false)]
+    #[serde(skip_serializing_if = "is_false")]
     pub clear_client_secret: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_port: Option<u16>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scopes: Option<String>,
 }
 
@@ -508,79 +508,79 @@ impl fmt::Debug for McpOAuthAppInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AddMcpServerRequest {
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub url: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub args: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub env: Vec<McpEnvInput>,
-    #[deser(default)]
+    #[serde(default)]
     pub auth_headers: Vec<McpAuthHeaderInput>,
-    #[deser(default)]
+    #[serde(default)]
     pub agents: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<McpOAuthAppInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct UpdateMcpServerRequest {
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<Vec<McpEnvInput>>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_headers: Option<Vec<McpAuthHeaderInput>>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth: Option<McpOAuthAppInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct McpOAuthAuthorizeRequest {
     pub redirect_uri: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct McpOAuthAuthorizeResponse {
     pub status: String,
-    #[deser(default, skip_serializing_if = String::is_empty)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub plugin_id: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_id: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_uri: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_uri: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub callback_paths: Vec<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
 }
 
@@ -600,18 +600,18 @@ impl fmt::Debug for McpOAuthFinishRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct McpOAuthFinishResponse {
     pub status: String,
-    #[deser(skip_serializing_if = String::is_empty)]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub plugin_id: String,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<McpServerInfo>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
@@ -619,16 +619,16 @@ pub struct McpOAuthFinishResponse {
 pub struct McpOAuthLogoutResponse {
     pub ok: bool,
     pub id: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<McpServerInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct McpServerToolInfo {
     pub name: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[deser(default, skip_serializing_if = String::is_empty)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
 }
 
@@ -636,43 +636,43 @@ pub struct McpServerToolInfo {
 pub struct McpServerTestResult {
     pub id: String,
     pub ok: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_count: Option<usize>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<McpServerToolInfo>,
-    #[deser(default)]
+    #[serde(default)]
     pub latency_ms: u64,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ReflectedToolInfo {
     pub plugin_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub plugin_name: String,
-    #[deser(default, skip_serializing_if = String::is_empty)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub plugin_description: String,
     pub tool_id: String,
     pub name: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub description: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_label: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keywords: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<Value>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_schema: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct ReflectedToolsResponse {
     pub tools: Vec<ReflectedToolInfo>,
 }
@@ -698,37 +698,37 @@ pub struct PoolStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CustomProviderProtocolOption {
-    #[deser(default)]
+    #[serde(default)]
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CustomProviderPreset {
-    #[deser(default)]
+    #[serde(default)]
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub kind: String,
-    #[deser(default)]
+    #[serde(default)]
     pub protocols: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub base_url: String,
-    #[deser(default)]
+    #[serde(default)]
     pub builtin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CustomProviderPresetsMeta {
-    #[deser(default)]
+    #[serde(default)]
     pub builtins: Vec<CustomProviderPreset>,
-    #[deser(default)]
+    #[serde(default)]
     pub templates: Vec<CustomProviderPreset>,
-    #[deser(default)]
+    #[serde(default)]
     pub presets: Vec<CustomProviderPreset>,
-    #[deser(default)]
+    #[serde(default)]
     pub protocols: Vec<CustomProviderProtocolOption>,
 }
 

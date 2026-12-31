@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_decl::{Assignment, LoadMode, Targets};
 
 use crate::{FederationMcpService, PeerInfo, ReflectedToolInfo};
@@ -241,7 +241,7 @@ pub fn merge_tool_assignments(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum MatrixCapability {
     Mcp,
     Skills,
@@ -287,7 +287,7 @@ pub struct CapabilityPluginDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SkillOriginKind {
     Remote {
         source_label: Option<String>,
@@ -299,7 +299,7 @@ pub enum SkillOriginKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct SkillOriginMeta {
     pub origin: SkillOriginKind,
     pub display_path: String,
@@ -333,7 +333,7 @@ impl SkillOriginMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct MatrixSnapshotDto {
     pub capabilities: Vec<CapabilityPluginDto>,
     pub rows: Vec<MatrixRowDto>,

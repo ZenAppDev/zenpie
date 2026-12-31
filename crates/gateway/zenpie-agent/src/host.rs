@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_host::bus::{CallContext, SlotBus};
 use zenpie_host::discovery::{self, Staged};
 use zenpie_host::loader::Loader;
@@ -74,7 +74,7 @@ pub(super) fn io(e: impl fmt::Display) -> HostError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[deser(tag = "state", rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LocalState {
     Active,
@@ -117,23 +117,23 @@ pub struct LocalApplyOutcome {
 pub struct AgentSyncRecord {
     pub last_snapshot_id: String,
     pub last_synced_at: u64,
-    #[deser(default)]
+    #[serde(default)]
     pub managed_files_sha256: BTreeMap<String, String>,
-    #[deser(default)]
+    #[serde(default)]
     pub drift_detected: bool,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain: Vec<KeychainRecord>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_rollback: Option<LauncherRollbackRecord>,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub applied_fields: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct AgentSyncStateFile {
-    #[deser(default = sync_state_schema())]
+    #[serde(default = "sync_state_schema")]
     pub(super) schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub(super) agents: BTreeMap<String, AgentSyncRecord>,
 }
 

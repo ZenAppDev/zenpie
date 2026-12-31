@@ -1,4 +1,4 @@
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_abi::json::Value;
 
 use crate::{DeclNode, PageLayout};
@@ -12,14 +12,14 @@ pub const MAX_STATUS_ITEMS: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SelectOption {
     pub value: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[deser(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FieldKind {
     #[default]
@@ -27,33 +27,33 @@ pub enum FieldKind {
     MultilineText,
     Bool,
     Integer {
-        #[deser(default, skip_serializing_if = Option::is_none)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         min: Option<i64>,
-        #[deser(default, skip_serializing_if = Option::is_none)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         max: Option<i64>,
     },
     Number {
-        #[deser(default, skip_serializing_if = Option::is_none)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         min: Option<f64>,
-        #[deser(default, skip_serializing_if = Option::is_none)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         max: Option<f64>,
     },
     Select {
-        #[deser(default)]
+        #[serde(default)]
         options: Vec<SelectOption>,
     },
     MultiSelect {
-        #[deser(default)]
+        #[serde(default)]
         options: Vec<SelectOption>,
     },
     Secret {
-        #[deser(default)]
+        #[serde(default)]
         pool: String,
     },
     AllowHosts,
     StringList,
     JsonObject,
-    #[deser(other)]
+    #[serde(other)]
     Unknown,
 }
 
@@ -79,76 +79,76 @@ impl FieldKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct VisibleWhen {
     pub field: String,
-    #[deser(default)]
+    #[serde(default)]
     pub equals: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct FieldSpec {
     pub key: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub kind: FieldKind,
-    #[deser(default)]
+    #[serde(default)]
     pub required: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Value>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub advanced: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_when: Option<VisibleWhen>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ActionStyle {
     #[default]
     Default,
     Primary,
     Danger,
-    #[deser(other)]
+    #[serde(other)]
     Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ActionSpec {
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub style: ActionStyle,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<FieldSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigSchema {
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub fields: Vec<FieldSpec>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionSpec>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StatusTone {
     Ok,
@@ -156,43 +156,43 @@ pub enum StatusTone {
     Error,
     #[default]
     Neutral,
-    #[deser(other)]
+    #[serde(other)]
     Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct StatusItem {
     pub label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub value: String,
-    #[deser(default)]
+    #[serde(default)]
     pub tone: StatusTone,
-    #[deser(default)]
+    #[serde(default)]
     pub mono: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct StatusView {
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub tone: StatusTone,
-    #[deser(default)]
+    #[serde(default)]
     pub items: Vec<StatusItem>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PluginUiDescribe {
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<PageLayout>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<DeclNode>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_schema: Option<ConfigSchema>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionSpec>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<StatusView>,
 }

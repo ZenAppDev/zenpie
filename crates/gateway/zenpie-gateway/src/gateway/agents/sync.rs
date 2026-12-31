@@ -32,11 +32,11 @@ fn schema_v1() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, deser::Serialize, deser::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AgentSyncPoliciesFile {
-    #[deser(default = schema_v1())]
+    #[serde(default = "schema_v1")]
     schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     policies: BTreeMap<String, AgentSyncPolicy>,
 }
 

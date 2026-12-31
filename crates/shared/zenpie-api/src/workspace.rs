@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_abi::json::Value;
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct WorkspaceBootstrapDto {
     pub status: Status,
     pub plugins: Vec<PluginInfo>,
@@ -58,7 +58,7 @@ pub struct WorkspaceBootstrapDto {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct WorkspaceMonitorDto {
     pub status: Status,
     pub keypools: Vec<PoolStatus>,

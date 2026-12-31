@@ -1,5 +1,5 @@
 use axum::http::HeaderMap;
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_api::{BillingMode, ModelPricing, RouteDecisionTrace, UsagePurpose, federation_headers};
 use zenpie_core::config::GatewayConfig;
 use zenpie_host::Slot;
@@ -25,13 +25,13 @@ const REDACT_LOOKAHEAD_CHARS: usize = 256;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub(crate) struct InboundRoutingFeatures {
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) raw_session_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) first_user_hash: String,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) has_images: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) is_compact: bool,
 }
 
@@ -46,7 +46,7 @@ pub(crate) struct RouteFeatures {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PromptDigest {
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) first_user: Option<String>,
     pub(crate) last_user: String,
     pub(crate) input_chars: u32,
@@ -62,12 +62,12 @@ pub(crate) enum RouterStepReply<C> {
     },
 }
 
-pub(crate) fn parse_router_reply<C: for<'de> deser::Deserialize<'de>>(
+pub(crate) fn parse_router_reply<C: for<'de> serde::Deserialize<'de>>(
     v: Value,
 ) -> RouterStepReply<C> {
     match v {
         Value::Array(_) => RouterStepReply::Resolved {
-            candidates: zenpie_x::json::from_value_direct(v).unwrap_or_default(),
+            candidates: zenpie_x::json::from_value(v).unwrap_or_default(),
             decision: None,
         },
         Value::Object(mut map) => {
@@ -76,11 +76,11 @@ pub(crate) fn parse_router_reply<C: for<'de> deser::Deserialize<'de>>(
             }
             let candidates = map
                 .remove("candidates")
-                .and_then(|c| zenpie_x::json::from_value_direct(c).ok())
+                .and_then(|c| zenpie_x::json::from_value(c).ok())
                 .unwrap_or_default();
             let decision = map
                 .remove("decision")
-                .and_then(|d| zenpie_x::json::from_value_direct(d).ok());
+                .and_then(|d| zenpie_x::json::from_value(d).ok());
             RouterStepReply::Resolved {
                 candidates,
                 decision,
@@ -380,7 +380,7 @@ pub(crate) fn resolve_effective_pricing_json(
     };
     resolved
         .filter(|p| !p.is_empty())
-        .and_then(|p| zenpie_x::json::to_value_direct(&p).ok())
+        .and_then(|p| zenpie_x::json::to_value(&p).ok())
 }
 
 const CATALOG_PRICING_POS_TTL_SECS: u64 = 600;

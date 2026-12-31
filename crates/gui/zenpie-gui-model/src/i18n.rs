@@ -5,18 +5,26 @@ use std::str::FromStr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[deser(
-    serialize_as = deser::adapters::DisplayFromStr,
-    deserialize_as = deser::adapters::DefaultOnError<deser::adapters::DisplayFromStr>
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LocalePreference {
     #[default]
     System,
     ZhCn,
     EnUs,
+}
+
+impl Serialize for LocalePreference {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        zenpie_x::json::display_from_str_or_default::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for LocalePreference {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        zenpie_x::json::display_from_str_or_default::deserialize(deserializer)
+    }
 }
 
 impl fmt::Display for LocalePreference {

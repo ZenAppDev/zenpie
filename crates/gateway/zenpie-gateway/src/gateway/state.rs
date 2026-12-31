@@ -107,13 +107,13 @@ impl zenpie_host::wasm::HostGrants for ConfigGrants {
     }
 }
 
-#[derive(Debug, Clone, Default, deser::Serialize, deser::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct KeypoolHealthFile {
-    #[deser(default)]
+    #[serde(default)]
     schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     updated_at_ms: u64,
-    #[deser(default)]
+    #[serde(default)]
     entries: Vec<PersistedKeyHealth>,
 }
 

@@ -503,17 +503,15 @@ impl Live {
     }
 
     fn saved_kits(&self) -> Vec<Kit> {
-        let saved = self.prefs.extra.get(KITS);
-        saved
-            .map(crate::json_bridge::abi_to_serde)
-            .and_then(|v| serde_json::from_value(v).ok())
+        self.prefs
+            .extra
+            .get(KITS)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default()
     }
 
     fn write_kits(&mut self, kits: &[Kit]) -> Vec<Command> {
-        self.prefs
-            .extra
-            .insert(KITS.into(), crate::json_bridge::serde_to_abi(&json!(kits)));
+        self.prefs.extra.insert(KITS.into(), json!(kits));
         vec![Command::SaveDesktopPrefs(self.prefs.clone())]
     }
 

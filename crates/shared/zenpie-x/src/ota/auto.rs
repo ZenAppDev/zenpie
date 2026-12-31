@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use super::status::save_update_json;
 use super::{OtaError, UpdateChannel};
@@ -13,17 +13,17 @@ pub const MAX_AUTO_APPLY_FAILURES: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdatePreferences {
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub auto_check: bool,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub auto_download: bool,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub auto_apply_when_idle: bool,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub auto_update_plugins: bool,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub auto_update_skills: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub channel: UpdateChannel,
 }
 

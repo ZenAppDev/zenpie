@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 use zenpie_core::Health;
 use zenpie_core::config::UpdatePoolKey;
@@ -69,17 +69,17 @@ enum RefreshErr {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PersistedKeyKeepAlive {
     secret_sha256: String,
-    #[deser(default)]
+    #[serde(default)]
     last_refreshed_at: u64,
-    #[deser(default)]
+    #[serde(default)]
     unsupported: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct KeepAliveStateFile {
-    #[deser(default)]
+    #[serde(default)]
     schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     entries: BTreeMap<String, PersistedKeyKeepAlive>,
 }
 

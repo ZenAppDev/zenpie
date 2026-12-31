@@ -7,7 +7,7 @@ use crate::gateway::Json;
 use axum::Router;
 use axum::extract::{Path as UrlPath, State};
 use axum::routing::{get, post};
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_api::{
     AddPeerRequest, FederationCatalog, NetworkZone, PeerHealth, PeerInfo, UpdatePeerRequest,
     federation_headers, paths,

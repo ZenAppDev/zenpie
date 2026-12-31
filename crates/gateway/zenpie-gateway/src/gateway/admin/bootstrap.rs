@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::gateway::Query;
 use axum::extract::State;
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{PluginState, UsageSummaryQuery, WorkspaceBootstrapDto, WorkspaceMonitorDto};
 use zenpie_host::Slot;
 use zenpie_x::json::Value;
@@ -21,9 +21,9 @@ use crate::gateway::{
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct WorkspaceQuery {
-    #[deser(default)]
+    #[serde(default)]
     range: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     tz_offset_mins: Option<i32>,
 }
 

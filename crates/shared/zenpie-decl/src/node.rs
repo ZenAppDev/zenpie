@@ -1,16 +1,16 @@
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 pub const MAX_NODES: usize = 300;
 
 pub const MAX_DEPTH: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[deser(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DeclNode {
     Section {
         title: String,
-        #[deser(default, skip_serializing_if = Vec::is_empty)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         children: Vec<DeclNode>,
     },
     KeyValue {
@@ -19,7 +19,7 @@ pub enum DeclNode {
     },
     Table {
         columns: Vec<String>,
-        #[deser(default)]
+        #[serde(default)]
         rows: Vec<Vec<String>>,
     },
     Meter {
@@ -28,18 +28,18 @@ pub enum DeclNode {
     },
     Chart {
         title: String,
-        #[deser(default)]
+        #[serde(default)]
         points: Vec<f64>,
     },
     Form {
-        #[deser(default)]
+        #[serde(default)]
         children: Vec<DeclNode>,
     },
     Link {
         label: String,
         url: String,
     },
-    #[deser(other)]
+    #[serde(other)]
     Unknown,
 }
 

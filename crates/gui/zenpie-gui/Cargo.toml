@@ -19,7 +19,6 @@ path = "src/main.rs"
 tauri-build.workspace = true
 
 [dependencies]
-deser.workspace = true
 mimalloc.workspace = true
 resvg = { version = "0.51", default-features = false }
 serde.workspace = true

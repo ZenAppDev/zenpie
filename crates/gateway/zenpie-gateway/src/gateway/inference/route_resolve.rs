@@ -26,25 +26,25 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, deser::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 pub(super) struct RouteCandidate {
-    #[deser(default)]
+    #[serde(default)]
     pub(super) id: Option<String>,
-    #[deser(default = default_target())]
+    #[serde(default = "default_target")]
     pub(super) target: String,
-    #[deser(default, as = deser::adapters::DefaultOnNull)]
+    #[serde(default, deserialize_with = "zenpie_x::json::default_on_null")]
     pub(super) plugin: String,
-    #[deser(default, as = deser::adapters::DefaultOnNull)]
+    #[serde(default, deserialize_with = "zenpie_x::json::default_on_null")]
     pub(super) provider: String,
-    #[deser(default)]
+    #[serde(default)]
     pub(super) peer_id: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(super) model: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(super) pool: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(super) protocol: Option<String>,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub(super) allow_protocol_translation: bool,
 }
 

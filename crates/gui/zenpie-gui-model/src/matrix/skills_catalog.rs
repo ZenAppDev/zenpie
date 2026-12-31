@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::SearchHit;
 
 pub fn review_text(text: &str) -> String {
@@ -40,15 +40,15 @@ pub struct SkillTopicMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct SkillTopicRule {
     pub topic: String,
-    #[deser(default)]
+    #[serde(default)]
     pub keywords: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct SkillTopicRules {
-    #[deser(default)]
+    #[serde(default)]
     pub default_topic: String,
-    #[deser(default)]
+    #[serde(default)]
     pub rules: Vec<SkillTopicRule>,
 }
 
@@ -57,29 +57,29 @@ pub struct CuratedSkillMeta {
     pub repository: String,
     pub skill_id: String,
     pub name: String,
-    #[deser(default)]
+    #[serde(default)]
     pub topic: String,
-    #[deser(default)]
+    #[serde(default)]
     pub category: String,
-    #[deser(default)]
+    #[serde(default)]
     pub summary_zh: String,
-    #[deser(default)]
+    #[serde(default)]
     pub description: String,
-    #[deser(default)]
+    #[serde(default)]
     pub keywords: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkillsCuratedCatalogMeta {
-    #[deser(default)]
+    #[serde(default)]
     pub schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub topics: Vec<SkillTopicMeta>,
-    #[deser(default)]
+    #[serde(default)]
     pub topic_rules: SkillTopicRules,
-    #[deser(default = default_fallback_summary_template())]
+    #[serde(default = "default_fallback_summary_template")]
     pub fallback_summary_template: String,
-    #[deser(default)]
+    #[serde(default)]
     pub entries: Vec<CuratedSkillMeta>,
 }
 

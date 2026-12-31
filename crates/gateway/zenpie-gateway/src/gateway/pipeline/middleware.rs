@@ -18,9 +18,9 @@ use super::{
     parse_wire_headers,
 };
 
-#[derive(deser::Deserialize)]
+#[derive(serde::Deserialize)]
 struct ModelOnlyEnvelope<'a> {
-    #[deser(default, as = Option<deser::adapters::Borrowed>)]
+    #[serde(default, borrow)]
     model: Option<std::borrow::Cow<'a, str>>,
 }
 

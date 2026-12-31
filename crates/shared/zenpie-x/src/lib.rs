@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 static UNIQUE_STAMP_SEQ: AtomicU64 = AtomicU64::new(0);
 

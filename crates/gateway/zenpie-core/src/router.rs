@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_x::json::Value;
 
 pub use zenpie_x::protocol::{
@@ -26,33 +26,33 @@ fn default_strategy() -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteCandidateConfig {
-    #[deser(default = yes(), skip_serializing_if = is_true)]
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_images: Option<bool>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_id: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub model: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protocols: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_protocol_translation: Option<bool>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_cross_zone_fallback: Option<bool>,
 }
 
@@ -157,26 +157,26 @@ impl RouteCandidateConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteGroupConfig {
-    #[deser(default = yes(), skip_serializing_if = is_true)]
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
     pub name: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u64>,
-    #[deser(default = default_strategy())]
+    #[serde(default = "default_strategy")]
     pub strategy: String,
-    #[deser(default = yes())]
+    #[serde(default = "yes")]
     pub allow_protocol_translation: bool,
-    #[deser(default, skip_serializing_if = is_false)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub allow_cross_zone_fallback: bool,
-    #[deser(default, skip_serializing_if = is_false)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub auto_discovered: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Value>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub candidates: Vec<RouteCandidateConfig>,
 }
 
@@ -200,15 +200,15 @@ impl Default for RouteGroupConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RouterConfig {
-    #[deser(default)]
+    #[serde(default)]
     pub routes: Vec<RouteGroupConfig>,
-    #[deser(default)]
+    #[serde(default)]
     pub aliases: BTreeMap<String, String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_route: Option<String>,
-    #[deser(default, skip_serializing_if = BTreeSet::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_direct_models: BTreeSet<String>,
-    #[deser(default, skip_serializing_if = is_false)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub auto_group_models: bool,
 }
 

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_abi::json::Value;
 
 use crate::{ModelWebSearchCapability, default_true};
@@ -80,7 +80,7 @@ pub fn clamp_effort(desired: &str, supported: &[String]) -> Option<String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ProviderQuotaStatus {
     Ok,
@@ -91,56 +91,56 @@ pub enum ProviderQuotaStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct ProviderQuotaWindow {
     pub name: String,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub used: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_percent: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_resets: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
     pub aside: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct ProviderQuotaSnapshot {
-    #[deser(alias = "provider_id", skip_serializing_if = Option::is_none)]
+    #[serde(alias = "provider_id", skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub account_status: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub healthy: Option<bool>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub balance: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub top_up: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bonus: Option<f64>,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<ProviderQuotaWindow>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<Value>,
 }
 
@@ -148,25 +148,25 @@ pub struct ProviderQuotaSnapshot {
 pub struct ProviderQuotaEntry {
     pub plugin_id: String,
     pub provider_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_pool: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub status: ProviderQuotaStatus,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<ProviderQuotaSnapshot>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub latency_ms: u64,
-    #[deser(default)]
+    #[serde(default)]
     pub fetched_at: u64,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_name: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_zone: Option<crate::NetworkZone>,
 }
 
@@ -174,35 +174,35 @@ pub struct ProviderQuotaEntry {
 pub struct RefreshProviderQuotaRequest {
     pub plugin_id: String,
     pub provider_id: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct RemoteQuotaNodeStatus {
     pub node_id: String,
     pub node_name: String,
     pub zone: crate::NetworkZone,
     pub reachable: bool,
     pub fetched_at: u64,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct ProviderQuotaResponse {
     pub fetched_at: u64,
     pub entries: Vec<ProviderQuotaEntry>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_nodes: Vec<RemoteQuotaNodeStatus>,
 }
 
 pub const PROVIDER_QUOTA_TTL_SECS: u64 = 5 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ProviderModelFetchStatus {
     #[default]
@@ -213,11 +213,11 @@ pub enum ProviderModelFetchStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct ProviderModelLimit {
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<u64>,
 }
 
@@ -228,31 +228,31 @@ fn default_selection_mode_all() -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderModelItem {
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub name: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_by: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub protocols: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<ProviderModelLimit>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Value>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_api: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_apis: Vec<String>,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub enabled: bool,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_reasoning_effort: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_search: Option<ModelWebSearchCapability>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_slug: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_name: Option<String>,
 }
 
@@ -377,35 +377,35 @@ impl ProviderModelItem {
 pub struct ProviderModelsEntry {
     pub plugin_id: String,
     pub provider_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub pool: String,
-    #[deser(default)]
+    #[serde(default)]
     pub protocols: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub status: ProviderModelFetchStatus,
-    #[deser(default)]
+    #[serde(default)]
     pub models: Vec<ProviderModelItem>,
-    #[deser(default)]
+    #[serde(default)]
     pub fetched_at: u64,
-    #[deser(default)]
+    #[serde(default)]
     pub stale: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub latency_ms: u64,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<String>,
-    #[deser(default = default_selection_mode_all())]
+    #[serde(default = "default_selection_mode_all")]
     pub selection_mode: String,
-    #[deser(default)]
+    #[serde(default)]
     pub enabled_count: usize,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_protocol: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_models: Vec<String>,
 }
 
@@ -437,7 +437,7 @@ impl Default for ProviderModelsEntry {
 pub struct UpdateProviderCustomModelsRequest {
     pub plugin_id: String,
     pub provider_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub models: Vec<String>,
 }
 
@@ -445,11 +445,11 @@ pub struct UpdateProviderCustomModelsRequest {
 pub struct UpdateProviderModelsSelectionRequest {
     pub plugin_id: String,
     pub provider_id: String,
-    #[deser(default = default_selection_mode_all())]
+    #[serde(default = "default_selection_mode_all")]
     pub mode: String,
-    #[deser(default)]
+    #[serde(default)]
     pub enabled: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub disabled: Vec<String>,
 }
 
@@ -469,43 +469,43 @@ impl Default for UpdateProviderModelsSelectionRequest {
 pub struct ModelProviderOrigin {
     pub plugin: String,
     pub provider: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct InferenceModelItem {
     pub id: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub owned_by: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protocols: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub translated: bool,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<ModelProviderOrigin>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_reasoning_effort: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<ProviderModelLimit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct ModelPolicyDto {
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub global_max_context_tokens: Option<u64>,
-    #[deser(skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub per_agent_max_context_tokens: BTreeMap<String, u64>,
-    #[deser(skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub per_agent_reasoning_effort: BTreeMap<String, String>,
 }
 
@@ -638,23 +638,23 @@ impl ModelPolicyDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct ProviderModelsResponse {
     pub ttl_secs: u64,
     pub updated_at: u64,
     pub providers: Vec<ProviderModelsEntry>,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub routes_added: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct RefreshProviderModelsRequest {
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub sync_routes: bool,
 }
 
@@ -683,26 +683,26 @@ fn opt_str(obj: &zenpie_abi::json::Map<String, Value>, key: &str) -> Option<Stri
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct ModelPricingTier {
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<f64>,
-    #[deser(
+    #[serde(
         alias = "cached_input",
         alias = "input_cache_read",
-        skip_serializing_if = Option::is_none
+        skip_serializing_if = "Option::is_none"
     )]
     pub cache_read: Option<f64>,
-    #[deser(alias = "input_cache_write", skip_serializing_if = Option::is_none)]
+    #[serde(alias = "input_cache_write", skip_serializing_if = "Option::is_none")]
     pub cache_write: Option<f64>,
-    #[deser(
+    #[serde(
         alias = "input_cache_write_1h",
-        skip_serializing_if = Option::is_none
+        skip_serializing_if = "Option::is_none"
     )]
     pub cache_write_1h: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<f64>,
 }
 
@@ -733,34 +733,34 @@ impl ModelPricingTier {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct ModelPricing {
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<f64>,
-    #[deser(
+    #[serde(
         alias = "cached_input",
         alias = "input_cache_read",
-        skip_serializing_if = Option::is_none
+        skip_serializing_if = "Option::is_none"
     )]
     pub cache_read: Option<f64>,
-    #[deser(alias = "input_cache_write", skip_serializing_if = Option::is_none)]
+    #[serde(alias = "input_cache_write", skip_serializing_if = "Option::is_none")]
     pub cache_write: Option<f64>,
-    #[deser(
+    #[serde(
         alias = "input_cache_write_1h",
-        skip_serializing_if = Option::is_none
+        skip_serializing_if = "Option::is_none"
     )]
     pub cache_write_1h: Option<f64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<f64>,
-    #[deser(alias = "context_over_200k", skip_serializing_if = Option::is_none)]
+    #[serde(alias = "context_over_200k", skip_serializing_if = "Option::is_none")]
     pub over_200k: Option<Box<ModelPricingTier>>,
-    #[deser(alias = "context_over_272k", skip_serializing_if = Option::is_none)]
+    #[serde(alias = "context_over_272k", skip_serializing_if = "Option::is_none")]
     pub over_272k: Option<Box<ModelPricingTier>>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }
 
@@ -924,7 +924,7 @@ pub struct UsageCostInput<'a> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct UsageCostBreakdown {
     pub billed_usd: f64,
     pub list_usd: f64,
@@ -936,7 +936,7 @@ pub struct UsageCostBreakdown {
     pub reasoning_usd: f64,
     pub cache_saved_usd: f64,
     pub billing_mode: crate::BillingMode,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pricing_source: Option<String>,
     pub has_pricing: bool,
 }
