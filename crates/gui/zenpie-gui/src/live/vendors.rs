@@ -183,7 +183,9 @@ impl Live {
             .filter_map(|d| self.vendor_row_of(d))
             .collect();
         // A vendor added in this session stays at the end, where it was put.
-        rows.sort_by_key(|r| self.vendor_order.iter().position(|at| *at == r.at));
+        zenpie_x::sort::sort_by_key(&mut rows, |r| {
+            self.vendor_order.iter().position(|at| *at == r.at)
+        });
         rows
     }
 
@@ -412,7 +414,7 @@ impl Live {
             .chain(new.filter(|p| p.id != ANY_ADDRESS).map(Addable::Plugin))
             .collect();
         // One order, so a vendor stays where it was when its plugin starts to run.
-        all.sort_by_key(|a| {
+        zenpie_x::sort::sort_by_key(&mut all, |a| {
             let place = self.offered.iter().position(|p| p.entry.id == a.plugin());
             place.map_or(0, |n| n + 1)
         });

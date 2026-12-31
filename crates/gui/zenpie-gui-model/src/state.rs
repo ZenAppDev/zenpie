@@ -760,7 +760,7 @@ impl LiveMatrix {
                     *existing = entry;
                 } else {
                     resp.entries.push(entry);
-                    resp.entries.sort_by(|a, b| {
+                    zenpie_x::sort::sort_by(&mut resp.entries, |a, b| {
                         a.node_id
                             .is_some()
                             .cmp(&b.node_id.is_some())

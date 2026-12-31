@@ -471,20 +471,20 @@ async fn apply_matrix_rows(
     let mcp_changed = !mcp_updates.is_empty();
     if mcp_changed {
         let mut mcp_saved = Vec::with_capacity(mcp_updates.len());
-        s.mutate_config("mcp.matrix", |cfg| {
-            cfg.plugin_settings.remove("");
-            for (idx, plugin_id, item) in &mcp_updates {
-                let entry = cfg
-                    .plugin_settings
-                    .entry(plugin_id.clone())
-                    .or_default()
-                    .entry("default".into())
-                    .or_insert_with(|| json!({}));
-                let saved_item = upsert_assignment_with_tools(entry, item.clone());
-                mcp_saved.push((*idx, plugin_id.clone(), saved_item));
-            }
-            Ok(())
-        })?;
+        let mut edit = s.begin_config_edit("mcp.matrix");
+        edit.config.plugin_settings.remove("");
+        for (idx, plugin_id, item) in &mcp_updates {
+            let entry = edit
+                .config
+                .plugin_settings
+                .entry(plugin_id.clone())
+                .or_default()
+                .entry("default".into())
+                .or_insert_with(|| json!({}));
+            let saved_item = upsert_assignment_with_tools(entry, item.clone());
+            mcp_saved.push((*idx, plugin_id.clone(), saved_item));
+        }
+        edit.commit()?;
         for (idx, plugin_id, saved_item) in mcp_saved {
             saved_rows[idx] = Some(MatrixRowDto {
                 capability: MatrixCapability::Mcp,
@@ -589,17 +589,17 @@ async fn remove_entry(
     match cap {
         MatrixCapability::Mcp => {
             if let Some(mcp_id) = active_mcp_hub_id(&s) {
-                s.mutate_config("mcp.matrix_removed", |cfg| {
-                    cfg.plugin_settings.remove("");
-                    if let Some(entry) = cfg
-                        .plugin_settings
-                        .get_mut(&mcp_id)
-                        .and_then(|m| m.get_mut("default"))
-                    {
-                        remove_assignment_with_tools(entry, &entry_id);
-                    }
-                    Ok(())
-                })?;
+                let mut edit = s.begin_config_edit("mcp.matrix_removed");
+                edit.config.plugin_settings.remove("");
+                if let Some(entry) = edit
+                    .config
+                    .plugin_settings
+                    .get_mut(&mcp_id)
+                    .and_then(|m| m.get_mut("default"))
+                {
+                    remove_assignment_with_tools(entry, &entry_id);
+                }
+                edit.commit()?;
                 s.emit("mcp.changed", json!({"removed": entry_id}));
             }
         }

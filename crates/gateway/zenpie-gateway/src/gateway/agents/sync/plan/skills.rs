@@ -458,7 +458,7 @@ fn first_regular_file(dir: &Path, prefix: &str, depth: usize) -> Option<String> 
         return None;
     }
     let mut entries: Vec<_> = fs::read_dir(dir).ok()?.filter_map(Result::ok).collect();
-    entries.sort_by_key(|e| e.file_name());
+    zenpie_x::sort::sort_by_key(&mut entries, |e| e.file_name());
     for entry in entries {
         let Ok(ft) = entry.file_type() else {
             continue;

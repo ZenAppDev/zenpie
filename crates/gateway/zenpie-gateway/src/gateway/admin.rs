@@ -432,26 +432,26 @@ async fn put_settings(
         Some(active) => active.plugin_id == id,
         None => s.plugin_has_slot(&id, zenpie_host::Slot::Router),
     };
-    s.mutate_config("plugin.settings", |cfg| {
-        let is_router_payload = module == "default"
-            && is_active_router
-            && value.as_object().is_some_and(|obj| {
-                obj.contains_key("routes")
-                    || obj.contains_key("aliases")
-                    || obj.contains_key("default_route")
-                    || obj.contains_key("disabled_direct_models")
-                    || obj.contains_key("auto_group_models")
-            });
-        let parsed_router = is_router_payload.then(|| RouterConfig::from_legacy_value(&value));
-        cfg.plugin_settings
-            .entry(id.clone())
-            .or_default()
-            .insert(module.clone(), value);
-        if let Some(router_cfg) = parsed_router {
-            super::state::apply_router_config(cfg, &[id.as_str()], router_cfg)?;
-        }
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("plugin.settings");
+    let is_router_payload = module == "default"
+        && is_active_router
+        && value.as_object().is_some_and(|obj| {
+            obj.contains_key("routes")
+                || obj.contains_key("aliases")
+                || obj.contains_key("default_route")
+                || obj.contains_key("disabled_direct_models")
+                || obj.contains_key("auto_group_models")
+        });
+    let parsed_router = is_router_payload.then(|| RouterConfig::from_legacy_value(&value));
+    edit.config
+        .plugin_settings
+        .entry(id.clone())
+        .or_default()
+        .insert(module.clone(), value);
+    if let Some(router_cfg) = parsed_router {
+        super::state::apply_router_config(&mut edit.config, &[id.as_str()], router_cfg)?;
+    }
+    edit.commit()?;
     s.emit(
         "plugin.settings_changed",
         json!({"id": id, "module": module}),
@@ -615,39 +615,38 @@ mod tests {
         let gw = new_test_gateway("admin-put-settings-b3", false);
         register_test_plugin(&gw.shared, "router-basic", Slot::Router);
 
-        gw.shared
-            .mutate_config("seed", |cfg| {
-                cfg.router.routes = vec![
-                    RouteGroupConfig {
-                        name: "trusted-cross".into(),
-                        allow_cross_zone_fallback: true,
-                        candidates: vec![RouteCandidateConfig {
-                            target: Some("provider".into()),
-                            plugin: Some("p1".into()),
-                            provider: Some("prov1".into()),
-                            model: "m1".into(),
-                            allow_cross_zone_fallback: Some(true),
-                            ..Default::default()
-                        }],
+        {
+            let mut edit = gw.shared.begin_config_edit("seed");
+            edit.config.router.routes = vec![
+                RouteGroupConfig {
+                    name: "trusted-cross".into(),
+                    allow_cross_zone_fallback: true,
+                    candidates: vec![RouteCandidateConfig {
+                        target: Some("provider".into()),
+                        plugin: Some("p1".into()),
+                        provider: Some("prov1".into()),
+                        model: "m1".into(),
+                        allow_cross_zone_fallback: Some(true),
                         ..Default::default()
-                    },
-                    RouteGroupConfig {
-                        name: "strict-local".into(),
-                        allow_cross_zone_fallback: false,
-                        candidates: vec![RouteCandidateConfig {
-                            target: Some("provider".into()),
-                            plugin: Some("p1".into()),
-                            provider: Some("prov1".into()),
-                            model: "m2".into(),
-                            allow_cross_zone_fallback: None,
-                            ..Default::default()
-                        }],
+                    }],
+                    ..Default::default()
+                },
+                RouteGroupConfig {
+                    name: "strict-local".into(),
+                    allow_cross_zone_fallback: false,
+                    candidates: vec![RouteCandidateConfig {
+                        target: Some("provider".into()),
+                        plugin: Some("p1".into()),
+                        provider: Some("prov1".into()),
+                        model: "m2".into(),
+                        allow_cross_zone_fallback: None,
                         ..Default::default()
-                    },
-                ];
-                Ok(())
-            })
-            .expect("seed router");
+                    }],
+                    ..Default::default()
+                },
+            ];
+            edit.commit().expect("seed router");
+        }
 
         let payload = json!({
             "routes": [

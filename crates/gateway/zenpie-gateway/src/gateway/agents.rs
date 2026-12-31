@@ -94,7 +94,7 @@ pub(crate) fn build_agent_rows(s: &Shared) -> Vec<AgentRowDto> {
             synced,
         });
     }
-    rows.sort_by(|a, b| {
+    zenpie_x::sort::sort_by(&mut rows, |a, b| {
         a.name
             .to_ascii_lowercase()
             .cmp(&b.name.to_ascii_lowercase())
@@ -360,19 +360,22 @@ async fn set_context_cap(
             "Agent 标识不能为空",
         ));
     }
-    s.mutate_config("models.policy_updated", |cfg| {
-        match req.cap {
-            Some(v) if v > 0 => {
-                cfg.model_policy
-                    .per_agent_max_context_tokens
-                    .insert(key.clone(), v);
-            }
-            _ => {
-                cfg.model_policy.per_agent_max_context_tokens.remove(&key);
-            }
+    let mut edit = s.begin_config_edit("models.policy_updated");
+    match req.cap {
+        Some(v) if v > 0 => {
+            edit.config
+                .model_policy
+                .per_agent_max_context_tokens
+                .insert(key.clone(), v);
         }
-        Ok(())
-    })?;
+        _ => {
+            edit.config
+                .model_policy
+                .per_agent_max_context_tokens
+                .remove(&key);
+        }
+    }
+    edit.commit()?;
     s.emit("models.policy_updated", json!({"agent_id": key}));
     Ok(Json(json!({"ok": true})))
 }

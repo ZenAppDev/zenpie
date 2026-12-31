@@ -384,7 +384,7 @@ impl PluginCenter {
                 capabilities: p.capabilities,
             });
         }
-        installed.sort_by(|a, b| a.id.cmp(&b.id));
+        zenpie_x::sort::sort_by(&mut installed, |a, b| a.id.cmp(&b.id));
 
         let update_count = installed
             .iter()

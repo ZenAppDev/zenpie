@@ -40,7 +40,7 @@ pub fn settings_between(path: &str, before: &str, after: &str) -> Option<Vec<UiS
     let mut out = Vec::new();
     compare(&mut Vec::new(), &old, &new, &mut out);
     // A replaced value matters more than one that comes along, and single keys come before groups.
-    out.sort_by_key(|s: &UiSetting| {
+    zenpie_x::sort::sort_by_key(&mut out, |s: &UiSetting| {
         let rank = match (&s.before, &s.after) {
             (Some(_), Some(_)) => 0,
             (Some(_), None) => 1,

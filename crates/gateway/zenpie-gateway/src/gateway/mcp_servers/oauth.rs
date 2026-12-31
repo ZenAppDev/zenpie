@@ -464,19 +464,19 @@ pub(super) fn commit_oauth_credential_and_meta(
     let secret_json =
         zenpie_x::json::to_string(credential).map_err(|e| GatewayError::Config(e.to_string()))?;
     let master_key = s.key.clone();
-    let rotated = s.mutate_config(audit_what, |cfg| {
-        patch_server_oauth_in_config(cfg, plugin_id, server_id, next_oauth, guard)?;
-        let rotated_key = upsert_pool_secret(
-            cfg,
-            &master_key,
-            plugin_id,
-            pool,
-            Some("oauth"),
-            "oauth",
-            &secret_json,
-        )?;
-        Ok(rotated_key.into_iter().collect::<Vec<_>>())
-    })?;
+    let mut edit = s.begin_config_edit(audit_what);
+    patch_server_oauth_in_config(&mut edit.config, plugin_id, server_id, next_oauth, guard)?;
+    let rotated_key = upsert_pool_secret(
+        &mut edit.config,
+        &master_key,
+        plugin_id,
+        pool,
+        Some("oauth"),
+        "oauth",
+        &secret_json,
+    )?;
+    let rotated = rotated_key.into_iter().collect::<Vec<_>>();
+    edit.commit()?;
     s.rebuild_keypools_resetting_many(&rotated)?;
     s.emit(
         "plugin.settings_changed",
@@ -841,9 +841,9 @@ async fn oauth_logout(
     .map_err(map_action_err)?;
     map_plan_rejection(&plan)?;
 
-    s.mutate_config("mcp.oauth_logged_out", |cfg| {
-        commit_prepared_delete(cfg, &plugin_id, &settings0, &plan)
-    })?;
+    let mut edit = s.begin_config_edit("mcp.oauth_logged_out");
+    commit_prepared_delete(&mut edit.config, &plugin_id, &settings0, &plan)?;
+    edit.commit()?;
     s.rebuild_keypools()?;
     s.emit(
         "plugin.settings_changed",

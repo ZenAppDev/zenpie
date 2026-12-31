@@ -722,7 +722,7 @@ fn collect_skill_dir(
         .map_err(|e| format!("读取目录 {} 失败: {e}", dir.display()))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("遍历目录 {} 失败: {e}", dir.display()))?;
-    entries.sort_by_key(|e| e.file_name());
+    crate::sort::sort_by_key(&mut entries, |e| e.file_name());
 
     for entry in entries {
         let raw_name = entry.file_name().to_string_lossy().into_owned();
@@ -838,7 +838,9 @@ pub fn collect_skill_folder_files(
         None => (fallback_id.to_string(), String::new()),
     };
 
-    findings.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    crate::sort::sort_by(&mut findings, |a, b| {
+        (&a.path, a.line).cmp(&(&b.path, b.line))
+    });
 
     Ok(CollectedSkillFolder {
         name,

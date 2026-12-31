@@ -445,7 +445,9 @@ impl UpdateSummaryCache {
             u8::from(policy.allow_dylib_plugins)
         );
         let mut sorted = installed.to_vec();
-        sorted.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id).then(a.version.cmp(&b.version)));
+        zenpie_x::sort::sort_by(&mut sorted, |(a, _), (b, _)| {
+            a.id.cmp(&b.id).then(a.version.cmp(&b.version))
+        });
         for (m, state) in sorted {
             let slots: BTreeSet<_> = m
                 .modules
@@ -491,7 +493,7 @@ impl UpdateSummaryCache {
                 idx.revision
             );
             let mut entries: Vec<&RegistryEntry> = idx.plugins.iter().collect();
-            entries.sort_by(|a, b| a.id.cmp(&b.id));
+            zenpie_x::sort::sort_by(&mut entries, |a, b| a.id.cmp(&b.id));
             for e in entries {
                 let mut targets: Vec<&str> = e.targets.iter().map(String::as_str).collect();
                 targets.sort_unstable();
@@ -629,7 +631,7 @@ pub fn package_cache_put(
         .filter(|(k, _)| *k != &sha)
         .map(|(k, (ts, len))| (*ts, k.clone(), *len))
         .collect();
-    victims.sort_by_key(|(ts, _, _)| *ts);
+    zenpie_x::sort::sort_by_key(&mut victims, |(ts, _, _)| *ts);
     for (ts, k, len) in victims {
         if now.saturating_sub(ts) <= DEFAULT_PACKAGE_CACHE_STALE_SECS && total <= max_bytes {
             break;

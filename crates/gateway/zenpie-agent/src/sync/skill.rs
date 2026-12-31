@@ -453,7 +453,7 @@ fn walk_source_dir(
     }
     let rd = fs::read_dir(dir).map_err(|e| SyncError::Io(e.to_string()))?;
     let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
-    entries.sort_by_key(|e| e.file_name());
+    zenpie_x::sort::sort_by_key(&mut entries, |e| e.file_name());
 
     for entry in entries {
         let name_os = entry.file_name();

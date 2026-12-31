@@ -134,7 +134,7 @@ pub fn sanitize_path(raw: &str, ctx: &PathContext) -> Result<String, SyncError> 
         (!p.is_empty()).then_some((var, p))
     })
     .collect();
-    candidates.sort_by_key(|a| std::cmp::Reverse(a.1.len()));
+    crate::sort::sort_by_key(&mut candidates, |a| std::cmp::Reverse(a.1.len()));
     for (var, prefix) in candidates {
         if let Some(rest) = strip_prefix_dir(&clean, &prefix, ignore_case) {
             return Ok(if rest.is_empty() {

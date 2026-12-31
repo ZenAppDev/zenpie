@@ -290,15 +290,16 @@ impl Shared {
                     .any(|id| !cfg.pipeline.observers.iter().any(|o| &o.plugin_id == id))
         };
         if need_pipeline_sync {
-            let _ = self.mutate_config("pipeline.auto_registered", |cfg| {
+            {
+                let mut edit = self.begin_config_edit("pipeline.auto_registered");
                 for id in &active_mws {
-                    cfg.pipeline.ensure_middleware(id);
+                    edit.config.pipeline.ensure_middleware(id);
                 }
                 for id in &active_obs {
-                    cfg.pipeline.ensure_observer(id);
+                    edit.config.pipeline.ensure_observer(id);
                 }
-                Ok(())
-            });
+                let _ = edit.commit();
+            }
             self.emit("pipeline.updated", json!({"source": "auto_registered"}));
         }
 
@@ -369,18 +370,15 @@ impl Shared {
             prune_unlisted,
         );
         let pruned = if preview_pruned > 0 {
-            self.mutate_config("router.plugin_pruned", |cfg| {
-                Ok(
-                    crate::gateway::provider_models::prune_inactive_plugin_routes(
-                        cfg,
-                        router_id.as_deref(),
-                        &protected_plugins,
-                        &explicitly_removed,
-                        prune_unlisted,
-                    ),
-                )
-            })
-            .unwrap_or(0)
+            let mut edit = self.begin_config_edit("router.plugin_pruned");
+            let pruned = crate::gateway::provider_models::prune_inactive_plugin_routes(
+                &mut edit.config,
+                router_id.as_deref(),
+                &protected_plugins,
+                &explicitly_removed,
+                prune_unlisted,
+            );
+            if edit.commit().is_ok() { pruned } else { 0 }
         } else {
             0
         };
@@ -525,7 +523,7 @@ impl Shared {
                 });
             }
         }
-        out.sort_by(|a, b| a.id.cmp(&b.id));
+        zenpie_x::sort::sort_by(&mut out, |a, b| a.id.cmp(&b.id));
         out
     }
 
@@ -563,7 +561,7 @@ impl Shared {
                 candidate.sha256
             )));
         }
-        self.mutate_ledger(|ledger| {
+        self.mutate_ledger(&mut |ledger| {
             ledger.confirm(&candidate);
             true
         })?;
@@ -593,21 +591,19 @@ impl Shared {
         if !lock(&self.plugins).contains_key(id) {
             return Err(GatewayError::NotFound(format!("插件 {id}")));
         }
-        self.mutate_config(
-            if enabled {
+        {
+            let mut edit = self.begin_config_edit(if enabled {
                 "plugin.enabled"
             } else {
                 "plugin.disabled"
-            },
-            |cfg| {
-                cfg.active_plugins.retain(|p| p != id);
-                if enabled {
-                    cfg.active_plugins.push(id.to_string());
-                    cfg.active_plugins.sort();
-                }
-                Ok(())
-            },
-        )?;
+            });
+            edit.config.active_plugins.retain(|p| p != id);
+            if enabled {
+                edit.config.active_plugins.push(id.to_string());
+                edit.config.active_plugins.sort();
+            }
+            edit.commit()?;
+        }
         if enabled {
             let _ = self.guard.release(id);
         }

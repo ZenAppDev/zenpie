@@ -327,7 +327,7 @@ fn list_log_files_sorted(logs_dir: &Path) -> Vec<PathBuf> {
             Some((key, e.path()))
         })
         .collect();
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    zenpie_x::sort::sort_by(&mut keyed, |a, b| a.0.cmp(&b.0));
     keyed.into_iter().map(|(_, p)| p).collect()
 }
 

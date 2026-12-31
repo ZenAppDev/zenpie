@@ -291,7 +291,7 @@ impl LocalHost {
             sha256: staged.state.combined_sha256.clone(),
             source: staged.state.source_label(),
         };
-        self.persist_ledger(|ledger| {
+        self.persist_ledger(&mut |ledger| {
             ledger.confirm(&candidate);
             true
         })?;
@@ -328,9 +328,9 @@ impl LocalHost {
             .and_then(|b| zenpie_x::json::from_slice(&b).ok());
         let (version, _) =
             discovery::rollback(&self.plugins_dir(), &self.data_dir, id).map_err(io)?;
-        self.persist_ledger(|ledger| {
-            match trust {
-                Some(t) => ledger.restore(t),
+        self.persist_ledger(&mut |ledger| {
+            match &trust {
+                Some(t) => ledger.restore(t.clone()),
                 None => {
                     ledger.revoke(id);
                 }
@@ -391,7 +391,7 @@ impl LocalHost {
         discovery::remove_staged_meta(&self.dirs.state, id);
         cleanup_staging_dirs(&plugins_dir, id);
 
-        self.persist_ledger(|ledger| ledger.revoke(id).is_some())?;
+        self.persist_ledger(&mut |ledger| ledger.revoke(id).is_some())?;
 
         remove_dir_all_resilient(&dir).map_err(io)?;
         if let Some(rec_dir) = record_dir

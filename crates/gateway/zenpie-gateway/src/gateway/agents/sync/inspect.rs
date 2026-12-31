@@ -331,7 +331,7 @@ fn collect_skill_files_recursive(virt_prefix: &str, real_dir: &Path, out: &mut V
         return;
     };
     let mut items: Vec<_> = entries.flatten().collect();
-    items.sort_by_key(std::fs::DirEntry::file_name);
+    zenpie_x::sort::sort_by_key(&mut items, std::fs::DirEntry::file_name);
     for entry in items {
         let path = entry.path();
         let Ok(ft) = entry.file_type() else { continue };

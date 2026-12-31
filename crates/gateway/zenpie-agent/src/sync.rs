@@ -81,7 +81,7 @@ pub(super) fn read_text(real: &Path, virt: &str) -> Result<Option<String>, SyncE
 
 fn remove_empty_dirs(dirs: &[PathBuf]) {
     let mut d = dirs.to_vec();
-    d.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    zenpie_x::sort::sort_by_key(&mut d, |p| std::cmp::Reverse(p.components().count()));
     for dir in d {
         let _ = std::fs::remove_dir(dir);
     }

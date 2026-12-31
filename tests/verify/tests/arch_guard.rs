@@ -1205,15 +1205,26 @@ mod tests {
 
     // 3. IPC closure helper catches orphan Rust commands and broken TS bridge calls.
     let fake_gui = r#"
-        tauri::generate_handler![
-            ui_ready,
-            orphan_rust_cmd,
-            get_snapshot,
-            verify_capture_png,
-            $($extra),*
-        ]
+        fn dispatch_sync(cmd: &str) -> Option<()> {
+            match cmd {
+                "ui_ready" => Some(()),
+                "orphan_rust_cmd" => Some(()),
+                "get_snapshot" => Some(()),
+                _ => None,
+            }
+        }
+        fn dispatch_async(cmd: String) -> Result<(), String> {
+            match cmd.as_str() {
+                "verify_capture_png" => Ok(()),
+                _ => Err(format!("unknown command: {cmd}")),
+            }
+        }
+        .invoke_handler(tauri::generate_handler![dispatch])
     "#;
     let fake_bridge = r#"
+        async function ask<T>(command: string, args: Record<string, unknown>, otherwise: T): Promise<T> {
+          return inApp ? invoke<T>('dispatch', { cmd: command, args }) : otherwise;
+        }
         export const bridge = {
           uiReady: () => act('ui_ready'),
           broken: () => ask<void>('missing_in_rust', {}, undefined),
@@ -1224,6 +1235,7 @@ mod tests {
     assert!(gui_cmds.contains("orphan_rust_cmd"));
     assert!(!gui_cmds.contains("verify_capture_png"));
     assert!(ts_cmds.contains("missing_in_rust"));
+    assert!(!ts_cmds.contains("dispatch"));
     assert!(
         gui_cmds
             .difference(&ts_cmds)
@@ -1237,26 +1249,78 @@ mod tests {
 }
 
 fn extract_gui_registered_commands(gui_src: &str) -> BTreeSet<String> {
-    let code = strip_rust_comments_and_strings(gui_src);
-    let Some(start) = code.find("tauri::generate_handler![") else {
-        panic!("could not find `tauri::generate_handler![` in gui.rs");
-    };
-    let rest = &code[start + "tauri::generate_handler![".len()..];
-    let Some(end) = rest.find(']') else {
-        panic!("unterminated `tauri::generate_handler![` block");
-    };
-    rest[..end]
-        .split(',')
-        .map(str::trim)
-        .filter(|tok| {
-            !tok.is_empty()
-                && !tok.starts_with('$')
-                && !tok.starts_with("verify_")
-                && *tok != "get_snapshot"
-                && tok.bytes().all(is_ident_byte)
-        })
-        .map(str::to_string)
-        .collect()
+    let code = strip_rust_lexical(gui_src, true);
+    assert!(
+        code.contains("tauri::generate_handler![dispatch]"),
+        "gui.rs must register the single `dispatch` command"
+    );
+    let mut out = BTreeSet::new();
+    for header in ["fn dispatch_sync", "fn dispatch_async"] {
+        let start = code
+            .find(header)
+            .unwrap_or_else(|| panic!("could not find `{header}` in gui.rs"));
+        let rest = &code[start..];
+        let open = rest
+            .find('{')
+            .unwrap_or_else(|| panic!("missing body for `{header}` in gui.rs"));
+        let bytes = rest.as_bytes();
+        let mut depth = 0usize;
+        let mut close = None;
+        let mut i = open;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        if bytes[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                }
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        close = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let end = close.unwrap_or_else(|| panic!("unterminated body for `{header}` in gui.rs"));
+        let body = &rest[open..=end];
+        let body_bytes = body.as_bytes();
+        let mut k = 0;
+        while k < body_bytes.len() {
+            if body_bytes[k] != b'"' {
+                k += 1;
+                continue;
+            }
+            let str_start = k + 1;
+            let mut j = str_start;
+            while j < body_bytes.len() && body_bytes[j] != b'"' {
+                if body_bytes[j] == b'\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            let content = &body[str_start..j.min(body.len())];
+            let after = skip_ws(body_bytes, j + 1);
+            if body[after..].starts_with("=>")
+                && !content.is_empty()
+                && content.bytes().all(is_ident_byte)
+                && !content.starts_with("verify_")
+                && content != "get_snapshot"
+            {
+                out.insert(content.to_string());
+            }
+            k = j + 1;
+        }
+    }
+    out
 }
 
 fn extract_bridge_commands(bridge_src: &str) -> BTreeSet<String> {
@@ -1301,7 +1365,7 @@ fn extract_bridge_commands(bridge_src: &str) -> BTreeSet<String> {
             }
             if bytes.get(j) == Some(&quote) {
                 let cmd = &bridge_src[str_start..j];
-                if !cmd.is_empty() && cmd.bytes().all(is_ident_byte) {
+                if !cmd.is_empty() && cmd.bytes().all(is_ident_byte) && cmd != "dispatch" {
                     out.insert(cmd.to_string());
                 }
             }

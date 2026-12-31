@@ -366,13 +366,15 @@ impl Shared {
                 .map(|(other_id, _)| other_id.clone())
                 .collect()
         };
-        self.mutate_config("plugin.exclusive_switch", |cfg| {
-            cfg.active_plugins
+        {
+            let mut edit = self.begin_config_edit("plugin.exclusive_switch");
+            edit.config
+                .active_plugins
                 .retain(|p| p != id && !displaced.iter().any(|d| d == p));
-            cfg.active_plugins.push(id.to_string());
-            cfg.active_plugins.sort();
-            Ok(())
-        })?;
+            edit.config.active_plugins.push(id.to_string());
+            edit.config.active_plugins.sort();
+            edit.commit()?;
+        }
         let _ = self.guard.release(id);
         let _ = self.guard.release(id);
         self.refresh_plugins().await?;
@@ -457,14 +459,18 @@ impl Shared {
             || cfg_snapshot.granted_hosts.contains_key(id)
             || cfg_snapshot.plugin_settings.contains_key(id);
         if has_config_refs {
-            self.mutate_config("plugin.removed", |cfg| {
-                cfg.active_plugins.retain(|p| p != id);
-                cfg.pipeline.middlewares.retain(|m| m.plugin_id != id);
-                cfg.pipeline.observers.retain(|o| o.plugin_id != id);
-                cfg.granted_hosts.remove(id);
-                cfg.plugin_settings.remove(id);
-                Ok(())
-            })?;
+            {
+                let mut edit = self.begin_config_edit("plugin.removed");
+                edit.config.active_plugins.retain(|p| p != id);
+                edit.config
+                    .pipeline
+                    .middlewares
+                    .retain(|m| m.plugin_id != id);
+                edit.config.pipeline.observers.retain(|o| o.plugin_id != id);
+                edit.config.granted_hosts.remove(id);
+                edit.config.plugin_settings.remove(id);
+                edit.commit()?;
+            }
         }
         self.loader.deactivate(id).await;
         let staged = lock(&self.staged).remove(id);
@@ -475,7 +481,7 @@ impl Shared {
         }
         discovery::remove_staged_meta(&self.dirs.state, id);
         cleanup_staging_dirs(&plugins_dir, id);
-        self.mutate_ledger(|ledger| ledger.revoke(id).is_some())?;
+        self.mutate_ledger(&mut |ledger| ledger.revoke(id).is_some())?;
         let _ = self.guard.release(id);
         remove_dir_all_resilient(&dir).map_err(de)?;
         if let Some(rec_dir) = record_dir
@@ -536,7 +542,7 @@ impl Shared {
             sha256: staged.state.combined_sha256.clone(),
             source: staged.state.source_label(),
         };
-        self.mutate_ledger(|ledger| {
+        self.mutate_ledger(&mut |ledger| {
             ledger.confirm(&candidate);
             true
         })?;
@@ -554,12 +560,13 @@ impl Shared {
                 }),
             };
         if should_enable {
-            self.mutate_config("plugin.auto_enable", |cfg| {
-                if !cfg.active_plugins.iter().any(|p| p == id) {
-                    cfg.active_plugins.push(id.to_string());
+            {
+                let mut edit = self.begin_config_edit("plugin.auto_enable");
+                if !edit.config.active_plugins.iter().any(|p| p == id) {
+                    edit.config.active_plugins.push(id.to_string());
                 }
-                Ok(())
-            })?;
+                edit.commit()?;
+            }
         }
         let _ = self.guard.release(id);
         let _ = self.guard.release(id);
@@ -598,9 +605,9 @@ impl Shared {
             .and_then(|b| zenpie_x::json::from_slice(&b).ok());
         let (version, _) =
             discovery::rollback(&self.dirs.plugins(), &self.dirs.data, id).map_err(de)?;
-        self.mutate_ledger(|ledger| {
-            match trust {
-                Some(t) => ledger.restore(t),
+        self.mutate_ledger(&mut |ledger| {
+            match &trust {
+                Some(t) => ledger.restore(t.clone()),
                 None => {
                     ledger.revoke(id);
                 }

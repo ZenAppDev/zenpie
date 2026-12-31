@@ -360,7 +360,7 @@ impl PluginDetailIndex {
             .iter()
             .filter_map(|v| Some((v.version.parse::<crate::Version>().ok()?, v)))
             .collect();
-        parsed.sort_by(|(a, _), (b, _)| b.cmp(a));
+        zenpie_x::sort::sort_by(&mut parsed, |(a, _), (b, _)| b.cmp(a));
         parsed
             .into_iter()
             .find(|(_, v)| release_compatibility(v, host_version, policy).is_ok())

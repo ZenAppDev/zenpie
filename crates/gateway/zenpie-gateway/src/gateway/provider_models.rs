@@ -433,12 +433,18 @@ pub(crate) async fn refresh_models(
             active_router.as_deref(),
             &newly_discovered,
         ) > 0
-            && let Err(e) = s.mutate_config("provider.models_initial_allowlist", |cfg| {
-                apply_initial_catalog_policy(cfg, active_router.as_deref(), &newly_discovered);
-                Ok(())
-            })
         {
-            tracing::warn!(error = %e, "写入首次发现供应商默认 allowlist 失败");
+            {
+                let mut edit = s.begin_config_edit("provider.models_initial_allowlist");
+                apply_initial_catalog_policy(
+                    &mut edit.config,
+                    active_router.as_deref(),
+                    &newly_discovered,
+                );
+                if let Err(e) = edit.commit() {
+                    tracing::warn!(error = %e, "写入首次发现供应商默认 allowlist 失败");
+                }
+            }
         }
     }
 
@@ -632,13 +638,13 @@ async fn update_provider_models_selection(
     .normalized();
     let active_plugins = active_provider_plugins(&s);
     let active_router = s.bus.active(Slot::Router).map(|a| a.plugin_id);
-    s.mutate_config("provider.models_selection_updated", |cfg| {
-        cfg.set_model_selection(&plugin_id, &provider_id, selection.clone());
-        if let Some(router_id) = active_router.as_deref() {
-            sync_routes_with_router_for_plugins(cfg, Some(router_id), &active_plugins);
-        }
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("provider.models_selection_updated");
+    edit.config
+        .set_model_selection(&plugin_id, &provider_id, selection.clone());
+    if let Some(router_id) = active_router.as_deref() {
+        sync_routes_with_router_for_plugins(&mut edit.config, Some(router_id), &active_plugins);
+    }
+    edit.commit()?;
     let snap = s.provider_models.snapshot_for_active_plugins(
         now_unix_secs(),
         &s.config(),
@@ -715,7 +721,9 @@ async fn update_provider_custom_models(
     }
     let active_plugins = active_provider_plugins(&s);
     let active_router = s.bus.active(Slot::Router).map(|a| a.plugin_id);
-    s.mutate_config("provider.custom_models_updated", |cfg| {
+    let mut edit = s.begin_config_edit("provider.custom_models_updated");
+    {
+        let cfg = &mut edit.config;
         cfg.set_provider_custom_models(&plugin_id, &provider_id, next_custom.clone());
         if !added_custom.is_empty() && cfg.has_model_selection(&plugin_id, &provider_id) {
             let mut sel = cfg.model_selection(&plugin_id, &provider_id);
@@ -732,8 +740,8 @@ async fn update_provider_custom_models(
         if let Some(router_id) = active_router.as_deref() {
             sync_routes_with_router_for_plugins(cfg, Some(router_id), &active_plugins);
         }
-        Ok(())
-    })?;
+    }
+    edit.commit()?;
     s.provider_models.apply_custom_models(
         &plugin_id,
         &provider_id,

@@ -311,11 +311,14 @@ impl Live {
         };
         let id = agent.plugin_id.clone();
         let mut commands = self.set_rows(plugin_id, false, |at| at.kind == kind);
-        commands.extend(self.change(&id, |p| match kind {
-            Kind::Rules => p.sync_rules = true,
-            Kind::Skill => p.sync_skills = true,
-            Kind::Mcp => p.sync_mcp = true,
-        }));
+        if let Some(mut policy) = self.prepare_change(&id) {
+            match kind {
+                Kind::Rules => policy.sync_rules = true,
+                Kind::Skill => policy.sync_skills = true,
+                Kind::Mcp => policy.sync_mcp = true,
+            }
+            commands.extend(self.apply_policy(&id, policy));
+        }
         commands
     }
 
@@ -355,8 +358,11 @@ impl Live {
         for kind in kinds {
             if on {
                 commands.extend(self.open(kind, plugin_id));
-            } else if kind == Kind::Rules {
-                commands.extend(self.change(plugin_id, |p| p.sync_rules = false));
+            } else if kind == Kind::Rules
+                && let Some(mut policy) = self.prepare_change(plugin_id)
+            {
+                policy.sync_rules = false;
+                commands.extend(self.apply_policy(plugin_id, policy));
             }
             commands.extend(self.set_rows(plugin_id, on, |at| at.kind == kind && all.contains(at)));
         }

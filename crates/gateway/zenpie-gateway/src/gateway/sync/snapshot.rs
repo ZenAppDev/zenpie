@@ -202,7 +202,7 @@ pub(crate) fn export_gateway_snapshot_with_pending(
             desired.push(json!({"id": id, "version": "", "source": "", "active": true}));
         }
     }
-    desired.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    zenpie_x::sort::sort_by(&mut desired, |a, b| a["id"].as_str().cmp(&b["id"].as_str()));
 
     let mut agent_active: BTreeSet<String> =
         match fs::read_to_string(s.dirs.data.join("agent-active.json")) {
@@ -514,188 +514,199 @@ pub(crate) async fn import_gateway_snapshot(
             router_slot_pids.insert(pid.clone());
         }
     }
-    s.mutate_config("sync.imported", |cfg| {
-        if let Some(v) = &router_val {
-            merge_plugin_settings(cfg, v.get("settings"), None);
-            let mut router_pids: Vec<String> = Vec::new();
-            if let Some(pid) = &active_router_pid {
-                router_pids.push(pid.clone());
-            }
-            for pid in v
-                .get("settings")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flatten()
-                .map(|(k, _)| k)
-            {
-                if !router_pids.iter().any(|existing| existing == pid) {
+    {
+        let mut edit = s.begin_config_edit("sync.imported");
+        let applied: Result<(), GatewayError> = (|| {
+            let cfg = &mut edit.config;
+            if let Some(v) = &router_val {
+                merge_plugin_settings(cfg, v.get("settings"), None);
+                let mut router_pids: Vec<String> = Vec::new();
+                if let Some(pid) = &active_router_pid {
                     router_pids.push(pid.clone());
                 }
-            }
-            if let Some(rec) = &parsed_router {
-                let pid_refs: Vec<&str> = router_pids.iter().map(String::as_str).collect();
-                crate::gateway::state::apply_router_config(cfg, &pid_refs, rec.clone())?;
-            } else if let Some(settings_obj) = v.get("settings").and_then(Value::as_object) {
-                for (pid, mods) in settings_obj {
-                    if let Some(def) = mods.get("default")
-                        && def.as_object().is_some_and(|obj| {
-                            obj.contains_key("routes")
-                                || obj.contains_key("aliases")
-                                || obj.contains_key("default_route")
-                                || obj.contains_key("disabled_direct_models")
-                                || obj.contains_key("auto_group_models")
-                        })
-                    {
-                        let parsed = RouterConfig::from_legacy_value(def);
-                        crate::gateway::state::apply_router_config(cfg, &[pid.as_str()], parsed)?;
+                for pid in v
+                    .get("settings")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, _)| k)
+                {
+                    if !router_pids.iter().any(|existing| existing == pid) {
+                        router_pids.push(pid.clone());
                     }
                 }
-            }
-            if let Some(Ok(parsed)) = v
-                .get("zone_profiles")
-                .map(|z| zenpie_x::json::from_value::<Vec<ZoneProfileRecord>>(z.clone()))
-            {
-                cfg.zone_profiles = parsed;
-            }
-            applied_files.push("gateway/router.json".into());
-        }
-        if policy_val.is_some() {
-            if let Some(mp) = &parsed_model_policy {
-                cfg.model_policy = mp.clone();
-            }
-            if let Some(ws) = parsed_ws_mode {
-                cfg.web_search_mode = ws;
-            }
-            if let Some(pws) = &parsed_provider_ws {
-                cfg.provider_web_search_modes = pws.clone();
-            }
-            applied_files.push("gateway/policy.json".into());
-        }
-        for (doc, file) in [
-            (&mcp_val, "gateway/mcp.json"),
-            (&pipeline_val, "gateway/pipeline.json"),
-            (&protocol_val, "gateway/protocol.json"),
-        ] {
-            if let Some(v) = doc {
-                merge_plugin_settings(cfg, v.get("settings"), Some(&router_slot_pids));
-                applied_files.push(file.into());
-            }
-        }
-        if let Some(rec) = &parsed_pipeline {
-            cfg.pipeline = rec.clone();
-        }
-        if let Some(rec) = &parsed_protocol {
-            cfg.protocol = rec.clone();
-        }
-        if let Some(v) = &providers_val {
-            merge_plugin_settings(cfg, v.get("settings"), Some(&router_slot_pids));
-            if let Some(vis) = &parsed_vis {
-                cfg.model_visibility = vis.clone();
-            }
-            if let Some(gh_val) = v.get("granted_hosts").filter(|g| !g.is_null()) {
-                let Some(gh_obj) = gh_val.as_object() else {
-                    return Err(GatewayError::Invalid(
-                        "gateway/providers.json 中 granted_hosts 必须是 JSON 对象".into(),
-                    ));
-                };
-                for (pid, arr) in gh_obj {
-                    if pid.trim().is_empty() {
-                        return Err(GatewayError::Invalid(
-                            "gateway/providers.json 中 granted_hosts 存在空的插件 ID".into(),
-                        ));
+                if let Some(rec) = &parsed_router {
+                    let pid_refs: Vec<&str> = router_pids.iter().map(String::as_str).collect();
+                    crate::gateway::state::apply_router_config(cfg, &pid_refs, rec.clone())?;
+                } else if let Some(settings_obj) = v.get("settings").and_then(Value::as_object) {
+                    for (pid, mods) in settings_obj {
+                        if let Some(def) = mods.get("default")
+                            && def.as_object().is_some_and(|obj| {
+                                obj.contains_key("routes")
+                                    || obj.contains_key("aliases")
+                                    || obj.contains_key("default_route")
+                                    || obj.contains_key("disabled_direct_models")
+                                    || obj.contains_key("auto_group_models")
+                            })
+                        {
+                            let parsed = RouterConfig::from_legacy_value(def);
+                            crate::gateway::state::apply_router_config(
+                                cfg,
+                                &[pid.as_str()],
+                                parsed,
+                            )?;
+                        }
                     }
-                    let Some(items) = arr.as_array() else {
-                        return Err(GatewayError::Invalid(format!(
-                            "gateway/providers.json 中 granted_hosts.{pid} 必须是数组"
-                        )));
+                }
+                if let Some(Ok(parsed)) = v
+                    .get("zone_profiles")
+                    .map(|z| zenpie_x::json::from_value::<Vec<ZoneProfileRecord>>(z.clone()))
+                {
+                    cfg.zone_profiles = parsed;
+                }
+                applied_files.push("gateway/router.json".into());
+            }
+            if policy_val.is_some() {
+                if let Some(mp) = &parsed_model_policy {
+                    cfg.model_policy = mp.clone();
+                }
+                if let Some(ws) = parsed_ws_mode {
+                    cfg.web_search_mode = ws;
+                }
+                if let Some(pws) = &parsed_provider_ws {
+                    cfg.provider_web_search_modes = pws.clone();
+                }
+                applied_files.push("gateway/policy.json".into());
+            }
+            for (doc, file) in [
+                (&mcp_val, "gateway/mcp.json"),
+                (&pipeline_val, "gateway/pipeline.json"),
+                (&protocol_val, "gateway/protocol.json"),
+            ] {
+                if let Some(v) = doc {
+                    merge_plugin_settings(cfg, v.get("settings"), Some(&router_slot_pids));
+                    applied_files.push(file.into());
+                }
+            }
+            if let Some(rec) = &parsed_pipeline {
+                cfg.pipeline = rec.clone();
+            }
+            if let Some(rec) = &parsed_protocol {
+                cfg.protocol = rec.clone();
+            }
+            if let Some(v) = &providers_val {
+                merge_plugin_settings(cfg, v.get("settings"), Some(&router_slot_pids));
+                if let Some(vis) = &parsed_vis {
+                    cfg.model_visibility = vis.clone();
+                }
+                if let Some(gh_val) = v.get("granted_hosts").filter(|g| !g.is_null()) {
+                    let Some(gh_obj) = gh_val.as_object() else {
+                        return Err(GatewayError::Invalid(
+                            "gateway/providers.json 中 granted_hosts 必须是 JSON 对象".into(),
+                        ));
                     };
-                    let mut list = Vec::with_capacity(items.len());
-                    for item in items {
-                        let Some(host) = item.as_str() else {
+                    for (pid, arr) in gh_obj {
+                        if pid.trim().is_empty() {
+                            return Err(GatewayError::Invalid(
+                                "gateway/providers.json 中 granted_hosts 存在空的插件 ID".into(),
+                            ));
+                        }
+                        let Some(items) = arr.as_array() else {
                             return Err(GatewayError::Invalid(format!(
-                                "gateway/providers.json 中 granted_hosts.{pid} 必须全部为字符串"
+                                "gateway/providers.json 中 granted_hosts.{pid} 必须是数组"
                             )));
                         };
-                        list.push(host.to_string());
+                        let mut list = Vec::with_capacity(items.len());
+                        for item in items {
+                            let Some(host) = item.as_str() else {
+                                return Err(GatewayError::Invalid(format!(
+                                    "gateway/providers.json 中 granted_hosts.{pid} 必须全部为字符串"
+                                )));
+                            };
+                            list.push(host.to_string());
+                        }
+                        crate::gateway::state::set_granted_hosts(cfg, pid, &list)?;
                     }
-                    crate::gateway::state::set_granted_hosts(cfg, pid, &list)?;
                 }
-            }
-            apply_keypools(
-                s,
-                cfg,
-                v.get("keypools"),
-                &snapshot.secrets,
-                &mut imported_secrets,
-            )?;
-            applied_files.push("gateway/providers.json".into());
-        } else if !snapshot.secrets.is_empty() {
-            for (plugin_id, pools_map) in &mut cfg.keypools {
-                for (pool_id, spec) in pools_map {
-                    for stored in &mut spec.keys {
-                        let key = format!("keypools/{plugin_id}/{pool_id}/key-{}", stored.id);
-                        if let Some(plain) = snapshot.secrets.get(&key) {
-                            stored.secret =
-                                seal_keypool_secret(s, plugin_id, pool_id, stored.id, plain)?;
-                            imported_secrets += 1;
+                apply_keypools(
+                    s,
+                    cfg,
+                    v.get("keypools"),
+                    &snapshot.secrets,
+                    &mut imported_secrets,
+                )?;
+                applied_files.push("gateway/providers.json".into());
+            } else if !snapshot.secrets.is_empty() {
+                for (plugin_id, pools_map) in &mut cfg.keypools {
+                    for (pool_id, spec) in pools_map {
+                        for stored in &mut spec.keys {
+                            let key = format!("keypools/{plugin_id}/{pool_id}/key-{}", stored.id);
+                            if let Some(plain) = snapshot.secrets.get(&key) {
+                                stored.secret =
+                                    seal_keypool_secret(s, plugin_id, pool_id, stored.id, plain)?;
+                                imported_secrets += 1;
+                            }
                         }
                     }
                 }
             }
-        }
-        if let Some(v) = &peers_val {
-            apply_peers(
-                s,
-                cfg,
-                v.get("peers"),
-                &snapshot.secrets,
-                &mut imported_secrets,
-            )?;
-            applied_files.push("gateway/peers-template.json".into());
-        } else if !snapshot.secrets.is_empty() {
-            for peer in &mut cfg.peers {
-                if let Some(plain) = snapshot.secrets.get(&format!("peers/{}/api_key", peer.id)) {
-                    peer.api_key = GatewayConfig::seal_peer_api_key(&s.key, &peer.id, plain)
-                        .map_err(|e| GatewayError::Config(e.to_string()))?;
-                    imported_secrets += 1;
-                }
-                if let Some(plain) = snapshot
-                    .secrets
-                    .get(&format!("peers/{}/admin_key", peer.id))
-                {
-                    peer.admin_key = Some(
-                        GatewayConfig::seal_peer_admin_key(&s.key, &peer.id, plain)
-                            .map_err(|e| GatewayError::Config(e.to_string()))?,
-                    );
-                    imported_secrets += 1;
-                }
-            }
-        }
-        if let Some(v) = &desired_val {
-            for item in v
-                .get("plugins")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(id) = item.get("id").and_then(Value::as_str)
-                    && item.get("active").and_then(Value::as_bool).unwrap_or(false)
-                {
-                    if !cfg.active_plugins.iter().any(|p| p == id) {
-                        cfg.active_plugins.push(id.to_string());
+            if let Some(v) = &peers_val {
+                apply_peers(
+                    s,
+                    cfg,
+                    v.get("peers"),
+                    &snapshot.secrets,
+                    &mut imported_secrets,
+                )?;
+                applied_files.push("gateway/peers-template.json".into());
+            } else if !snapshot.secrets.is_empty() {
+                for peer in &mut cfg.peers {
+                    if let Some(plain) = snapshot.secrets.get(&format!("peers/{}/api_key", peer.id))
+                    {
+                        peer.api_key = GatewayConfig::seal_peer_api_key(&s.key, &peer.id, plain)
+                            .map_err(|e| GatewayError::Config(e.to_string()))?;
+                        imported_secrets += 1;
                     }
-                    if !installed_ids.contains(id) {
-                        pending_install_plugins.push(id.to_string());
+                    if let Some(plain) = snapshot
+                        .secrets
+                        .get(&format!("peers/{}/admin_key", peer.id))
+                    {
+                        peer.admin_key = Some(
+                            GatewayConfig::seal_peer_admin_key(&s.key, &peer.id, plain)
+                                .map_err(|e| GatewayError::Config(e.to_string()))?,
+                        );
+                        imported_secrets += 1;
                     }
                 }
             }
-            cfg.active_plugins.sort();
-            cfg.active_plugins.dedup();
-            applied_files.push("gateway/plugins-desired.json".into());
-        }
-        Ok(())
-    })
-    .map_err(|e| SyncError::Invalid(e.to_string()))?;
+            if let Some(v) = &desired_val {
+                for item in v
+                    .get("plugins")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(id) = item.get("id").and_then(Value::as_str)
+                        && item.get("active").and_then(Value::as_bool).unwrap_or(false)
+                    {
+                        if !cfg.active_plugins.iter().any(|p| p == id) {
+                            cfg.active_plugins.push(id.to_string());
+                        }
+                        if !installed_ids.contains(id) {
+                            pending_install_plugins.push(id.to_string());
+                        }
+                    }
+                }
+                cfg.active_plugins.sort();
+                cfg.active_plugins.dedup();
+                applied_files.push("gateway/plugins-desired.json".into());
+            }
+            Ok(())
+        })();
+        applied.map_err(|e| SyncError::Invalid(e.to_string()))?;
+        edit.commit()
+            .map_err(|e| SyncError::Invalid(e.to_string()))?;
+    }
 
     if let Some(ids) = &parsed_agent_active {
         let trusted = trusted_local_plugin_ids(s)?;
@@ -981,24 +992,23 @@ mod tests {
     #[tokio::test]
     async fn import_router_strips_cross_zone_fallback_and_validates_efforts() {
         let gw = new_test_gateway("snap-b3", false);
-        gw.shared
-            .mutate_config("seed", |cfg| {
-                cfg.router.routes = vec![RouteGroupConfig {
-                    name: "existing-allowed".into(),
-                    allow_cross_zone_fallback: true,
-                    candidates: vec![RouteCandidateConfig {
-                        target: Some("provider".into()),
-                        plugin: Some("p1".into()),
-                        provider: Some("prov1".into()),
-                        model: "m1".into(),
-                        allow_cross_zone_fallback: Some(true),
-                        ..Default::default()
-                    }],
+        {
+            let mut edit = gw.shared.begin_config_edit("seed");
+            edit.config.router.routes = vec![RouteGroupConfig {
+                name: "existing-allowed".into(),
+                allow_cross_zone_fallback: true,
+                candidates: vec![RouteCandidateConfig {
+                    target: Some("provider".into()),
+                    plugin: Some("p1".into()),
+                    provider: Some("prov1".into()),
+                    model: "m1".into(),
+                    allow_cross_zone_fallback: Some(true),
                     ..Default::default()
-                }];
-                Ok(())
-            })
-            .expect("seed");
+                }],
+                ..Default::default()
+            }];
+            edit.commit().expect("seed");
+        }
 
         let router_doc = json!({
             "schema_version": 1,

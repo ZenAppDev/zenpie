@@ -537,7 +537,9 @@ impl NavModel {
         router_enabled: bool,
     ) -> Self {
         let mut caps: Vec<&CapabilityPlugin> = capabilities.iter().collect();
-        caps.sort_by(|a, b| a.slot.cmp(&b.slot).then(a.plugin_id.cmp(&b.plugin_id)));
+        zenpie_x::sort::sort_by(&mut caps, |a, b| {
+            a.slot.cmp(&b.slot).then(a.plugin_id.cmp(&b.plugin_id))
+        });
         let (mut seen, mut ignored, mut extra) =
             (std::collections::BTreeSet::new(), Vec::new(), Vec::new());
         let mut skills_label = host_t(HostKey::ShellSlotSkills).to_string();

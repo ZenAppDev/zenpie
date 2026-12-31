@@ -89,26 +89,36 @@ enum Step {
 impl AppActor {
     pub fn ext_give(&self, keys: &[String], plugin_id: &str, on: bool) -> UiSnapshot {
         let all: Vec<ExtId> = keys.iter().filter_map(|k| ExtId::parse(k)).collect();
-        self.mutate(|st| st.live.give(&all, plugin_id, on))
+        let mut st = self.begin_mutate();
+        let cmds = st.live.give(&all, plugin_id, on);
+        st.commit(cmds)
     }
 
     pub fn ext_set_lazy(&self, key: &str, lazy: bool) -> UiSnapshot {
-        self.mutate(|st| match ExtId::parse(key) {
+        let mut st = self.begin_mutate();
+        let cmds = match ExtId::parse(key) {
             Some(at) => st.live.load_when_needed(&at, lazy),
             None => Vec::new(),
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn mcp_try(&self, id: &str) -> UiSnapshot {
-        self.mutate(|st| st.live.try_server(id))
+        let mut st = self.begin_mutate();
+        let cmds = st.live.try_server(id);
+        st.commit(cmds)
     }
 
     pub fn rules_save(&self, content: String) -> UiSnapshot {
-        self.mutate(|_| vec![Command::SaveGlobalRules { content }])
+        let st = self.begin_mutate();
+        let cmds = vec![Command::SaveGlobalRules { content }];
+        st.commit(cmds)
     }
 
     pub fn kit_save(&self, kit: Kit) -> UiSnapshot {
-        self.mutate(|st| st.live.save_kit(kit))
+        let mut st = self.begin_mutate();
+        let cmds = st.live.save_kit(kit);
+        st.commit(cmds)
     }
 
     /// The text of a skill in the library.
@@ -450,11 +460,13 @@ impl AppActor {
             Step::Server(_) | Step::Bundle { .. } => Kind::Mcp,
             Step::Remote(_) | Step::Folder(_) => Kind::Skill,
         };
-        let mut plugin = String::new();
-        self.mutate(|st| {
-            plugin = st.live.hub(kind).unwrap_or_default().into();
-            st.live.open_for(kind, &want.agents)
-        });
+        let plugin: String = {
+            let mut st = self.begin_mutate();
+            let plugin: String = st.live.hub(kind).unwrap_or_default().into();
+            let cmds = st.live.open_for(kind, &want.agents);
+            st.commit(cmds);
+            plugin
+        };
         let agents = agents_of(want);
         match step {
             Step::Server(item) => self

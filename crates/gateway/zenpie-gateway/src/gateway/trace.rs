@@ -328,7 +328,7 @@ impl InFlightRegistry {
                 }
             }
             let mut list: Vec<InFlightRequest> = map.values().map(|e| e.req.clone()).collect();
-            list.sort_by_key(|r| r.started_at_ms);
+            zenpie_x::sort::sort_by_key(&mut list, |r| r.started_at_ms);
             (list, swept)
         };
         for payload in swept_payloads {

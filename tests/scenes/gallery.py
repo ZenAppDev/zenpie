@@ -36,6 +36,7 @@ ICONS = HERE.parent.parent / 'apps/desktop-ui/node_modules/@lobehub/icons-static
 GALLERY_JS = r"""
 (async () => {
   const invoke = window.__TAURI_INTERNALS__.invoke;
+  const call = (cmd, args = {}) => invoke('dispatch', { cmd, args });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const raf2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   const waitFor = async (fn, ms = 12000) => {
@@ -95,7 +96,7 @@ GALLERY_JS = r"""
     if (before) await before();
     await raf2();
     auditDom(name);
-    await invoke('verify_capture_png', { name: `${name}-${theme}.png` });
+    await call('verify_capture_png', { name: `${name}-${theme}.png` });
     report.steps.push(name);
   };
 
@@ -120,7 +121,7 @@ GALLERY_JS = r"""
     await sleep(250);
     await raf2();
     auditDom('agents');
-    await invoke('verify_capture_png', { name: `agents-${theme}.png` });
+    await call('verify_capture_png', { name: `agents-${theme}.png` });
     report.steps.push('agents');
 
     // 2. Open Agent drawer
@@ -131,7 +132,7 @@ GALLERY_JS = r"""
       await sleep(280);
       await raf2();
       auditDom('agent-drawer');
-      await invoke('verify_capture_png', { name: `agent-drawer-${theme}.png` });
+      await call('verify_capture_png', { name: `agent-drawer-${theme}.png` });
       report.steps.push('agent-drawer');
     }
 
@@ -148,7 +149,7 @@ GALLERY_JS = r"""
     await sleep(280);
     await raf2();
     auditDom('kit-drawer');
-    await invoke('verify_capture_png', { name: `kit-drawer-${theme}.png` });
+    await call('verify_capture_png', { name: `kit-drawer-${theme}.png` });
     report.steps.push('kit-drawer');
 
     // 4. Switch to Vendors page
@@ -159,7 +160,7 @@ GALLERY_JS = r"""
     await sleep(280);
     await raf2();
     auditDom('vendors');
-    await invoke('verify_capture_png', { name: `vendors-${theme}.png` });
+    await call('verify_capture_png', { name: `vendors-${theme}.png` });
     report.steps.push('vendors');
 
     // 5. Open first vendor drawer if any
@@ -171,7 +172,7 @@ GALLERY_JS = r"""
       await sleep(280);
       await raf2();
       auditDom('vendor-drawer');
-      await invoke('verify_capture_png', { name: `vendor-drawer-${theme}.png` });
+      await call('verify_capture_png', { name: `vendor-drawer-${theme}.png` });
       report.steps.push('vendor-drawer');
     }
 
@@ -183,12 +184,12 @@ GALLERY_JS = r"""
       await sleep(280);
       await raf2();
       auditDom('new-vendor');
-      await invoke('verify_capture_png', { name: `new-vendor-${theme}.png` });
+      await call('verify_capture_png', { name: `new-vendor-${theme}.png` });
       report.steps.push('new-vendor');
     }
 
     // 7. The same window with many agents and long names. Only the picture of the state is changed.
-    const now = await invoke('get_snapshot');
+    const now = await call('get_snapshot');
     const names = ['Claude Code', 'Codex', 'Pi', 'Gemini CLI', 'OpenCode', 'Cursor', 'GitHub Copilot CLI', 'Qwen Code', '一个名字特别特别长的内部 Agent_without_break'];
     const faces = ['claude', 'codex', 'pi', 'gemini', 'opencode', 'cursor', 'copilot', 'qwen', 'inner'];
     const phases = ['answering', 'idle', 'thinking', 'idle', 'failed', 'idle', 'tool', 'idle', 'idle'];
@@ -505,8 +506,8 @@ GALLERY_JS = r"""
     report.ok = false;
     report.error = String(err);
   }
-  await invoke('verify_write_json', { name: `report-${theme}.json`, data: report });
-  await invoke('verify_exit');
+  await call('verify_write_json', { name: `report-${theme}.json`, data: report });
+  await call('verify_exit');
 })();
 """
 

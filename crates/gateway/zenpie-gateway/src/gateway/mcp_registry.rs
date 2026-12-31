@@ -495,9 +495,10 @@ async fn confirm(
     let master_key = s.key.clone();
     let plugin_id = req.plugin_id.clone();
     let host = endpoint.host.as_str();
-    let res = s.mutate_config("mcp.registry_added", |cfg| {
-        commit_registry_upsert(
-            cfg,
+    let res = {
+        let mut edit = s.begin_config_edit("mcp.registry_added");
+        let res = commit_registry_upsert(
+            &mut edit.config,
             &RegistryUpsertCommit {
                 master_key: &master_key,
                 plugin_id: &plugin_id,
@@ -508,8 +509,10 @@ async fn confirm(
                 oauth_secret_slot: None,
                 validated_host: Some(host),
             },
-        )
-    })?;
+        )?;
+        edit.commit()?;
+        res
+    };
     let id = res.id;
     s.rebuild_keypools()?;
     s.emit(

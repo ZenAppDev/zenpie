@@ -78,7 +78,7 @@ fn rm_io(path: &Path) -> Result<(), SyncError> {
 
 fn sorted_dir_entries(dir: &Path) -> Result<Vec<fs::DirEntry>, SyncError> {
     let mut entries: Vec<_> = fs::read_dir(dir).map_err(io_err)?.flatten().collect();
-    entries.sort_by_key(fs::DirEntry::file_name);
+    zenpie_x::sort::sort_by_key(&mut entries, fs::DirEntry::file_name);
     Ok(entries)
 }
 

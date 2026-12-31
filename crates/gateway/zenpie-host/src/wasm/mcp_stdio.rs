@@ -588,7 +588,7 @@ impl StdioPool {
             }
         }
         if active.len() >= MAX_POOLED_SESSIONS {
-            active.sort_by_key(|(ts, _)| *ts);
+            zenpie_x::sort::sort_by_key(&mut active, |(ts, _)| *ts);
             let to_drop = active.len() + 1 - MAX_POOLED_SESSIONS;
             for (_, arc) in active.into_iter().take(to_drop) {
                 if let Ok(mut guard) = arc.try_lock() {
