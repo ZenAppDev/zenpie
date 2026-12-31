@@ -9,7 +9,7 @@ pub use helpers::{
     pipeline_status_to_config, recover_startup_connection_status, row_key,
 };
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 
 use zenpie_api::{
     CliInstallInfoDto, GatewayCapabilities, InferenceModelItem, KeySummary, LogEntry, LogFileInfo,
@@ -51,13 +51,13 @@ pub struct LiveMatrix {
     pub workspace_servers: Vec<WorkspaceServerSummary>,
     pub remote_probe_testing: bool,
     pub remote_probe_result: Option<Result<RemoteProbeReport, String>>,
-    pub probing_servers: BTreeSet<String>,
+    pub probing_servers: HashSet<String>,
     pub remote_connect_busy: bool,
     pub remote_connect_result: Option<Result<String, String>>,
     pub rows: Vec<MatrixRow>,
     pub agents: Vec<String>,
-    pub selected: BTreeMap<String, String>,
-    pub drafts: BTreeMap<RowKey, MatrixRow>,
+    pub selected: HashMap<String, String>,
+    pub drafts: HashMap<RowKey, MatrixRow>,
     pub overview: Option<LiveOverview>,
     pub keypools: Vec<PoolStatus>,
     pub providers: Vec<ProviderDescriptorInfo>,
@@ -71,7 +71,7 @@ pub struct LiveMatrix {
     pub mcp_servers: Vec<McpServerInfo>,
     pub reflected_tools: Vec<ReflectedToolInfo>,
     pub mcp_settings: zenpie_x::json::Value,
-    pub mcp_test_results: BTreeMap<String, McpServerTestResult>,
+    pub mcp_test_results: HashMap<String, McpServerTestResult>,
     pub pending_delete_mcp: Option<String>,
     pub router_settings: zenpie_x::json::Value,
     pub router_config: RouterConfigDto,
@@ -99,7 +99,7 @@ pub struct LiveMatrix {
     pub provider_quotas: Option<ProviderQuotaResponse>,
     pub provider_quotas_fetched_at: Option<u64>,
     pub provider_quotas_loading: bool,
-    pub provider_quotas_refreshing: BTreeSet<(Option<String>, String, String)>,
+    pub provider_quotas_refreshing: HashSet<(Option<String>, String, String)>,
     pub sse_connected: bool,
     pub usage_last_refreshed: Option<u64>,
     pub pipeline: PipelineStatus,
@@ -113,7 +113,7 @@ pub struct LiveMatrix {
     pub catalog_syncing: bool,
     pub batch_updating_plugins: bool,
     pub skills_updating: bool,
-    pub updating_plugins: BTreeSet<String>,
+    pub updating_plugins: HashSet<String>,
     pub storage: Option<StorageStats>,
     pub sync: Option<SyncStatus>,
     pub generated_sync_key: Option<String>,
@@ -126,12 +126,12 @@ pub struct LiveMatrix {
     pub mcp_enabled: bool,
     pub skills_enabled: bool,
     pub router_enabled: bool,
-    pub plugin_ui_cache: BTreeMap<String, PluginUiDescribe>,
-    pub plugin_status_views: BTreeMap<String, StatusView>,
-    pub plugin_ui_loading: BTreeSet<String>,
-    pub plugin_ui_errors: BTreeMap<String, String>,
-    pub plugin_action_latest: BTreeMap<String, (String, zenpie_x::json::Value)>,
-    pub plugin_action_running: BTreeMap<String, String>,
+    pub plugin_ui_cache: HashMap<String, PluginUiDescribe>,
+    pub plugin_status_views: HashMap<String, StatusView>,
+    pub plugin_ui_loading: HashSet<String>,
+    pub plugin_ui_errors: HashMap<String, String>,
+    pub plugin_action_latest: HashMap<String, (String, zenpie_x::json::Value)>,
+    pub plugin_action_running: HashMap<String, String>,
     pub mcp_curated_meta: McpCuratedCatalogMeta,
     pub mcp_curated_meta_plugin: Option<String>,
     pub skills_curated_meta: SkillsCuratedCatalogMeta,
@@ -141,7 +141,7 @@ pub struct LiveMatrix {
     pub protocol_meta_plugin: Option<String>,
     pub custom_provider_presets: Option<CustomProviderPresetsMeta>,
     pub custom_provider_presets_plugin: Option<String>,
-    pub meta_requests_sent: std::sync::Mutex<BTreeSet<String>>,
+    pub meta_requests_sent: std::sync::Mutex<HashSet<String>>,
     pub cli_install_info: CliInstallInfoDto,
     pub cli_install_busy: bool,
     #[cfg(windows)]
@@ -153,7 +153,7 @@ pub struct LiveMatrix {
     pub pending_remove: Option<RemoveConfirmModel>,
     pub agent_rows: Vec<LiveAgentRow>,
     pub global_rules: GlobalRulesSnapshot,
-    pub agent_pending_changes: BTreeMap<String, (u64, bool)>,
+    pub agent_pending_changes: HashMap<String, (u64, bool)>,
     pub status: Status,
     pub message: Option<String>,
 }
@@ -226,13 +226,13 @@ impl LiveMatrix {
             workspace_servers: vec![],
             remote_probe_testing: false,
             remote_probe_result: None,
-            probing_servers: BTreeSet::new(),
+            probing_servers: HashSet::new(),
             remote_connect_busy: false,
             remote_connect_result: None,
             rows: vec![],
             agents: vec![],
-            selected: BTreeMap::new(),
-            drafts: BTreeMap::new(),
+            selected: HashMap::new(),
+            drafts: HashMap::new(),
             overview: None,
             keypools: vec![],
             providers: vec![],
@@ -246,7 +246,7 @@ impl LiveMatrix {
             mcp_servers: vec![],
             reflected_tools: vec![],
             mcp_settings: zenpie_x::json::Value::Null,
-            mcp_test_results: BTreeMap::new(),
+            mcp_test_results: HashMap::new(),
             pending_delete_mcp: None,
             router_settings: zenpie_x::json::Value::Null,
             router_config: Default::default(),
@@ -274,7 +274,7 @@ impl LiveMatrix {
             provider_quotas: None,
             provider_quotas_fetched_at: None,
             provider_quotas_loading: false,
-            provider_quotas_refreshing: BTreeSet::new(),
+            provider_quotas_refreshing: HashSet::new(),
             sse_connected: false,
             usage_last_refreshed: None,
             pipeline: Default::default(),
@@ -288,7 +288,7 @@ impl LiveMatrix {
             catalog_syncing: false,
             batch_updating_plugins: false,
             skills_updating: false,
-            updating_plugins: BTreeSet::new(),
+            updating_plugins: HashSet::new(),
             storage: None,
             sync: None,
             generated_sync_key: None,
@@ -301,12 +301,12 @@ impl LiveMatrix {
             mcp_enabled: true,
             skills_enabled: false,
             router_enabled: true,
-            plugin_ui_cache: BTreeMap::new(),
-            plugin_status_views: BTreeMap::new(),
-            plugin_ui_loading: BTreeSet::new(),
-            plugin_ui_errors: BTreeMap::new(),
-            plugin_action_latest: BTreeMap::new(),
-            plugin_action_running: BTreeMap::new(),
+            plugin_ui_cache: HashMap::new(),
+            plugin_status_views: HashMap::new(),
+            plugin_ui_loading: HashSet::new(),
+            plugin_ui_errors: HashMap::new(),
+            plugin_action_latest: HashMap::new(),
+            plugin_action_running: HashMap::new(),
             mcp_curated_meta: Default::default(),
             mcp_curated_meta_plugin: None,
             skills_curated_meta: Default::default(),
@@ -316,7 +316,7 @@ impl LiveMatrix {
             protocol_meta_plugin: None,
             custom_provider_presets: None,
             custom_provider_presets_plugin: None,
-            meta_requests_sent: std::sync::Mutex::new(BTreeSet::new()),
+            meta_requests_sent: std::sync::Mutex::new(HashSet::new()),
             cli_install_info: initial_cli_install_info(),
             cli_install_busy: false,
             #[cfg(windows)]
@@ -328,7 +328,7 @@ impl LiveMatrix {
             pending_remove: None,
             agent_rows: vec![],
             global_rules: Default::default(),
-            agent_pending_changes: BTreeMap::new(),
+            agent_pending_changes: HashMap::new(),
             status: Status::Ok,
             message: None,
         }
@@ -859,7 +859,11 @@ impl LiveMatrix {
                 self.plugin_section = prefs.plugin_section;
                 self.installed_plugin_category = prefs.installed_plugin_category;
                 self.marketplace_plugin_category = prefs.marketplace_plugin_category;
-                self.selected = prefs.selections.clone();
+                self.selected = prefs
+                    .selections
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
                 let snapshot_prefs = prefs.clone();
                 self.prefs = prefs;
                 effects.push(UiSideEffect::HydratePrefs(Box::new(snapshot_prefs)));

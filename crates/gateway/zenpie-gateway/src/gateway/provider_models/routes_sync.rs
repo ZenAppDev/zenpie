@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use zenpie_api::{
     ModelWebSearchCapability, ProviderModelFetchStatus, ProviderModelItem, ProviderModelLimit,
@@ -17,8 +17,8 @@ pub(super) fn diff_model_ids(
     prev: &[ProviderModelItem],
     next: &[ProviderModelItem],
 ) -> (Vec<String>, Vec<String>) {
-    let prev_set: BTreeSet<&str> = prev.iter().map(|m| m.id.as_str()).collect();
-    let next_set: BTreeSet<&str> = next.iter().map(|m| m.id.as_str()).collect();
+    let prev_set: HashSet<&str> = prev.iter().map(|m| m.id.as_str()).collect();
+    let next_set: HashSet<&str> = next.iter().map(|m| m.id.as_str()).collect();
     let added = next
         .iter()
         .filter(|m| !prev_set.contains(m.id.as_str()))
@@ -43,7 +43,7 @@ pub(crate) fn normalize_provider_models(
     else {
         return Vec::new();
     };
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let Some(obj) = item.as_object() else {
@@ -433,7 +433,7 @@ fn is_initial_chat_candidate(item: &ProviderModelItem) -> bool {
 fn pick_preferred_model_ids<'a>(
     models: impl IntoIterator<Item = &'a ProviderModelItem>,
 ) -> Vec<String> {
-    let mut seen: BTreeSet<&'a str> = BTreeSet::new();
+    let mut seen: HashSet<&'a str> = HashSet::new();
     let mut non_dated: Vec<String> = Vec::new();
     let mut dated: Vec<String> = Vec::new();
     for m in models {
@@ -468,7 +468,7 @@ pub(crate) fn select_initial_latest_models(models: &[ProviderModelItem]) -> Vec<
         );
     }
 
-    let mut explicit_false_ids: BTreeSet<&str> = BTreeSet::new();
+    let mut explicit_false_ids: HashSet<&str> = HashSet::new();
     for m in models {
         if model_recommended_flag(m) == Some(false) {
             let id = m.id.trim();
@@ -478,7 +478,7 @@ pub(crate) fn select_initial_latest_models(models: &[ProviderModelItem]) -> Vec<
         }
     }
 
-    let mut seen_all: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_all: HashSet<&str> = HashSet::new();
     let mut all_non_dated_count = 0usize;
     let mut all_dated_count = 0usize;
     let mut unenriched_non_dated: Vec<String> = Vec::new();
@@ -579,7 +579,7 @@ pub(super) fn apply_visibility_and_configured_state_with_anonymous(
     resp: &mut ProviderModelsResponse,
     cfg: &GatewayConfig,
     active_plugins: &BTreeSet<String>,
-    anonymous: &BTreeSet<(String, String)>,
+    anonymous: &HashSet<(String, String)>,
 ) {
     resp.providers.retain_mut(|entry| {
         if entry.status == ProviderModelFetchStatus::Unconfigured {
@@ -675,7 +675,7 @@ fn prune_inactive_plugin_routes_in_config(
         return 0;
     }
     let mut removed = 0usize;
-    let mut dropped_routes = BTreeSet::new();
+    let mut dropped_routes = HashSet::new();
     router.routes.retain_mut(|route| {
         let before = route.candidates.len();
         if before == 0 {

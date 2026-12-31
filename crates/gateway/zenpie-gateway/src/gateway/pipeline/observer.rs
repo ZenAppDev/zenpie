@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -54,7 +54,7 @@ struct ObserverEvent {
 #[derive(Clone)]
 pub(super) struct ObserverTarget {
     plugin_id: String,
-    events: BTreeSet<String>,
+    events: HashSet<String>,
     tx: mpsc::Sender<Arc<ObserverEvent>>,
     metrics: Arc<ObserverMetrics>,
 }
@@ -70,13 +70,13 @@ pub(super) struct ObserverWorker {
 impl PipelineManager {
     pub(crate) async fn reconcile_observers(&self, shared: &Arc<Shared>) {
         let cfg = shared.config();
-        let active_set: BTreeSet<String> = shared
+        let active_set: HashSet<String> = shared
             .loader
             .loaded_for_slot(Slot::Observer)
             .into_iter()
             .collect();
 
-        let desired: BTreeMap<String, ObserverConfigRecord> = cfg
+        let desired: HashMap<String, ObserverConfigRecord> = cfg
             .pipeline
             .observers
             .iter()
@@ -105,12 +105,12 @@ impl PipelineManager {
         }
 
         let fresh_cfg = shared.config();
-        let fresh_active: BTreeSet<String> = shared
+        let fresh_active: HashSet<String> = shared
             .loader
             .loaded_for_slot(Slot::Observer)
             .into_iter()
             .collect();
-        let fresh_desired: BTreeMap<String, ObserverConfigRecord> = fresh_cfg
+        let fresh_desired: HashMap<String, ObserverConfigRecord> = fresh_cfg
             .pipeline
             .observers
             .iter()
@@ -153,7 +153,7 @@ impl PipelineManager {
         }
     }
 
-    fn rebuild_targets(&self, workers: &BTreeMap<String, ObserverWorker>) {
+    fn rebuild_targets(&self, workers: &HashMap<String, ObserverWorker>) {
         let mut targets = Vec::with_capacity(workers.len());
         for (id, w) in workers {
             if let Some(tx) = &w.tx {
@@ -165,6 +165,7 @@ impl PipelineManager {
                 });
             }
         }
+        zenpie_x::sort::sort_by(&mut targets, |a, b| a.plugin_id.cmp(&b.plugin_id));
         self.obs_targets.store(Arc::new(targets));
     }
 

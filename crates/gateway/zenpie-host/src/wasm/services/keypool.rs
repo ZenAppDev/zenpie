@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -84,19 +84,19 @@ pub trait KeyPoolRegistry: Send + Sync + 'static {
 
 struct PoolEntry {
     pool: zenpie_core::KeyPool,
-    secrets: Mutex<BTreeMap<u64, String>>,
+    secrets: Mutex<HashMap<u64, String>>,
     last_leased: Mutex<Option<zenpie_core::KeyId>>,
 }
 
 impl PoolEntry {
     fn rows(&self) -> Vec<(u64, String, zenpie_core::Health)> {
-        let health: BTreeMap<u64, zenpie_core::Health> = self
+        let health: HashMap<u64, zenpie_core::Health> = self
             .pool
             .snapshot()
             .into_iter()
             .map(|s| (s.id.0, s.health()))
             .collect();
-        lock_m(&self.secrets)
+        let mut rows: Vec<(u64, String, zenpie_core::Health)> = lock_m(&self.secrets)
             .iter()
             .map(|(&id, raw)| {
                 (
@@ -108,11 +108,13 @@ impl PoolEntry {
                         .unwrap_or(zenpie_core::Health::Healthy),
                 )
             })
-            .collect()
+            .collect();
+        zenpie_x::sort::sort_by_key(&mut rows, |(id, _, _)| *id);
+        rows
     }
 }
 
-type PoolMap = BTreeMap<String, BTreeMap<String, Arc<PoolEntry>>>;
+type PoolMap = HashMap<String, HashMap<String, Arc<PoolEntry>>>;
 
 pub type KeyPoolReportHook = Arc<dyn Fn(&str, &str, &str, KeyOutcome) + Send + Sync + 'static>;
 
@@ -140,10 +142,11 @@ pub struct HostKeyPools {
 impl fmt::Debug for HostKeyPools {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let pools = lock_m(&self.pools);
-        let keys: Vec<(&str, &str)> = pools
+        let mut keys: Vec<(&str, &str)> = pools
             .iter()
             .flat_map(|(pid, m)| m.keys().map(move |pool| (pid.as_str(), pool.as_str())))
             .collect();
+        keys.sort_unstable();
         f.debug_struct("HostKeyPools")
             .field("pools", &keys)
             .finish()
@@ -232,7 +235,7 @@ impl HostKeyPools {
         keys: Vec<(zenpie_core::KeySlot, String)>,
         clock: Arc<dyn zenpie_core::Clock>,
     ) {
-        let secrets: BTreeMap<u64, String> =
+        let secrets: HashMap<u64, String> =
             keys.iter().map(|(s, raw)| (s.id.0, raw.clone())).collect();
         let slots = keys.into_iter().map(|(s, _)| s).collect();
         let entry = Arc::new(PoolEntry {
@@ -364,14 +367,18 @@ impl HostKeyPools {
                     .map(move |(pool_id, e)| (pid.clone(), pool_id.clone(), Arc::clone(e)))
             })
             .collect();
-        snapshot
+        let mut out: Vec<(String, String, u64, String, zenpie_core::Health)> = snapshot
             .into_iter()
             .flat_map(|(pid, pool_id, e)| {
                 e.rows()
                     .into_iter()
                     .map(move |(id, raw, h)| (pid.clone(), pool_id.clone(), id, raw, h))
             })
-            .collect()
+            .collect();
+        zenpie_x::sort::sort_by(&mut out, |a, b| {
+            (a.0.as_str(), a.1.as_str(), a.2).cmp(&(b.0.as_str(), b.1.as_str(), b.2))
+        });
+        out
     }
 
     pub fn remove(&self, plugin_id: &str, pool_id: &str) -> bool {
@@ -483,6 +490,13 @@ impl HostKeyPools {
                 }
             }
         }
+        zenpie_x::sort::sort_by(&mut out, |a, b| {
+            (a.plugin_id.as_str(), a.pool_id.as_str(), a.key_id).cmp(&(
+                b.plugin_id.as_str(),
+                b.pool_id.as_str(),
+                b.key_id,
+            ))
+        });
         out
     }
 

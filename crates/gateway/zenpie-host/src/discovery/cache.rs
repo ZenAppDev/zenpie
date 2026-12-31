@@ -449,7 +449,7 @@ impl UpdateSummaryCache {
             a.id.cmp(&b.id).then(a.version.cmp(&b.version))
         });
         for (m, state) in sorted {
-            let slots: BTreeSet<_> = m
+            let mut slots: Vec<_> = m
                 .modules
                 .iter()
                 .map(|md| {
@@ -459,6 +459,8 @@ impl UpdateSummaryCache {
                     )
                 })
                 .collect();
+            slots.sort_unstable();
+            slots.dedup();
             let _ = write!(
                 s,
                 "p:{}|{}|{}|slots:",
@@ -497,11 +499,13 @@ impl UpdateSummaryCache {
             for e in entries {
                 let mut targets: Vec<&str> = e.targets.iter().map(String::as_str).collect();
                 targets.sort_unstable();
-                let slots: BTreeSet<(&str, &str)> = e
+                let mut slots: Vec<(&str, &str)> = e
                     .slots
                     .iter()
                     .map(|sl| (sl.slot.as_str(), sl.cardinality.as_str()))
                     .collect();
+                slots.sort_unstable();
+                slots.dedup();
                 let _ = write!(
                     s,
                     "e:{}|{}|{}|{}|{:?}|t:{}|sl:",

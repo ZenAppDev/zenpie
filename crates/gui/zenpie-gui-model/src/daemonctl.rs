@@ -1,7 +1,7 @@
 mod lifecycle;
 mod version;
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -35,8 +35,7 @@ pub const ADMIN_KEY_FILE: &str = zenpie_x::daemon::LOCAL_ADMIN_KEY_FILE;
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 const PRE_SPAWN_PORT_WAIT_BUDGET: Duration = Duration::from_secs(5);
 const MAX_START_ATTEMPTS: usize = 6;
-static START_LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>> =
-    OnceLock::new();
+static START_LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -96,7 +95,7 @@ impl DaemonOptions {
 }
 
 fn start_lock_for(ep: &Endpoint) -> Arc<tokio::sync::Mutex<()>> {
-    let map = START_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let map = START_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut g = map
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -5,13 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::gateway::Json;
-use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderName, StatusCode};
-use axum::routing::{get, post, put};
 use zenpie_api::{
     AddMcpServerRequest, McpServerInfo, McpServerTestResult, McpServerToolInfo,
-    UpdateMcpServerRequest, paths,
+    UpdateMcpServerRequest,
 };
 use zenpie_core::config::GatewayConfig;
 use zenpie_decl::{Targets, assignments_of};
@@ -32,6 +30,7 @@ pub(super) use self::config::{
     strip_bearer_prefix,
 };
 pub(super) use self::oauth::PendingMcpOAuthFlows;
+use super::admin::rpc::{DispatchMatch, RpcRequest, RpcResult, finish_admin};
 use super::admin::{AdminError, AdminResult, redact_quota_message};
 use super::{GatewayError, Shared};
 
@@ -39,15 +38,47 @@ pub(super) const MODULE: &str = "default";
 const MAX_HEADERS: usize = 16;
 const TEST_SERVER_BUDGET: Duration = Duration::from_secs(30);
 
-pub(super) fn routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(paths::MCP_SERVERS, get(list_servers).post(add_server))
-        .route(
-            "/api/v1/mcp/servers/{id}",
-            put(update_server).delete(delete_server),
-        )
-        .route("/api/v1/mcp/servers/{id}/test", post(test_server))
-        .merge(oauth::routes())
+#[inline(never)]
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match segs {
+        ["mcp", "servers"] => match method {
+            "GET" => DispatchMatch::Handled(list_servers_route(req).await),
+            "POST" => DispatchMatch::Handled(add_server_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["mcp", "servers", id] => match method {
+            "PUT" => DispatchMatch::Handled(update_server_route(id, req).await),
+            "DELETE" => DispatchMatch::Handled(delete_server_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["mcp", "servers", id, "test"] => match method {
+            "POST" => DispatchMatch::Handled(test_server_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        _ => oauth::dispatch_admin(method, segs, req).await,
+    }
+}
+
+async fn list_servers_route(req: &RpcRequest) -> RpcResult {
+    finish_admin(list_servers(State(req.shared())).await)
+}
+
+async fn add_server_route(req: &RpcRequest) -> RpcResult {
+    let body: AddMcpServerRequest = req.json()?;
+    finish_admin(add_server(State(req.shared()), Json(body)).await)
+}
+
+async fn update_server_route(id: &str, req: &RpcRequest) -> RpcResult {
+    let body: UpdateMcpServerRequest = req.json()?;
+    finish_admin(update_server(State(req.shared()), Path(id.to_string()), Json(body)).await)
+}
+
+async fn delete_server_route(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(delete_server_impl(req.shared(), id.to_string()).await)
+}
+
+async fn test_server_route(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(test_server_impl(req.shared(), id.to_string()).await)
 }
 
 pub(super) fn invalid(msg: impl Into<String>) -> AdminError {
@@ -533,7 +564,7 @@ pub(crate) async fn update_server(
     .await
 }
 
-async fn delete_server(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
+async fn delete_server_impl(s: Arc<Shared>, id: String) -> AdminResult<Value> {
     let plugin_id = resolve_mcp_plugin_id(&s, None)?;
     let lock_arc = oauth::server_refresh_lock(&s, &plugin_id, &id);
     let _oauth_guard = lock_arc.lock().await;
@@ -695,10 +726,7 @@ async fn fetch_server_tools_via_catalog(
         .collect()
 }
 
-async fn test_server(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-) -> AdminResult<McpServerTestResult> {
+async fn test_server_impl(s: Arc<Shared>, id: String) -> AdminResult<McpServerTestResult> {
     let plugin_id = resolve_mcp_plugin_id(&s, None)?;
     let cfg = s.config();
     let settings = cfg.settings(&plugin_id, MODULE);

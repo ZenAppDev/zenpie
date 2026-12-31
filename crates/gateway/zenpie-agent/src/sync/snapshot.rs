@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -71,7 +71,7 @@ pub(super) fn write_snapshot(
 
     let blobs_dir = snap_dir.join(BLOBS_SUBDIR);
     let mut blobs_created = false;
-    let mut copied_blobs: BTreeSet<String> = BTreeSet::new();
+    let mut copied_blobs: HashSet<String> = HashSet::new();
     let mut entries = Vec::with_capacity(changes.len());
 
     for c in changes {

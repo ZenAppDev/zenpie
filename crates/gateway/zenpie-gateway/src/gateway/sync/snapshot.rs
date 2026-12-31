@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -119,7 +119,7 @@ fn validate_plugin_sources_toml(
 ) -> Result<zenpie_host::discovery::Sources, SyncError> {
     let parsed: zenpie_host::discovery::Sources = zenpie_x::toml_codec::from_str(raw)
         .map_err(|e| SyncError::Invalid(format!("gateway/plugin-sources.toml 格式错误：{e}")))?;
-    let mut seen_ids = BTreeSet::new();
+    let mut seen_ids = HashSet::new();
     for src in &parsed.sources {
         if src.id.is_empty()
             || !src
@@ -183,8 +183,8 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         );
     }
 
-    let active_set: BTreeSet<&str> = cfg.active_plugins.iter().map(String::as_str).collect();
-    let mut seen_ids: BTreeSet<&str> = BTreeSet::new();
+    let active_set: HashSet<&str> = cfg.active_plugins.iter().map(String::as_str).collect();
+    let mut seen_ids: HashSet<&str> = HashSet::new();
     let mut desired: Vec<Value> = infos
         .iter()
         .map(|info| {
@@ -225,7 +225,7 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         json!({"schema_version": 1, "plugins": desired, "agent_active": agent_active}),
     )?;
 
-    let mut slot_by_plugin: BTreeMap<String, Vec<String>> = infos
+    let mut slot_by_plugin: HashMap<String, Vec<String>> = infos
         .iter()
         .map(|i| {
             (
@@ -253,11 +253,11 @@ pub(crate) fn export_gateway_snapshot_with_pending(
     }
 
     let (mut router_s, mut provider_s, mut mcp_s, mut pipeline_s, mut protocol_s) = (
-        BTreeMap::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
-        BTreeMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
     );
     for (pid, mods) in &cfg.plugin_settings {
         let has = |sl: Slot| {
@@ -297,11 +297,11 @@ pub(crate) fn export_gateway_snapshot_with_pending(
         }),
     )?;
 
-    let keypools: BTreeMap<_, _> = cfg
+    let keypools: HashMap<_, _> = cfg
         .keypools
         .iter()
         .map(|(plugin_id, pools)| {
-            let per_plugin: BTreeMap<_, _> = pools
+            let per_plugin: HashMap<_, _> = pools
                 .iter()
                 .map(|(pool_id, spec)| {
                     let keys: Vec<Value> = spec
@@ -494,8 +494,8 @@ pub(crate) async fn import_gateway_snapshot(
 
     let active_router_pid = s.bus.active(Slot::Router).map(|r| r.plugin_id);
     let plugin_infos = s.plugin_infos();
-    let installed_ids: BTreeSet<String> = plugin_infos.iter().map(|p| p.id.clone()).collect();
-    let mut router_slot_pids: BTreeSet<String> = plugin_infos
+    let installed_ids: HashSet<String> = plugin_infos.iter().map(|p| p.id.clone()).collect();
+    let mut router_slot_pids: HashSet<String> = plugin_infos
         .iter()
         .filter(|p| p.slots.iter().any(|sl| sl.slot == Slot::Router.as_str()))
         .map(|p| p.id.clone())
@@ -710,7 +710,7 @@ pub(crate) async fn import_gateway_snapshot(
 
     if let Some(ids) = &parsed_agent_active {
         let trusted = trusted_local_plugin_ids(s)?;
-        let mut next_active = BTreeSet::new();
+        let mut next_active = HashSet::new();
         for id in ids.iter().map(|i| i.trim()).filter(|i| !i.is_empty()) {
             if trusted.contains(id) {
                 next_active.insert(id.to_string());
@@ -718,6 +718,8 @@ pub(crate) async fn import_gateway_snapshot(
                 pending_install_plugins.push(id.to_string());
             }
         }
+        let mut next_active: Vec<String> = next_active.into_iter().collect();
+        zenpie_x::sort::sort_by(&mut next_active, |a, b| a.cmp(b));
         let path = s.dirs.data.join("agent-active.json");
         if !next_active.is_empty() || path.is_file() {
             write_restricted_pretty(&path, &next_active)?;
@@ -730,7 +732,7 @@ pub(crate) async fn import_gateway_snapshot(
         .await
         .map_err(|e| SyncError::Invalid(e.to_string()))?;
     if let Some(v) = &desired_val {
-        let active_desired: BTreeSet<&str> = v
+        let active_desired: HashSet<&str> = v
             .get("plugins")
             .and_then(Value::as_array)
             .into_iter()
@@ -787,7 +789,7 @@ fn apply_keypools(
                 .cloned()
                 .and_then(|sv| zenpie_x::json::from_value::<Strategy>(sv).ok())
                 .unwrap_or_default();
-            let existing: BTreeMap<u64, String> = entry
+            let existing: HashMap<u64, String> = entry
                 .keys
                 .iter()
                 .map(|k| (k.id, k.secret.clone()))
@@ -918,10 +920,10 @@ fn apply_peers(
     Ok(())
 }
 
-fn trusted_local_plugin_ids(s: &Shared) -> Result<BTreeSet<String>, SyncError> {
+fn trusted_local_plugin_ids(s: &Shared) -> Result<HashSet<String>, SyncError> {
     let ledger = TrustLedger::load_file(&s.dirs.trust_ledger_path())
         .map_err(|e| SyncError::Invalid(format!("解析 trust-ledger.toml 失败：{e}")))?;
-    let mut trusted = BTreeSet::new();
+    let mut trusted = HashSet::new();
     for dir in scan_root(&s.dirs.plugins(), &s.host_policy).plugins {
         if !dir
             .manifest
@@ -951,7 +953,7 @@ fn trusted_local_plugin_ids(s: &Shared) -> Result<BTreeSet<String>, SyncError> {
 fn merge_plugin_settings(
     cfg: &mut GatewayConfig,
     settings_val: Option<&Value>,
-    skip_plugin_ids: Option<&BTreeSet<String>>,
+    skip_plugin_ids: Option<&HashSet<String>>,
 ) {
     for (plugin_id, mods_val) in settings_val
         .and_then(Value::as_object)

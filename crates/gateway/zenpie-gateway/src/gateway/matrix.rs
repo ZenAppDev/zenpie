@@ -1,15 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError};
 
-use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{delete, get, put};
 use zenpie_api::{
     Assignment, CapabilityPluginDto, MatrixCapability, MatrixRowDto, MatrixSnapshotDto,
     PluginState, ReflectedToolInfo, SaveMatrixBatchRequest, SkillOriginKind, SkillOriginMeta,
     assignment_for_entry, default_assignment, friendly_tool_plugin_label, merge_tool_assignments,
-    paths, strip_detached_plugin_suffix, strip_removed_peer_suffix, unassigned_assignment,
+    strip_detached_plugin_suffix, strip_removed_peer_suffix, unassigned_assignment,
     unified_tool_assignment_id,
 };
 pub(crate) use zenpie_api::{
@@ -22,7 +20,8 @@ use zenpie_host::Slot;
 use zenpie_x::json::{Value, json};
 
 use super::Shared;
-use super::admin::{AdminError, AdminResult};
+use super::admin::rpc::{DispatchMatch, RpcRequest, try_dispatch};
+use super::admin::{AdminError, AdminResult, ok_admin, ok_json};
 use crate::gateway::Json;
 
 fn bad_req(msg: impl Into<String>) -> AdminError {
@@ -559,31 +558,36 @@ async fn apply_matrix_rows(
     Ok(saved_rows.into_iter().flatten().collect())
 }
 
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(paths::MATRIX, get(get_matrix))
-        .route(paths::MATRIX_ROWS_BATCH, put(save_batch))
-        .route(
-            "/api/v1/matrix/{capability}/{entry_id}",
-            delete(remove_entry),
-        )
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match (method, segs) {
+        ("PUT", ["matrix", "rows", "batch"]) => {
+            ok_admin(save_batch(req.shared(), try_dispatch!(req.json())).await)
+        }
+        (_, ["matrix", "rows", "batch"]) => DispatchMatch::MethodNotAllowed,
+        ("GET", ["matrix"]) => ok_json(get_matrix(req.shared()).await.0),
+        (_, ["matrix"]) => DispatchMatch::MethodNotAllowed,
+        ("DELETE", ["matrix", capability, entry_id]) => ok_admin(
+            remove_entry(
+                req.shared(),
+                (*capability).to_string(),
+                (*entry_id).to_string(),
+            )
+            .await,
+        ),
+        (_, ["matrix", _, _]) => DispatchMatch::MethodNotAllowed,
+        _ => DispatchMatch::NotFound,
+    }
 }
 
-async fn get_matrix(State(s): State<Arc<Shared>>) -> Json<MatrixSnapshotDto> {
+async fn get_matrix(s: Arc<Shared>) -> Json<MatrixSnapshotDto> {
     Json(build_matrix_snapshot(&s).await)
 }
 
-async fn save_batch(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SaveMatrixBatchRequest>,
-) -> AdminResult<Vec<MatrixRowDto>> {
+async fn save_batch(s: Arc<Shared>, req: SaveMatrixBatchRequest) -> AdminResult<Vec<MatrixRowDto>> {
     Ok(Json(apply_matrix_rows(&s, req.rows).await?))
 }
 
-async fn remove_entry(
-    State(s): State<Arc<Shared>>,
-    Path((cap_raw, entry_id)): Path<(String, String)>,
-) -> AdminResult<Value> {
+async fn remove_entry(s: Arc<Shared>, cap_raw: String, entry_id: String) -> AdminResult<Value> {
     let cap = MatrixCapability::parse(&cap_raw)
         .ok_or_else(|| bad_req(format!("未知能力类型 `{cap_raw}`")))?;
     match cap {

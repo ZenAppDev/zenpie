@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -24,7 +24,7 @@ use super::{
 pub(crate) struct CollectedExternalSkill {
     pub(crate) name: String,
     pub(crate) description: String,
-    pub(crate) files: BTreeMap<String, Vec<u8>>,
+    pub(crate) files: HashMap<String, Vec<u8>>,
     pub(crate) warnings: Vec<String>,
 }
 
@@ -56,7 +56,7 @@ pub(crate) fn collect_external_skill_files(
     Ok(CollectedExternalSkill {
         name: collected.name,
         description: collected.description,
-        files: collected.files,
+        files: collected.files.into_iter().collect(),
         warnings: warnings_of(collected.findings),
     })
 }
@@ -88,7 +88,7 @@ pub(super) fn is_direct_child_of_any_root(path: &Path, roots: &[ExternalSkillRoo
 fn copy_dir_recursive_walk(
     src: &Path,
     dst: &Path,
-    visited: &mut BTreeSet<PathBuf>,
+    visited: &mut HashSet<PathBuf>,
     file_count: &mut usize,
     total_bytes: &mut usize,
 ) -> Result<(), HostError> {
@@ -135,7 +135,7 @@ fn copy_dir_recursive_walk(
 }
 
 fn copy_dir_recursive_bounded(src: &Path, dst: &Path) -> Result<(), HostError> {
-    let mut visited = BTreeSet::new();
+    let mut visited = HashSet::new();
     if let Ok(canon) = fs::canonicalize(src) {
         visited.insert(canon);
     }
@@ -170,7 +170,7 @@ fn backup_and_remove_origins(
 ) -> Result<(Option<String>, Vec<PathBuf>), HostError> {
     let dest_canon = fs::canonicalize(dest_dir).ok();
     let mut to_migrate: Vec<(PathBuf, bool, Option<String>)> = Vec::new();
-    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
 
     for raw_path in candidates {
         if !seen.insert(raw_path.clone()) {
@@ -264,7 +264,7 @@ fn backup_and_remove_origins(
 fn write_staged_skill_dir(
     local_root: &Path,
     dest_dir: &Path,
-    files: &BTreeMap<String, Vec<u8>>,
+    files: &HashMap<String, Vec<u8>>,
     allow_overwrite: bool,
 ) -> Result<(), HostError> {
     fs::create_dir_all(local_root).map_err(io_err)?;
@@ -553,8 +553,8 @@ pub(crate) fn import_skill_files_with(
     if req.files.len() > MAX_FILES {
         return Err(err(format!("外部技能文件数量超过上限（{MAX_FILES} 个）")));
     }
-    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut lower_paths: BTreeSet<String> = BTreeSet::new();
+    let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut lower_paths: HashSet<String> = HashSet::new();
     let mut findings: Vec<Finding> = Vec::new();
     let mut total_bytes = 0usize;
     for (raw_rel, bytes) in &req.files {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -65,8 +65,8 @@ struct VideoRouteEntry {
 
 #[derive(Debug, Default)]
 struct MediaIndex {
-    blobs: BTreeMap<String, BlobEntry>,
-    videos: BTreeMap<String, VideoRouteEntry>,
+    blobs: HashMap<String, BlobEntry>,
+    videos: HashMap<String, VideoRouteEntry>,
     total_bytes: u64,
     access_seq: u64,
 }
@@ -78,7 +78,7 @@ impl MediaIndex {
     }
 }
 
-fn oldest_key<V>(map: &BTreeMap<String, V>, meta: fn(&V) -> &EntryMeta) -> Option<String> {
+fn oldest_key<V>(map: &HashMap<String, V>, meta: fn(&V) -> &EntryMeta) -> Option<String> {
     map.iter()
         .min_by_key(|(_, e)| meta(e).last_access_seq)
         .map(|(k, _)| k.clone())

@@ -1,6 +1,6 @@
 //! Projections for Live, Usage, and Settings pages.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use zenpie_api::{
@@ -680,7 +680,7 @@ fn project_direct_models(live: &Live) -> Vec<UiDirectModel> {
         .router_config
         .as_ref()
         .map(|cfg| &cfg.disabled_direct_models);
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
     let mut out = Vec::new();
 
     for vendor in live.vendor_rows() {
@@ -1555,7 +1555,7 @@ mod tests {
             proxy: None,
             allow_insecure_http: true,
         }]));
-        let mut disabled = BTreeSet::new();
+        let mut disabled = std::collections::BTreeSet::new();
         disabled.insert("anthropic/claude-sonnet-4-6".to_string());
         live.receive(Update::RouterConfig(RouterConfigDto {
             disabled_direct_models: disabled,

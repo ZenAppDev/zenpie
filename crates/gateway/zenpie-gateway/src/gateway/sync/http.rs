@@ -1,15 +1,8 @@
-use std::sync::Arc;
-
-use crate::gateway::Query;
-use axum::Router;
-use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post, put};
 use serde::Deserialize;
 use zenpie_api::{
-    SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
-    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolveRequest,
-    SyncStatus, SyncTestRequest, SyncTestResult, paths,
+    SyncConfigDto, SyncGatewaySnapshot, SyncPullRequest, SyncPushRequest, SyncResolveRequest,
+    SyncTestRequest,
 };
 use zenpie_x::sync::{SyncConfig, SyncError};
 
@@ -17,20 +10,51 @@ use super::{
     export_gateway_snapshot_with_pending, import_gateway_snapshot, plugin_transport, sync_fetch,
     sync_pull, sync_push, sync_resolve, sync_status, sync_test, update_sync_config,
 };
+use crate::gateway::Json;
 use crate::gateway::admin::AdminError;
-use crate::gateway::{Json, Shared};
+use crate::gateway::admin::rpc::{DispatchMatch, RpcRequest, RpcResult, finish_admin};
 
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(paths::SYNC_STATUS, get(api_status))
-        .route(paths::SYNC_CONFIG, put(api_put_config))
-        .route(paths::SYNC_TEST, post(api_test))
-        .route(paths::SYNC_EXPORT, get(api_export))
-        .route(paths::SYNC_IMPORT, post(api_import))
-        .route(paths::SYNC_FETCH, post(api_fetch))
-        .route(paths::SYNC_PULL, post(api_pull))
-        .route(paths::SYNC_PUSH, post(api_push))
-        .route(paths::SYNC_RESOLVE, post(api_resolve))
+#[inline(never)]
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match segs {
+        ["sync", "status"] => match method {
+            "GET" => DispatchMatch::Handled(api_status(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["sync", "config"] => match method {
+            "PUT" => DispatchMatch::Handled(api_put_config(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["sync", "test"] => match method {
+            "POST" => DispatchMatch::Handled(api_test(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["sync", "export"] => match method {
+            "GET" => DispatchMatch::Handled(api_export(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["sync", "import"] => match method {
+            "POST" => DispatchMatch::Handled(api_import(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["sync", "fetch"] => match method {
+            "POST" => DispatchMatch::Handled(api_fetch(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["sync", "pull"] => match method {
+            "POST" => DispatchMatch::Handled(api_pull(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["sync", "push"] => match method {
+            "POST" => DispatchMatch::Handled(api_push(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["sync", "resolve"] => match method {
+            "POST" => DispatchMatch::Handled(api_resolve(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        _ => DispatchMatch::NotFound,
+    }
 }
 
 fn sync_err_to_admin(err: SyncError) -> AdminError {
@@ -59,33 +83,31 @@ fn json_res<T>(res: Result<T, SyncError>) -> Result<Json<T>, AdminError> {
     res.map(Json).map_err(sync_err_to_admin)
 }
 
-async fn api_status(State(s): State<Arc<Shared>>) -> Result<Json<SyncStatus>, AdminError> {
-    json_res(sync_status(&s).await)
+async fn api_status(req: &RpcRequest) -> RpcResult {
+    finish_admin(json_res(sync_status(&req.shared()).await))
 }
 
-async fn api_put_config(
-    State(s): State<Arc<Shared>>,
-    Json(mut req): Json<SyncConfigDto>,
-) -> Result<Json<SyncConfigUpdateResponse>, AdminError> {
-    if !req.remote_url.trim().is_empty()
+async fn api_put_config(req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let mut body: SyncConfigDto = req.json()?;
+    if !body.remote_url.trim().is_empty()
         && let Some(backend) = plugin_transport::discover_sync_backend(&s).await
         && backend.normalize_target
     {
         let normalized =
-            plugin_transport::normalize_target(&s, &backend, &req.remote_url, &req.branch)
+            plugin_transport::normalize_target(&s, &backend, &body.remote_url, &body.branch)
                 .await
                 .map_err(sync_err_to_admin)?;
-        req.remote_url = normalized.slug;
-        req.branch = normalized.branch;
+        body.remote_url = normalized.slug;
+        body.branch = normalized.branch;
     }
-    json_res(update_sync_config(&s, req))
+    finish_admin(json_res(update_sync_config(&s, body)))
 }
 
-async fn api_test(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SyncTestRequest>,
-) -> Result<Json<SyncTestResult>, AdminError> {
-    json_res(sync_test(&s, req).await)
+async fn api_test(req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let body: SyncTestRequest = req.json()?;
+    finish_admin(json_res(sync_test(&s, body).await))
 }
 
 #[derive(Deserialize, Default)]
@@ -94,47 +116,42 @@ struct ExportQuery {
     include_secrets: bool,
 }
 
-async fn api_export(
-    State(s): State<Arc<Shared>>,
-    Query(q): Query<ExportQuery>,
-) -> Result<Json<SyncGatewaySnapshot>, AdminError> {
+async fn api_export(req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let q: ExportQuery = req.query()?;
     let cfg = SyncConfig::load(&s.dirs.sync_config_path()).map_err(sync_err_to_admin)?;
-    json_res(export_gateway_snapshot_with_pending(
+    finish_admin(json_res(export_gateway_snapshot_with_pending(
         &s,
         &cfg,
         q.include_secrets,
         &[],
-    ))
+    )))
 }
 
-async fn api_import(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SyncGatewaySnapshot>,
-) -> Result<Json<SyncImportResult>, AdminError> {
-    json_res(import_gateway_snapshot(&s, &req).await)
+async fn api_import(req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let body: SyncGatewaySnapshot = req.json()?;
+    finish_admin(json_res(import_gateway_snapshot(&s, &body).await))
 }
 
-async fn api_fetch(State(s): State<Arc<Shared>>) -> Result<Json<SyncStatus>, AdminError> {
-    json_res(sync_fetch(&s).await)
+async fn api_fetch(req: &RpcRequest) -> RpcResult {
+    finish_admin(json_res(sync_fetch(&req.shared()).await))
 }
 
-async fn api_pull(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SyncPullRequest>,
-) -> Result<Json<SyncPullResult>, AdminError> {
-    json_res(sync_pull(&s, req.apply).await)
+async fn api_pull(req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let body: SyncPullRequest = req.json()?;
+    finish_admin(json_res(sync_pull(&s, body.apply).await))
 }
 
-async fn api_push(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SyncPushRequest>,
-) -> Result<Json<SyncPushResult>, AdminError> {
-    json_res(sync_push(&s, req.message.as_deref()).await)
+async fn api_push(req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let body: SyncPushRequest = req.json()?;
+    finish_admin(json_res(sync_push(&s, body.message.as_deref()).await))
 }
 
-async fn api_resolve(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SyncResolveRequest>,
-) -> Result<Json<SyncStatus>, AdminError> {
-    json_res(sync_resolve(&s, &req.path, req.choice).await)
+async fn api_resolve(req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let body: SyncResolveRequest = req.json()?;
+    finish_admin(json_res(sync_resolve(&s, &body.path, body.choice).await))
 }

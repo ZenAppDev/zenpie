@@ -2,10 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::gateway::Json;
-use crate::gateway::Query;
-use axum::Router;
-use axum::extract::{Path as UrlPath, State};
-use axum::routing::{get, post};
+use axum::http::StatusCode;
 use serde::Deserialize;
 use zenpie_api::{CacheMode, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse};
 use zenpie_host::TrustRecord;
@@ -14,6 +11,7 @@ use zenpie_x::json::{Value, json};
 
 use super::{cleanup_staging_dirs, de, fresh_ttl_secs, read_manifest, remove_dir_all_resilient};
 use crate::gateway::admin::AdminError;
+use crate::gateway::admin::rpc::{DispatchMatch, RpcRequest, RpcResult, finish_admin};
 use crate::gateway::state::host_version;
 use crate::gateway::{GatewayError, Shared, lock};
 
@@ -715,45 +713,139 @@ impl Shared {
 
 type R<T> = Result<Json<T>, AdminError>;
 
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(
-            zenpie_api::paths::SOURCES,
-            get(list_sources).post(add_source),
-        )
-        .route(
-            "/api/v1/plugins/sources/{id}",
-            axum::routing::delete(remove_source),
-        )
-        .route(zenpie_api::paths::PLUGIN_CATALOG, get(catalog_route))
-        .route(zenpie_api::paths::PLUGIN_UPDATES, get(updates_route))
-        .route(zenpie_api::paths::PLUGIN_SYNC, post(sync_route))
-        .route(zenpie_api::paths::INSTALL, post(install_preview))
-        .route("/api/v1/plugins/{id}/update/preview", post(update_preview))
-        .route("/api/v1/plugins/{id}/update/apply", post(update_apply))
-        .route("/api/v1/plugins/{id}/rollback", post(rollback_route))
-        .route("/api/v1/plugins/{id}/pin", post(pin_route))
-        .route("/api/v1/plugins/{id}/unpin", post(unpin_route))
-        .route(
-            "/api/v1/plugins/{id}/activate-exclusive",
-            post(activate_exclusive_route),
-        )
-        .route("/api/v1/plugins/{id}", axum::routing::delete(remove_route))
-        .route(
-            zenpie_api::paths::PLUGINS_CATALOG_ICONS,
-            get(catalog_icons_route),
-        )
-        .route(
-            zenpie_api::paths::PLUGINS_UPDATE_SAFE,
-            post(update_safe_route),
-        )
-        .route(
-            zenpie_api::paths::PLUGINS_INSTALL_RECOMMENDED,
-            post(install_recommended_route),
-        )
+#[inline(never)]
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match segs {
+        ["plugins", "sources"] => match method {
+            "GET" => DispatchMatch::Handled(list_sources_route(req).await),
+            "POST" => DispatchMatch::Handled(add_source_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", "sources", id] => match method {
+            "DELETE" => DispatchMatch::Handled(remove_source_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", "catalog"] => match method {
+            "GET" => DispatchMatch::Handled(catalog_route_handler(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", "catalog", "icons"] => match method {
+            "GET" => DispatchMatch::Handled(catalog_icons_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", "updates"] => match method {
+            "GET" => DispatchMatch::Handled(updates_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", "sync"] => match method {
+            "POST" => DispatchMatch::Handled(sync_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", "install"] => match method {
+            "POST" => DispatchMatch::Handled(install_preview_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", "update-safe"] | ["plugins", "install-recommended"] => {
+            super::recommended::dispatch_admin(method, segs, req).await
+        }
+        ["plugins", id, "update", "preview"] => match method {
+            "POST" => DispatchMatch::Handled(update_preview_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "update", "apply"] => match method {
+            "POST" => DispatchMatch::Handled(update_apply_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "rollback"] => match method {
+            "POST" => DispatchMatch::Handled(rollback_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "pin"] => match method {
+            "POST" => DispatchMatch::Handled(pin_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "unpin"] => match method {
+            "POST" => DispatchMatch::Handled(unpin_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "activate-exclusive"] => match method {
+            "POST" => DispatchMatch::Handled(activate_exclusive_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id] => match method {
+            "DELETE" => DispatchMatch::Handled(remove_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        _ => DispatchMatch::NotFound,
+    }
 }
 
-async fn list_sources(State(s): State<Arc<Shared>>) -> R<Sources> {
+async fn list_sources_route(req: &RpcRequest) -> RpcResult {
+    finish_admin(list_sources(req.shared()).await)
+}
+
+async fn add_source_route(req: &RpcRequest) -> RpcResult {
+    let body: AddSourceReq = req.json()?;
+    finish_admin(add_source(req.shared(), body).await)
+}
+
+async fn remove_source_route(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(remove_source(req.shared(), id.to_string()).await)
+}
+
+async fn catalog_route_handler(req: &RpcRequest) -> RpcResult {
+    let query: CatalogQuery = req.query()?;
+    finish_admin(catalog_route(req.shared(), query).await)
+}
+
+async fn updates_route(req: &RpcRequest) -> RpcResult {
+    finish_admin(updates_route_impl(req.shared()).await)
+}
+
+async fn sync_route(req: &RpcRequest) -> RpcResult {
+    let body: Option<PluginSyncRequest> = req.opt_json()?;
+    finish_admin(sync_route_impl(req.shared(), body).await)
+}
+
+async fn install_preview_route(req: &RpcRequest) -> RpcResult {
+    let body: InstallReq = req.json()?;
+    finish_admin(install_preview(req.shared(), body).await)
+}
+
+async fn update_preview_route(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(update_preview(req.shared(), id.to_string()).await)
+}
+
+async fn update_apply_route(id: &str, req: &RpcRequest) -> RpcResult {
+    let body: ApplyReq = req.json()?;
+    finish_admin(update_apply(req.shared(), id.to_string(), body).await)
+}
+
+async fn rollback_route(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(rollback_route_impl(req.shared(), id.to_string()).await)
+}
+
+async fn pin_route(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(pin_route_impl(req.shared(), id.to_string()).await)
+}
+
+async fn unpin_route(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(unpin_route_impl(req.shared(), id.to_string()).await)
+}
+
+async fn remove_route(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(remove_route_impl(req.shared(), id.to_string()).await)
+}
+
+async fn activate_exclusive_route(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(activate_exclusive_route_impl(req.shared(), id.to_string()).await)
+}
+
+async fn catalog_icons_route(req: &RpcRequest) -> RpcResult {
+    finish_admin(catalog_icons_route_impl(req.shared()).await)
+}
+
+async fn list_sources(s: Arc<Shared>) -> R<Sources> {
     Ok(Json(s.sources()?))
 }
 
@@ -765,7 +857,7 @@ struct AddSourceReq {
     index_url: Option<String>,
 }
 
-async fn add_source(State(s): State<Arc<Shared>>, Json(r): Json<AddSourceReq>) -> R<Source> {
+async fn add_source(s: Arc<Shared>, r: AddSourceReq) -> R<Source> {
     Ok(Json(s.add_source(
         &r.id,
         &r.repository,
@@ -773,7 +865,7 @@ async fn add_source(State(s): State<Arc<Shared>>, Json(r): Json<AddSourceReq>) -
     )?))
 }
 
-async fn remove_source(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+async fn remove_source(s: Arc<Shared>, id: String) -> R<Value> {
     s.remove_source(&id)?;
     Ok(Json(json!({"ok": true})))
 }
@@ -786,14 +878,11 @@ struct CatalogQuery {
     mark_seen: bool,
 }
 
-async fn catalog_route(
-    State(s): State<Arc<Shared>>,
-    Query(q): Query<CatalogQuery>,
-) -> R<PluginCatalogResponse> {
+async fn catalog_route(s: Arc<Shared>, q: CatalogQuery) -> R<PluginCatalogResponse> {
     Ok(Json(s.catalog_local(q.source.as_deref(), q.mark_seen)?))
 }
 
-async fn updates_route(State(s): State<Arc<Shared>>) -> R<Vec<zenpie_api::PluginUpdateStatus>> {
+async fn updates_route_impl(s: Arc<Shared>) -> R<Vec<zenpie_api::PluginUpdateStatus>> {
     let mut list = s.updates_local()?;
     if let Some(host) = &s.local_host
         && let Ok(val) = host.check_updates_from_cache_json(&s.dirs.cache)
@@ -808,11 +897,8 @@ async fn updates_route(State(s): State<Arc<Shared>>) -> R<Vec<zenpie_api::Plugin
     Ok(Json(list))
 }
 
-async fn sync_route(
-    State(s): State<Arc<Shared>>,
-    body: Option<Json<PluginSyncRequest>>,
-) -> R<PluginSyncResponse> {
-    let req = body.map(|b| b.0).unwrap_or_default();
+async fn sync_route_impl(s: Arc<Shared>, body: Option<PluginSyncRequest>) -> R<PluginSyncResponse> {
+    let req = body.unwrap_or_default();
     Ok(Json(s.sync_indexes(&req).await?))
 }
 
@@ -828,10 +914,7 @@ struct InstallReq {
     release_api_url: Option<String>,
 }
 
-async fn install_preview(
-    State(s): State<Arc<Shared>>,
-    Json(r): Json<InstallReq>,
-) -> R<zenpie_api::PluginUpdateDiff> {
+async fn install_preview(s: Arc<Shared>, r: InstallReq) -> R<zenpie_api::PluginUpdateDiff> {
     if let Some(repo) = r.repository.as_deref().filter(|s| !s.trim().is_empty()) {
         return Ok(Json(
             s.preview_repo_unified(repo, r.release_api_url.as_deref())
@@ -840,7 +923,7 @@ async fn install_preview(
     }
     let id = r.id.ok_or_else(|| {
         AdminError::new(
-            axum::http::StatusCode::BAD_REQUEST,
+            StatusCode::BAD_REQUEST,
             "invalid_input",
             "需要提供插件 id 或单插件仓库 repository",
         )
@@ -848,10 +931,7 @@ async fn install_preview(
     Ok(Json(s.preview_unified(&id, r.source.as_deref()).await?))
 }
 
-async fn update_preview(
-    State(s): State<Arc<Shared>>,
-    UrlPath(id): UrlPath<String>,
-) -> R<zenpie_api::PluginUpdateDiff> {
+async fn update_preview(s: Arc<Shared>, id: String) -> R<zenpie_api::PluginUpdateDiff> {
     Ok(Json(s.preview_unified(&id, None).await?))
 }
 
@@ -862,18 +942,14 @@ struct ApplyReq {
     enable: Option<bool>,
 }
 
-async fn update_apply(
-    State(s): State<Arc<Shared>>,
-    UrlPath(id): UrlPath<String>,
-    Json(r): Json<ApplyReq>,
-) -> R<Value> {
+async fn update_apply(s: Arc<Shared>, id: String, r: ApplyReq) -> R<Value> {
     Ok(Json(
         s.apply_staged_unified(&id, &r.expected_combined_sha256, r.enable)
             .await?,
     ))
 }
 
-async fn rollback_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+async fn rollback_route_impl(s: Arc<Shared>, id: String) -> R<Value> {
     let v = if s.is_local_plugin(&id)
         && let Some(host) = &s.local_host
     {
@@ -891,7 +967,7 @@ async fn rollback_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<Strin
     Ok(Json(json!({"version": v})))
 }
 
-async fn pin_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+async fn pin_route_impl(s: Arc<Shared>, id: String) -> R<Value> {
     if s.is_local_plugin(&id)
         && let Some(host) = &s.local_host
     {
@@ -908,7 +984,7 @@ async fn pin_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -
     Ok(Json(json!({"ok": true})))
 }
 
-async fn unpin_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+async fn unpin_route_impl(s: Arc<Shared>, id: String) -> R<Value> {
     if s.is_local_plugin(&id)
         && let Some(host) = &s.local_host
     {
@@ -925,7 +1001,7 @@ async fn unpin_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>)
     Ok(Json(json!({"ok": true})))
 }
 
-async fn remove_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+async fn remove_route_impl(s: Arc<Shared>, id: String) -> R<Value> {
     if s.is_local_plugin(&id)
         && let Some(host) = &s.local_host
     {
@@ -937,10 +1013,7 @@ async fn remove_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>
     Ok(Json(json!({"ok": true})))
 }
 
-async fn activate_exclusive_route(
-    State(s): State<Arc<Shared>>,
-    UrlPath(id): UrlPath<String>,
-) -> R<Value> {
+async fn activate_exclusive_route_impl(s: Arc<Shared>, id: String) -> R<Value> {
     if s.is_local_plugin(&id)
         && let Some(host) = &s.local_host
     {
@@ -956,41 +1029,8 @@ async fn activate_exclusive_route(
     Ok(Json(s.activate_exclusive(&id).await?))
 }
 
-async fn catalog_icons_route(State(s): State<Arc<Shared>>) -> R<zenpie_api::CatalogIconsResponse> {
+async fn catalog_icons_route_impl(s: Arc<Shared>) -> R<zenpie_api::CatalogIconsResponse> {
     let cached = s.warm_cached_catalog_icons()?;
     s.spawn_catalog_icons_sync();
     Ok(Json(zenpie_api::CatalogIconsResponse { icons: cached }))
-}
-
-async fn update_safe_route(State(s): State<Arc<Shared>>) -> R<zenpie_api::SafeBatchUpdateResult> {
-    Ok(Json(super::safe_update::run_safe_batch_update(&s).await?))
-}
-
-async fn install_recommended_route(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<zenpie_api::InstallRecommendedRequest>,
-) -> R<Value> {
-    if let Some(reason) = super::recommended::first_disallowed_recommended_id(&req.ids) {
-        return Err(AdminError::new(
-            axum::http::StatusCode::FORBIDDEN,
-            "recommended_not_allowed",
-            reason,
-        ));
-    }
-    let result = super::recommended::install_recommended_plugins(&s, &req.ids).await;
-    if result.get("ok").and_then(Value::as_bool) == Some(false) {
-        let reason = result
-            .get("failed")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(|item| item.get("error"))
-            .and_then(Value::as_str)
-            .unwrap_or("核心推荐插件未通过安全策略校验，请先交互式预览并手动确认安装");
-        return Err(AdminError::new(
-            axum::http::StatusCode::FORBIDDEN,
-            "recommended_confirmation_required",
-            reason,
-        ));
-    }
-    Ok(Json(result))
 }

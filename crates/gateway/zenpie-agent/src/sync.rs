@@ -4,7 +4,7 @@ mod skill;
 mod snapshot;
 mod types;
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -668,7 +668,7 @@ impl SyncExecutor {
         };
 
         let snap = write_snapshot(&snap_dir, &id, &preview.agent, &preview.changes, &created)?;
-        let mut pending_sync_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut pending_sync_dirs: HashSet<PathBuf> = HashSet::new();
 
         for (i, c) in preview.changes.iter().enumerate() {
             let fsync = matches!(

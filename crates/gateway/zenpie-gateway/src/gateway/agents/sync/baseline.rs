@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -640,11 +640,13 @@ fn collect_structured_diffs(
     }
     match (before, after) {
         (Some(Value::Object(b_map)), Some(Value::Object(a_map))) => {
-            let keys: BTreeSet<&str> = b_map
+            let mut keys: Vec<&str> = b_map
                 .keys()
                 .chain(a_map.keys())
                 .map(String::as_str)
                 .collect();
+            zenpie_x::sort::sort_by(&mut keys, |a, b| a.cmp(b));
+            keys.dedup();
             for key in keys {
                 prefix.push(key.to_string());
                 collect_structured_diffs(
@@ -664,7 +666,9 @@ fn collect_structured_diffs(
                 }
                 return;
             }
-            let keys: BTreeSet<&str> = a_map.keys().map(String::as_str).collect();
+            let mut keys: Vec<&str> = a_map.keys().map(String::as_str).collect();
+            zenpie_x::sort::sort_by(&mut keys, |a, b| a.cmp(b));
+            keys.dedup();
             for key in keys {
                 prefix.push(key.to_string());
                 collect_structured_diffs(None, a_map.get(key), prefix, skip_prefixes, out);
@@ -1009,7 +1013,7 @@ fn merge_structured_baseline(
         Vec<&'a BaselineStructuredEntry>,
         Vec<&'a BaselineMcpEntry>,
     );
-    let mut by_path: BTreeMap<&str, PathEntries<'_>> = BTreeMap::new();
+    let mut by_path: HashMap<&str, PathEntries<'_>> = HashMap::new();
     for entry in structured_entries {
         by_path
             .entry(entry.path.as_str())
@@ -1025,7 +1029,9 @@ fn merge_structured_baseline(
             .push(entry);
     }
 
-    for (virt_path, (real, structured, removed)) in by_path {
+    let mut path_entries: Vec<(&str, PathEntries<'_>)> = by_path.into_iter().collect();
+    zenpie_x::sort::sort_by(&mut path_entries, |a, b| a.0.cmp(b.0));
+    for (virt_path, (real, structured, removed)) in path_entries {
         let pos = preview.changes.iter().position(|c| c.path == virt_path);
         let cur_disk = std::fs::read_to_string(&real).ok();
         let unsync_after = pos.and_then(|i| preview.changes[i].after.clone());

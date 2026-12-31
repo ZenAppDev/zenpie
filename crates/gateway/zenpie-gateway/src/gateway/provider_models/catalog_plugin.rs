@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use zenpie_api::{ModelPricing, ProviderModelItem, ProviderModelLimit};
@@ -50,9 +50,11 @@ async fn invoke_catalog_action(
 }
 
 fn catalog_candidates(s: &Shared) -> Vec<String> {
-    let mut ids: BTreeSet<String> = active_tools_plugins(s).into_iter().collect();
+    let mut ids: HashSet<String> = active_tools_plugins(s).into_iter().collect();
     ids.extend(s.bus.active_multi(Slot::Tools));
-    ids.into_iter().collect()
+    let mut ids: Vec<String> = ids.into_iter().collect();
+    zenpie_x::sort::sort_by(&mut ids, |a, b| a.cmp(b));
+    ids
 }
 
 pub(super) async fn discover_catalog_plugin(s: &Shared) -> Option<CatalogPlugin> {
@@ -440,7 +442,7 @@ pub(super) async fn enrich_batch(s: &Shared, requests: &mut [EnrichRequest<'_>])
         else {
             continue;
         };
-        let by_id: BTreeMap<&str, &Value> = models_arr
+        let by_id: HashMap<&str, &Value> = models_arr
             .iter()
             .filter_map(|m| Some((m.get("id")?.as_str()?, m)))
             .collect();

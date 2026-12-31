@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use zenpie_api::ProviderModelFetchStatus;
 use zenpie_core::config::GatewayConfig;
@@ -93,7 +93,7 @@ fn synthesize_auto_group_routes(
     if active_plugins.is_empty() {
         return Vec::new();
     }
-    let taken_names: BTreeSet<&str> = cfg
+    let taken_names: HashSet<&str> = cfg
         .router
         .routes
         .iter()
@@ -105,7 +105,7 @@ fn synthesize_auto_group_routes(
         cfg,
         &active_plugins,
     );
-    let mut grouped: BTreeMap<String, Vec<RouteCandidateConfig>> = BTreeMap::new();
+    let mut grouped: HashMap<String, Vec<RouteCandidateConfig>> = HashMap::new();
     for entry in &snap.providers {
         if entry.status == ProviderModelFetchStatus::Unconfigured {
             continue;
@@ -158,7 +158,9 @@ fn synthesize_auto_group_routes(
         }
     }
     let mut out = Vec::new();
-    for (model_id, mut candidates) in grouped {
+    let mut groups: Vec<(String, Vec<RouteCandidateConfig>)> = grouped.into_iter().collect();
+    zenpie_x::sort::sort_by(&mut groups, |a, b| a.0.cmp(&b.0));
+    for (model_id, mut candidates) in groups {
         if candidates.len() < 2 {
             continue;
         }

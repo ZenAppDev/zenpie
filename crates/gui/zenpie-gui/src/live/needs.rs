@@ -3,7 +3,7 @@
 //! The title belongs to the kind of permission and never changes. The line under it says how far it
 //! goes, and `details` holds every entry the plugin declares, with paths written the way a user knows them.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use zenpie_api::CapabilityDiff;
 use zenpie_gui_model::i18n::{HostKey, Locale, current_locale, host_fmt, host_text};
@@ -139,13 +139,14 @@ pub(super) fn needs_of_for(plugin: &str, asked: &CapabilityDiff, locale: Locale)
 }
 
 fn sites(hosts: &[String], locale: Locale) -> String {
-    let mut sites: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sites: HashMap<String, usize> = HashMap::new();
     for host in hosts {
         let mut end: Vec<&str> = host.rsplit('.').take(2).collect();
         end.reverse();
         *sites.entry(end.join(".")).or_default() += 1;
     }
-    let names: Vec<String> = sites.into_keys().collect();
+    let mut names: Vec<String> = sites.into_keys().collect();
+    zenpie_x::sort::sort_by(&mut names, |a, b| a.cmp(b));
     match names.as_slice() {
         [a] if hosts.len() == 1 => host_fmt(
             locale,

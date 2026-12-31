@@ -45,7 +45,7 @@ impl LocalHost {
         let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
         let (indexes, enabled_sources) = load_cached_indexes(&sources, cache_dir);
         let mut out = Vec::new();
-        let manifests: Vec<Manifest> = lock(&self.records)
+        let mut manifests: Vec<Manifest> = lock(&self.records)
             .values()
             .filter_map(|r| {
                 r.candidate
@@ -54,6 +54,7 @@ impl LocalHost {
                     .or_else(|| r.rejected_manifest.clone())
             })
             .collect();
+        zenpie_x::sort::sort_by(&mut manifests, |a, b| a.id.cmp(&b.id));
         for m in manifests {
             let state = InstallState::load(&self.data_dir, &m.id);
             out.push(discovery::check_update_with_enabled_sources(

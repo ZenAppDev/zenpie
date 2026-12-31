@@ -3,7 +3,7 @@ pub mod paste;
 pub mod skills_catalog;
 pub mod tool_groups;
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use zenpie_api::{MatrixCapability, MatrixRowDto, PeerHealth, PeerInfo, ReflectedToolInfo};
 use zenpie_decl::{Assignment, Targets, assignments_of};
@@ -96,7 +96,7 @@ pub use zenpie_api::{
     is_agent_enabled_on_assignment, unassigned_assignment as unassigned,
 };
 
-fn norm_agents(agents: &[String]) -> BTreeSet<String> {
+fn norm_agents(agents: &[String]) -> HashSet<String> {
     agents
         .iter()
         .map(|a| canonical_agent_id(a))
@@ -161,7 +161,7 @@ pub fn set_agent_on_assignment(
     let mut set = match &next.targets {
         Targets::Global => norm_agents(column_agents),
         Targets::Specific { agents } => norm_agents(agents),
-        _ => BTreeSet::new(),
+        _ => HashSet::new(),
     };
     if !column_agents.is_empty() {
         let valid = norm_agents(column_agents);
@@ -172,9 +172,9 @@ pub fn set_agent_on_assignment(
     } else {
         set.remove(&target);
     }
-    next.targets = Targets::Specific {
-        agents: set.into_iter().collect(),
-    };
+    let mut sorted: Vec<String> = set.into_iter().collect();
+    zenpie_x::sort::sort_by(&mut sorted, |a, b| a.cmp(b));
+    next.targets = Targets::Specific { agents: sorted };
     next
 }
 
@@ -273,7 +273,7 @@ fn build_mcp_extra_rows(
         }
         out.push(mk(merged));
     }
-    let mut seen_peer = BTreeSet::new();
+    let mut seen_peer = HashSet::new();
     for peer in peers.iter().filter(|p| p.enabled) {
         for svc in &peer.mcp_services {
             let sid = svc.id.trim();

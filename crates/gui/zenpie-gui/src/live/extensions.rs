@@ -1,6 +1,6 @@
 //! Skills, MCP servers and the shared rules: who uses them, and the kits they are grouped in.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -28,7 +28,7 @@ const RULES: &str = "AGENTS.md";
 /// Where the kits are kept in the desktop preferences.
 const KITS: &str = "kits";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Rules,
@@ -76,7 +76,7 @@ impl Kind {
 }
 
 /// Written as `kind:id`, also in the kits on disk.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExtId {
     pub kind: Kind,
     pub id: String,
@@ -288,7 +288,7 @@ impl Live {
     }
 
     fn save_rows(&mut self, changed: Vec<(MatrixRow, Assignment)>) -> Vec<Command> {
-        let mut batches: BTreeMap<Capability, Vec<MatrixRow>> = BTreeMap::new();
+        let mut batches: HashMap<Capability, Vec<MatrixRow>> = HashMap::new();
         for (row, assignment) in changed {
             self.wanted_rows
                 .insert(ExtId::of(&row), (assignment.clone(), Instant::now()));
@@ -297,8 +297,11 @@ impl Live {
                 .or_default()
                 .push(MatrixRow { assignment, ..row });
         }
-        batches
-            .into_values()
+        let mut kinds: Vec<Capability> = batches.keys().copied().collect();
+        zenpie_x::sort::sort_by(&mut kinds, |a, b| a.cmp(b));
+        kinds
+            .into_iter()
+            .filter_map(|kind| batches.remove(&kind))
             .map(Command::SaveMatrixBatch)
             .collect()
     }

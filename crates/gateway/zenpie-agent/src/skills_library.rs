@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -242,7 +242,7 @@ pub(crate) struct LockedSkillInfo {
 fn write_and_swap_skill_files(
     root: &Path,
     dest: &Path,
-    files: &BTreeMap<String, Vec<u8>>,
+    files: &HashMap<String, Vec<u8>>,
 ) -> Result<(), HostError> {
     let staged = zenpie_x::tmp::TempDir::create_in(root, ".skill-").map_err(err)?;
     for (name, content) in files {
@@ -937,9 +937,9 @@ fn remove_managed_skill_dir(root: &Path, rel_path: &str) -> Result<bool, HostErr
     Ok(true)
 }
 
-fn read_verified(root: &Path, source: &Metadata) -> Result<BTreeMap<String, Vec<u8>>, HostError> {
+fn read_verified(root: &Path, source: &Metadata) -> Result<HashMap<String, Vec<u8>>, HostError> {
     let mut remaining = MAX_BYTES;
-    let mut files = BTreeMap::new();
+    let mut files = HashMap::new();
     ensure_directory(root.parent().ok_or_else(|| err("受管技能缺少父目录"))?)?;
     ensure_directory(root)?;
     if source.file_hashes.len() > 256

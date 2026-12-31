@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -545,7 +545,7 @@ pub async fn update_remote_server(
 pub fn build_workspace_summaries(
     managed: &[DesktopNodeRecord],
     local_peers: &[PeerInfo],
-    health_cache: &BTreeMap<String, RemoteHealthEntry>,
+    health_cache: &HashMap<String, RemoteHealthEntry>,
 ) -> Vec<WorkspaceServerSummary> {
     let mut out = Vec::with_capacity(managed.len() + local_peers.len());
     for rec in managed {
@@ -607,7 +607,7 @@ pub fn build_workspace_summaries(
 
 pub async fn probe_all_managed_servers(
     managed: &[DesktopNodeRecord],
-) -> BTreeMap<String, RemoteHealthEntry> {
+) -> HashMap<String, RemoteHealthEntry> {
     let handles: Vec<_> = managed
         .iter()
         .filter_map(|rec| {
@@ -618,7 +618,7 @@ pub async fn probe_all_managed_servers(
             }))
         })
         .collect();
-    let mut map = BTreeMap::new();
+    let mut map = HashMap::new();
     for h in handles {
         if let Ok((id, entry)) = h.await {
             map.insert(id, entry);

@@ -138,15 +138,15 @@ pub(crate) async fn track_inference_activity(
     })
 }
 
-pub(crate) async fn track_admin_activity(
-    State(shared): State<Arc<Shared>>,
-    req: Request,
-    next: Next,
-) -> Response {
-    let is_read_only = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    if is_read_only || req.uri().path() == zenpie_api::paths::SHUTDOWN {
-        return next.run(req).await;
+pub(crate) fn enter_admin_activity(
+    shared: &Shared,
+    method: &Method,
+    path: &str,
+) -> Option<ActivityGuard> {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+        || path == zenpie_api::paths::SHUTDOWN
+    {
+        return None;
     }
-    let _guard = shared.activity.enter();
-    next.run(req).await
+    Some(shared.activity.enter())
 }

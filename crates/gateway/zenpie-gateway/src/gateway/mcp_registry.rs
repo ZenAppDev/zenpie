@@ -1,14 +1,9 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::gateway::Json;
-use crate::gateway::Query;
-use axum::Router;
-use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode};
-use axum::routing::{get, post};
-use zenpie_api::{McpAuthHeaderInput, mcp_registry as api, paths};
+use zenpie_api::{McpAuthHeaderInput, mcp_registry as api};
 use zenpie_host::bus::ErrorCode;
 use zenpie_host::{Capabilities, wasm::HttpPolicy};
 use zenpie_x::json::json;
@@ -16,6 +11,7 @@ use zenpie_x::url::Url;
 
 use super::Shared;
 use super::admin::AdminError;
+use super::admin::rpc::{DispatchMatch, RpcRequest, RpcResult, finish_admin};
 use super::mcp_servers::{
     MODULE, RegistryUpsertCommit, active_mcp_plugin_id, commit_registry_upsert,
     extract_registry_header_secrets_and_meta, invalid, invoke_mcp_ui_action, map_action_err,
@@ -29,14 +25,24 @@ const REGISTRY_CALL_BUDGET: Duration = Duration::from_secs(20);
 
 type ResultJson<T> = Result<Json<T>, AdminError>;
 
-pub(super) fn routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(
-            paths::MCP_REGISTRY_SEARCH,
-            get(search_query).post(search_json),
-        )
-        .route(paths::MCP_REGISTRY_PREVIEW, post(preview))
-        .route(paths::MCP_REGISTRY_CONFIRM, post(confirm))
+#[inline(never)]
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match segs {
+        ["mcp", "registries", "search"] => match method {
+            "GET" => DispatchMatch::Handled(search_query(req).await),
+            "POST" => DispatchMatch::Handled(search_json(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["mcp", "registries", "preview"] => match method {
+            "POST" => DispatchMatch::Handled(preview(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["mcp", "registries", "confirm"] => match method {
+            "POST" => DispatchMatch::Handled(confirm(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        _ => DispatchMatch::NotFound,
+    }
 }
 
 fn plugin_unavailable(message: impl Into<String>) -> AdminError {
@@ -90,18 +96,14 @@ fn valid_record(name: &str, version: &str) -> bool {
         && server_path_part(version, 128)
 }
 
-async fn search_query(
-    State(s): State<Arc<Shared>>,
-    Query(req): Query<api::Search>,
-) -> ResultJson<api::SearchPage> {
-    search(&s, req).await
+async fn search_query(req: &RpcRequest) -> RpcResult {
+    let body: api::Search = req.query()?;
+    finish_admin(search(&req.shared(), body).await)
 }
 
-async fn search_json(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<api::Search>,
-) -> ResultJson<api::SearchPage> {
-    search(&s, req).await
+async fn search_json(req: &RpcRequest) -> RpcResult {
+    let body: api::Search = req.json()?;
+    finish_admin(search(&req.shared(), body).await)
 }
 
 async fn search(s: &Shared, req: api::Search) -> ResultJson<api::SearchPage> {
@@ -322,14 +324,13 @@ fn lookup_cached_preview(s: &Shared, req: &api::Confirm) -> Option<(api::Preview
         .cloned()
 }
 
-async fn preview(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<api::PreviewRequest>,
-) -> ResultJson<api::Preview> {
-    if !valid_record(&req.name, &req.version) {
+async fn preview(req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let body: api::PreviewRequest = req.json()?;
+    if !valid_record(&body.name, &body.version) {
         return Err(invalid("请选择明确的 MCP 服务版本"));
     }
-    if let Some(ref src) = req.source
+    if let Some(ref src) = body.source
         && !src.trim().is_empty()
         && !server_path_part(src.trim(), 32)
     {
@@ -342,9 +343,9 @@ async fn preview(
     };
     let payload = json!({
         "action": "registry-preview",
-        "name": req.name,
-        "version": req.version,
-        "source": req.source,
+        "name": body.name,
+        "version": body.version,
+        "source": body.source,
         "now_unix_secs": zenpie_x::now_unix_secs(),
     });
     let val = invoke_mcp_ui_action(&s, &plugin_id, payload, REGISTRY_CALL_BUDGET)
@@ -370,31 +371,30 @@ async fn preview(
             .unwrap_or(false);
     let raw: api::Preview =
         zenpie_x::json::from_value(val).map_err(|e| registry_error(e.to_string()))?;
-    let sealed = validate_and_seal_preview(&req, raw)?;
+    let sealed = validate_and_seal_preview(&body, raw)?;
     cache_preview(&s, &sealed, oauth_first);
-    Ok(Json(sealed))
+    finish_admin(Ok(Json(sealed)))
 }
 
-async fn confirm(
-    State(s): State<Arc<Shared>>,
-    Json(mut req): Json<api::Confirm>,
-) -> ResultJson<api::Added> {
-    let (reviewed, preview_oauth_first) = lookup_cached_preview(&s, &req)
+async fn confirm(req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let mut body: api::Confirm = req.json()?;
+    let (reviewed, preview_oauth_first) = lookup_cached_preview(&s, &body)
         .ok_or_else(|| invalid("审阅缓存已失效，请重新打开服务详情"))?;
-    if req.sha256 != reviewed.sha256 {
+    if body.sha256 != reviewed.sha256 {
         return Err(invalid("服务详情已变化，请重新审阅"));
     }
     let endpoint = reviewed
         .endpoints
         .iter()
-        .find(|endpoint| endpoint.url == req.url)
+        .find(|endpoint| endpoint.url == body.url)
         .ok_or_else(|| invalid("请选择已审阅的 HTTPS 端点"))?;
-    if req.agents.len() > 64 || req.agents.iter().any(|a| !server_path_part(a, 64)) {
+    if body.agents.len() > 64 || body.agents.iter().any(|a| !server_path_part(a, 64)) {
         return Err(invalid("Agent 选择不合法"));
     }
-    req.agents.sort_unstable();
-    req.agents.dedup();
-    if req.headers.iter().any(|(name, value)| {
+    body.agents.sort_unstable();
+    body.agents.dedup();
+    if body.headers.iter().any(|(name, value)| {
         value.len() > 4096
             || value.trim().is_empty()
             || HeaderValue::from_str(value).is_err()
@@ -405,21 +405,21 @@ async fn confirm(
     if let Some(field) = endpoint
         .headers
         .iter()
-        .find(|field| field.required && !req.headers.contains_key(&field.name))
+        .find(|field| field.required && !body.headers.contains_key(&field.name))
     {
         return Err(invalid(format!("请填写 {}", field.name)));
     }
     let active_id = active_mcp_plugin_id(&s)
         .ok_or_else(|| plugin_unavailable("未安装或未启用 MCP 工具核心组件，请先在插件市场安装"))?;
-    if req.plugin_id.trim().is_empty() {
-        req.plugin_id = active_id;
-    } else if req.plugin_id != active_id {
+    if body.plugin_id.trim().is_empty() {
+        body.plugin_id = active_id;
+    } else if body.plugin_id != active_id {
         return Err(invalid("MCP 工具核心组件已切换，请重新打开在线目录"));
     }
 
     let capabilities = invoke_mcp_ui_action(
         &s,
-        &req.plugin_id,
+        &body.plugin_id,
         json!({"action": "registry-capabilities"}),
         Duration::from_secs(5),
     )
@@ -428,7 +428,7 @@ async fn confirm(
     let supports_registry = capabilities
         .as_ref()
         .is_some_and(|value| value["registry_http"] == true);
-    if !supports_registry && !req.headers.is_empty() {
+    if !supports_registry && !body.headers.is_empty() {
         return Err(invalid(
             "请更新 MCP 工具核心组件，以使用在线目录声明的请求头",
         ));
@@ -436,7 +436,7 @@ async fn confirm(
 
     let mut header_inputs = Vec::new();
     for field in &endpoint.headers {
-        let Some(raw_value) = req.headers.get(&field.name) else {
+        let Some(raw_value) = body.headers.get(&field.name) else {
             continue;
         };
         let value = if field.bearer {
@@ -456,13 +456,13 @@ async fn confirm(
     let enable_oauth = preview_oauth_first && header_inputs.is_empty();
 
     let cfg0 = s.config();
-    let settings0 = cfg0.settings(&req.plugin_id, MODULE);
-    let (existing_pools, pools_with_keys) = pool_snapshot_lists(&cfg0, &req.plugin_id);
+    let settings0 = cfg0.settings(&body.plugin_id, MODULE);
+    let (existing_pools, pools_with_keys) = pool_snapshot_lists(&cfg0, &body.plugin_id);
     let registry_source = reviewed
         .listing
         .source
         .as_deref()
-        .or(req.record.source.as_deref())
+        .or(body.record.source.as_deref())
         .unwrap_or("official");
 
     let mut upsert_call = json!({
@@ -475,25 +475,25 @@ async fn confirm(
         "label": reviewed.listing.title,
         "url": endpoint.url,
         "auth_headers": header_meta,
-        "agents": req.agents,
+        "agents": body.agents,
         "load_mode": "dynamic",
         "source": {
             "kind": "registry",
             "registry": registry_source,
-            "registry_name": req.record.name,
-            "version": req.record.version,
+            "registry_name": body.record.name,
+            "version": body.record.version,
         },
     });
     if enable_oauth {
         upsert_call["oauth"] = json!({"enabled": true});
     }
-    let plan = invoke_mcp_ui_action(&s, &req.plugin_id, upsert_call, REGISTRY_CALL_BUDGET)
+    let plan = invoke_mcp_ui_action(&s, &body.plugin_id, upsert_call, REGISTRY_CALL_BUDGET)
         .await
         .map_err(map_action_err)?;
     map_plan_rejection(&plan)?;
 
     let master_key = s.key.clone();
-    let plugin_id = req.plugin_id.clone();
+    let plugin_id = body.plugin_id.clone();
     let host = endpoint.host.as_str();
     let res = {
         let mut edit = s.begin_config_edit("mcp.registry_added");
@@ -541,5 +541,5 @@ async fn confirm(
     } else {
         None
     };
-    Ok(Json(api::Added { id, tool_count }))
+    finish_admin(Ok(Json(api::Added { id, tool_count })))
 }

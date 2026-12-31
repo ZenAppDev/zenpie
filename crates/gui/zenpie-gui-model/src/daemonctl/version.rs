@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
@@ -10,7 +10,7 @@ use zenpie_x::json::Value;
 use zenpie_x::ota::SemVer;
 
 const BINARY_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-static UPGRADE_ATTEMPTS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
+static UPGRADE_ATTEMPTS: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VersionAlignmentDecision {
@@ -130,9 +130,9 @@ pub fn decide_version_alignment(
 fn with_attempts<R>(
     ep: &Endpoint,
     ver: &str,
-    f: impl FnOnce(&mut BTreeSet<(String, String)>, (String, String)) -> R,
+    f: impl FnOnce(&mut HashSet<(String, String)>, (String, String)) -> R,
 ) -> R {
-    let set = UPGRADE_ATTEMPTS.get_or_init(|| Mutex::new(BTreeSet::new()));
+    let set = UPGRADE_ATTEMPTS.get_or_init(|| Mutex::new(HashSet::new()));
     let mut guard = set
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

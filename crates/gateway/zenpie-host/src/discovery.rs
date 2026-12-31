@@ -2,7 +2,7 @@ mod cache;
 mod catalog;
 mod staging;
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -396,7 +396,7 @@ impl RegistryIndex {
                 index.repository, source.repository
             )));
         }
-        let mut ids = BTreeSet::new();
+        let mut ids = HashSet::new();
         for p in &index.plugins {
             check_plugin_id(&p.id)?;
             for old_id in &p.replaces {

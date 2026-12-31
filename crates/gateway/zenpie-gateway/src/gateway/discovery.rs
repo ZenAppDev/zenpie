@@ -3,7 +3,7 @@ pub(crate) mod recommended;
 pub(crate) mod safe_update;
 mod stage;
 
-pub(crate) use self::stage::admin_routes;
+pub(crate) use self::stage::dispatch_admin;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;

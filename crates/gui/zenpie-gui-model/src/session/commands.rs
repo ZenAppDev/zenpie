@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -65,7 +65,7 @@ pub fn plugin_model_refresh_target(
     changed_plugin_ids: &[&str],
 ) -> Option<(Option<String>, Option<String>)> {
     let mut has_tools = false;
-    let mut provider_ids = BTreeSet::new();
+    let mut provider_ids = HashSet::new();
     for id in changed_plugin_ids {
         let Some(row) = local
             .installed

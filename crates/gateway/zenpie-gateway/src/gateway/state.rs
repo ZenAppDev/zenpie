@@ -6,7 +6,7 @@ mod router_settings;
 use self::router_settings::synthesize_router_settings_for_runtime;
 pub(crate) use self::router_settings::{effective_router_config, synthesize_router_settings};
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -291,7 +291,7 @@ pub struct Shared {
     pub(crate) plugin_transport: Arc<LazyOutboundTransport>,
     pub(crate) plugin_private_transport: Arc<LazyOutboundTransport>,
     pub(crate) http_policy: HttpPolicy,
-    pub(crate) effort_clamp: Mutex<BTreeMap<(String, String), Vec<String>>>,
+    pub(crate) effort_clamp: Mutex<HashMap<(String, String), Vec<String>>>,
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
     pub(crate) discovery_generation: AtomicU64,
     pub(crate) mcp_cache_epoch: AtomicU64,
@@ -299,12 +299,12 @@ pub struct Shared {
     pub(crate) remote_agent_io_lock: RwLock<()>,
     pub(crate) mcp_preview_cache: Mutex<VecDeque<(zenpie_api::mcp_registry::Preview, bool)>>,
     pub(crate) mcp_oauth_flows: Mutex<super::mcp_servers::PendingMcpOAuthFlows>,
-    pub(crate) mcp_oauth_refresh_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    pub(crate) mcp_oauth_refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) provider_models: Arc<super::provider_models::ProviderModelsStore>,
     pub(crate) provider_oauth: Arc<super::admin::ProviderOAuthCoordinator>,
     pub(crate) media: Arc<super::media::MediaStore>,
     pub(crate) keypool_health_dirty: Arc<tokio::sync::Notify>,
-    pub(crate) staged: Mutex<BTreeMap<String, zenpie_host::discovery::Staged>>,
+    pub(crate) staged: Mutex<HashMap<String, zenpie_host::discovery::Staged>>,
     pub(crate) dev_network: bool,
     pub(crate) allow_stdio_mcp: bool,
     pub(crate) local_host_enabled: bool,
@@ -594,7 +594,7 @@ impl Shared {
         let shared = Arc::new(Self {
             mcp_preview_cache: Mutex::new(VecDeque::new()),
             mcp_oauth_flows: Mutex::new(super::mcp_servers::PendingMcpOAuthFlows::default()),
-            mcp_oauth_refresh_locks: Mutex::new(BTreeMap::new()),
+            mcp_oauth_refresh_locks: Mutex::new(HashMap::new()),
             provider_models,
             provider_oauth: Arc::new(super::admin::ProviderOAuthCoordinator::open(&dirs.state)),
             media: Arc::new(super::media::MediaStore::open(&dirs.cache)),
@@ -653,14 +653,14 @@ impl Shared {
             skills_sessions,
             local_import_sessions,
             http_policy,
-            effort_clamp: Mutex::new(BTreeMap::new()),
+            effort_clamp: Mutex::new(HashMap::new()),
             sync_coord: Arc::new(IndexSyncCoordinator::default()),
             discovery_generation: AtomicU64::new(1),
             mcp_cache_epoch: AtomicU64::new(0),
             mcp_catalog_cache: Mutex::new(super::inference::mcp::McpCatalogCache::default()),
             remote_agent_io_lock: RwLock::new(()),
             keypool_health_dirty,
-            staged: Mutex::new(staged),
+            staged: Mutex::new(staged.into_iter().collect()),
         });
         shared.init_keypools()?;
         let weak_log = Arc::downgrade(&shared);

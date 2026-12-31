@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use zenpie_api::McpServerInfo;
 pub use zenpie_api::{
@@ -128,7 +128,7 @@ pub fn active_mcp_capabilities(
         peers,
         reflected_tools,
     );
-    let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
+    let (mut out, mut seen) = (Vec::new(), HashSet::new());
     for row in rows {
         if assignment_is_unassigned(&row.assignment, known_agents) {
             continue;

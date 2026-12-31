@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -143,13 +143,13 @@ impl Shared {
             gate(&candidates, &active, &ledger, host_version())
         };
 
-        let loaded: BTreeMap<String, String> = self
+        let loaded: HashMap<String, String> = self
             .loader
             .loaded()
             .into_iter()
             .map(|l| (l.id, l.sha256))
             .collect();
-        let mut keep = BTreeSet::new();
+        let mut keep = HashSet::new();
         let mut lifecycle_events: Vec<Value> = Vec::new();
         let mut reloaded_ids: Vec<String> = Vec::new();
         let mut protocol_changed = false;
@@ -251,7 +251,9 @@ impl Shared {
                 _ => rec.state = PluginState::Inactive,
             }
         }
-        for id in loaded.keys() {
+        let mut loaded_ids: Vec<&String> = loaded.keys().collect();
+        zenpie_x::sort::sort_by(&mut loaded_ids, |a, b| a.cmp(b));
+        for id in loaded_ids {
             if !keep.contains(id) {
                 if self.loader.has_slot(id, Slot::Observer) {
                     self.pipeline
@@ -413,7 +415,7 @@ impl Shared {
     }
 
     pub(crate) fn plugin_infos(&self) -> Vec<PluginInfo> {
-        let active: BTreeSet<String> = self.config().active_plugins.iter().cloned().collect();
+        let active: HashSet<String> = self.config().active_plugins.iter().cloned().collect();
         let mut out: Vec<PluginInfo> = lock(&self.plugins)
             .iter()
             .map(|(id, rec)| {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -17,9 +17,9 @@ pub const QUOTA_CACHE_TTL: Duration = Duration::from_secs(zenpie_api::PROVIDER_Q
 pub type QuotaFetchStamp = Arc<Mutex<Option<Instant>>>;
 pub type QuotaEntryKey = (Option<String>, String, String);
 
-fn last_quota_entries() -> &'static Mutex<BTreeMap<QuotaEntryKey, ProviderQuotaEntry>> {
-    static CACHE: OnceLock<Mutex<BTreeMap<QuotaEntryKey, ProviderQuotaEntry>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+fn last_quota_entries() -> &'static Mutex<HashMap<QuotaEntryKey, ProviderQuotaEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<QuotaEntryKey, ProviderQuotaEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn non_empty_opt(raw: Option<&str>) -> Option<&str> {
@@ -103,7 +103,7 @@ fn snapshot_confirms_recovery(snap: &ProviderQuotaSnapshot) -> bool {
 }
 
 pub fn reconcile_quota_response(
-    prev: &BTreeMap<QuotaEntryKey, ProviderQuotaEntry>,
+    prev: &HashMap<QuotaEntryKey, ProviderQuotaEntry>,
     mut incoming: ProviderQuotaResponse,
     now_unix_secs: u64,
     force: bool,

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use serde::Deserialize;
@@ -228,7 +228,7 @@ pub fn enrich_skill_hit(
     hit: &SearchHit,
     explicit_topic: Option<&str>,
     explicit_summary: Option<&str>,
-    installed_ids: &BTreeSet<String>,
+    installed_ids: &HashSet<String>,
 ) -> SkillCatalogEntry {
     let (repo, id) = (hit.repository.trim(), hit.skill_id.trim());
     let known = meta
@@ -272,8 +272,8 @@ pub fn filter_and_group_skills(
     query: &str,
 ) -> Vec<SkillDirectoryCard> {
     let (topic, tokens) = (filter_code(topic_code), search_tokens(query));
-    let (mut order, mut by_repo): (Vec<String>, BTreeMap<String, Vec<SkillCatalogEntry>>) =
-        (Vec::new(), BTreeMap::new());
+    let (mut order, mut by_repo): (Vec<String>, HashMap<String, Vec<SkillCatalogEntry>>) =
+        (Vec::new(), HashMap::new());
     for e in entries {
         if topic
             .as_deref()

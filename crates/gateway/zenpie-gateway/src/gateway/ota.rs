@@ -2,14 +2,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use axum::Router;
-use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post, put};
 use tokio::sync::watch;
 use zenpie_api::{
     OtaApplyRequest, OtaChannelDto, OtaCheckResponse, OtaDownloadRequest, OtaPreferencesDto,
-    OtaSnapshotDto, paths,
+    OtaSnapshotDto,
 };
 use zenpie_x::dirs::Dirs;
 use zenpie_x::json::json;
@@ -22,7 +19,8 @@ use zenpie_x::ota::{
 use zenpie_x::proxy::{NetworkConfig, load_network_config};
 
 use super::Shared;
-use super::admin::{AdminError, AdminResult};
+use super::admin::rpc::{DispatchMatch, RpcRequest, try_dispatch};
+use super::admin::{AdminError, AdminResult, ok_admin, ok_json};
 use crate::gateway::Json;
 
 const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(15);
@@ -643,23 +641,33 @@ pub(crate) async fn background_ota_loop(shared: Arc<Shared>, mut shutdown: watch
     }
 }
 
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(paths::OTA_STATUS, get(status_route))
-        .route(paths::OTA_PREFS, put(prefs_route))
-        .route(paths::OTA_CHECK, post(check_route))
-        .route(paths::OTA_DOWNLOAD, post(download_route))
-        .route(paths::OTA_APPLY, post(apply_route))
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match (method, segs) {
+        ("GET", ["ota", "status"]) => ok_json(status_route(req.shared()).await.0),
+        (_, ["ota", "status"]) => DispatchMatch::MethodNotAllowed,
+        ("PUT", ["ota", "prefs"]) => {
+            ok_admin(prefs_route(req.shared(), try_dispatch!(req.json())).await)
+        }
+        (_, ["ota", "prefs"]) => DispatchMatch::MethodNotAllowed,
+        ("POST", ["ota", "check"]) => ok_admin(check_route(req.shared()).await),
+        (_, ["ota", "check"]) => DispatchMatch::MethodNotAllowed,
+        ("POST", ["ota", "download"]) => {
+            ok_admin(download_route(req.shared(), try_dispatch!(req.json())).await)
+        }
+        (_, ["ota", "download"]) => DispatchMatch::MethodNotAllowed,
+        ("POST", ["ota", "apply"]) => {
+            ok_admin(apply_route(req.shared(), try_dispatch!(req.json())).await)
+        }
+        (_, ["ota", "apply"]) => DispatchMatch::MethodNotAllowed,
+        _ => DispatchMatch::NotFound,
+    }
 }
 
-async fn status_route(State(s): State<Arc<Shared>>) -> Json<OtaSnapshotDto> {
+async fn status_route(s: Arc<Shared>) -> Json<OtaSnapshotDto> {
     Json(s.ota.snapshot())
 }
 
-async fn prefs_route(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<OtaPreferencesDto>,
-) -> AdminResult<OtaSnapshotDto> {
+async fn prefs_route(s: Arc<Shared>, req: OtaPreferencesDto) -> AdminResult<OtaSnapshotDto> {
     let snap = s.ota.set_prefs(req)?;
     s.emit(
         "ota.updated",
@@ -677,20 +685,14 @@ async fn prefs_route(
     Ok(Json(snap))
 }
 
-async fn check_route(State(s): State<Arc<Shared>>) -> AdminResult<OtaCheckResponse> {
+async fn check_route(s: Arc<Shared>) -> AdminResult<OtaCheckResponse> {
     Ok(Json(s.ota.check(&s, true).await?))
 }
 
-async fn download_route(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<OtaDownloadRequest>,
-) -> AdminResult<OtaSnapshotDto> {
+async fn download_route(s: Arc<Shared>, req: OtaDownloadRequest) -> AdminResult<OtaSnapshotDto> {
     Ok(Json(s.ota.download(&s, req.offer).await?))
 }
 
-async fn apply_route(
-    State(s): State<Arc<Shared>>,
-    Json(_req): Json<OtaApplyRequest>,
-) -> AdminResult<zenpie_x::json::Value> {
+async fn apply_route(s: Arc<Shared>, _req: OtaApplyRequest) -> AdminResult<zenpie_x::json::Value> {
     Ok(Json(s.ota.apply(&s).await?))
 }

@@ -1,6 +1,6 @@
 //! Looking at what the operator wants to add, and adding the chosen ones.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -173,8 +173,10 @@ impl AppActor {
                 }
             }
         }
-        let mut kinds: BTreeSet<Kind> = found.iter().map(Found::kind).collect();
+        let mut kinds: HashSet<Kind> = found.iter().map(Found::kind).collect();
         kinds.extend(texts.iter().map(|t| Kind::of_text(t)));
+        let mut kinds: Vec<Kind> = kinds.into_iter().collect();
+        zenpie_x::sort::sort_by(&mut kinds, |a, b| a.cmp(b));
         for kind in kinds {
             if let Some(gate) = self.gate(kind)? {
                 return Ok(gate);
@@ -326,16 +328,16 @@ impl AppActor {
     }
 
     /// Which public checkers warn about the found skills, by their place in the list.
-    pub async fn ext_warnings(&self) -> BTreeMap<usize, Vec<String>> {
+    pub async fn ext_warnings(&self) -> HashMap<usize, Vec<String>> {
         let Some((repository, all)) = self.found_in_repository() else {
-            return BTreeMap::new();
+            return HashMap::new();
         };
         let request = Request::SkillsWarnings {
             discovery_id: repository.session_id.clone(),
             skills: all.iter().map(|(_, _, name)| name.clone()).collect(),
         };
         let Ok(Response::SkillsWarnings(by_name)) = self.ask_hub(request).await else {
-            return BTreeMap::new();
+            return HashMap::new();
         };
         all.into_iter()
             .filter_map(|(i, _, name)| Some((i, by_name.get(&name)?.clone())))
@@ -343,16 +345,16 @@ impl AppActor {
     }
 
     /// What the found skills are for, by their place in the list.
-    pub async fn ext_notes(&self) -> BTreeMap<usize, String> {
+    pub async fn ext_notes(&self) -> HashMap<usize, String> {
         let Some((repository, all)) = self.found_in_repository() else {
-            return BTreeMap::new();
+            return HashMap::new();
         };
         let request = Request::SkillsSummaries {
             discovery_id: repository.session_id.clone(),
             paths: all.iter().map(|(_, path, _)| path.clone()).collect(),
         };
         let Ok(Response::SkillsSummaries(mut by_path)) = self.ask_hub(request).await else {
-            return BTreeMap::new();
+            return HashMap::new();
         };
         all.into_iter()
             .filter_map(|(i, path, _)| Some((i, by_path.remove(&path)?)))
@@ -512,12 +514,12 @@ impl AppActor {
         }
     }
 
-    fn keys(&self) -> BTreeSet<String> {
+    fn keys(&self) -> HashSet<String> {
         let all = self.lock_state().live.extensions();
         all.iter().map(|e| e.at.to_string()).collect()
     }
 
-    async fn new_keys(&self, before: &BTreeSet<String>, count: usize) -> Vec<String> {
+    async fn new_keys(&self, before: &HashSet<String>, count: usize) -> Vec<String> {
         let new = |live: &Live| -> Vec<String> {
             let all = live.extensions().into_iter().map(|e| e.at.to_string());
             all.filter(|key| !before.contains(key)).collect()

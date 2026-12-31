@@ -2,16 +2,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::post;
 use zenpie_api::{
     AddMcpServerRequest, CustomProviderPreset, HubMcpPrepareAddRequest, HubMcpPrepareUpdateRequest,
     HubProviderStdDeleteRequest, HubProviderStdSaveRequest, HubRouterSaveRequest,
     McpAuthHeaderInput, McpEnvInput, McpOAuthAppInput, McpServerInfo, PluginState,
     PreparedMcpSecretDto, UpdateMcpServerRequest, normalize_std_protocol,
-    parse_custom_provider_presets, paths,
+    parse_custom_provider_presets,
 };
 use zenpie_core::router::RouterConfig;
 use zenpie_host::Slot;
@@ -19,7 +17,8 @@ use zenpie_host::wasm::unwrap_result;
 use zenpie_x::json::{Map, Value, json};
 
 use super::Shared;
-use super::admin::{AdminError, AdminResult};
+use super::admin::rpc::{DispatchMatch, RpcRequest, try_dispatch};
+use super::admin::{AdminError, AdminResult, ok_admin};
 use crate::gateway::Json;
 
 fn bad_req(msg: impl Into<String>) -> AdminError {
@@ -435,18 +434,35 @@ async fn load_instance_settings_and_builtins(
     Ok((target_pid, current, builtins))
 }
 
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(paths::HUB_MCP_PREPARE_ADD, post(mcp_prepare_add))
-        .route(paths::HUB_MCP_PREPARE_UPDATE, post(mcp_prepare_update))
-        .route(paths::HUB_PROVIDER_STD_SAVE, post(provider_std_save))
-        .route(paths::HUB_PROVIDER_STD_DELETE, post(provider_std_delete))
-        .route(paths::HUB_ROUTER_SAVE, post(router_save))
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match (method, segs) {
+        ("POST", ["hub", "mcp", "prepare-add"]) => {
+            ok_admin(mcp_prepare_add(req.shared(), try_dispatch!(req.json())).await)
+        }
+        (_, ["hub", "mcp", "prepare-add"]) => DispatchMatch::MethodNotAllowed,
+        ("POST", ["hub", "mcp", "prepare-update"]) => {
+            ok_admin(mcp_prepare_update(req.shared(), try_dispatch!(req.json())).await)
+        }
+        (_, ["hub", "mcp", "prepare-update"]) => DispatchMatch::MethodNotAllowed,
+        ("POST", ["hub", "provider-std", "save"]) => {
+            ok_admin(provider_std_save(req.shared(), try_dispatch!(req.json())).await)
+        }
+        (_, ["hub", "provider-std", "save"]) => DispatchMatch::MethodNotAllowed,
+        ("POST", ["hub", "provider-std", "delete"]) => {
+            ok_admin(provider_std_delete(req.shared(), try_dispatch!(req.json())).await)
+        }
+        (_, ["hub", "provider-std", "delete"]) => DispatchMatch::MethodNotAllowed,
+        ("POST", ["hub", "router", "save"]) => {
+            ok_admin(router_save(req.shared(), try_dispatch!(req.json())).await)
+        }
+        (_, ["hub", "router", "save"]) => DispatchMatch::MethodNotAllowed,
+        _ => DispatchMatch::NotFound,
+    }
 }
 
 async fn mcp_prepare_add(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<HubMcpPrepareAddRequest>,
+    s: Arc<Shared>,
+    req: HubMcpPrepareAddRequest,
 ) -> AdminResult<McpServerInfo> {
     let call = json!({
         "action": "prepare_mcp_server",
@@ -463,8 +479,8 @@ async fn mcp_prepare_add(
 }
 
 async fn mcp_prepare_update(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<HubMcpPrepareUpdateRequest>,
+    s: Arc<Shared>,
+    req: HubMcpPrepareUpdateRequest,
 ) -> AdminResult<McpServerInfo> {
     let call = json!({
         "action": "prepare_mcp_server",
@@ -480,10 +496,7 @@ async fn mcp_prepare_update(
     super::mcp_servers::update_server(State(s), Path(req.server_id), Json(upd_req)).await
 }
 
-async fn provider_std_save(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<HubProviderStdSaveRequest>,
-) -> AdminResult<Value> {
+async fn provider_std_save(s: Arc<Shared>, req: HubProviderStdSaveRequest) -> AdminResult<Value> {
     let id = req.id.trim().to_ascii_lowercase();
     if id.is_empty()
         || !id
@@ -530,8 +543,8 @@ async fn provider_std_save(
 }
 
 async fn provider_std_delete(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<HubProviderStdDeleteRequest>,
+    s: Arc<Shared>,
+    req: HubProviderStdDeleteRequest,
 ) -> AdminResult<Value> {
     let id = req.id.trim().to_string();
     let (target_pid, _, builtins) = load_instance_settings_and_builtins(&s, &req.plugin_id).await?;
@@ -577,10 +590,7 @@ fn persist_router_save(s: &Shared, target_pid: &str, next: Value) -> Result<Valu
     Ok(saved)
 }
 
-async fn router_save(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<HubRouterSaveRequest>,
-) -> AdminResult<Value> {
+async fn router_save(s: Arc<Shared>, req: HubRouterSaveRequest) -> AdminResult<Value> {
     let target_pid = resolve_router_plugin_id(&s, &req.plugin_id).await?;
     let validated = invoke_ui_action(&s, &target_pid, "default", req.validate_call).await?;
     let saved = persist_router_save(&s, &target_pid, req.next)?;
@@ -618,14 +628,14 @@ mod tests {
         }
 
         let non_provider = provider_std_save(
-            State(Arc::clone(&gw.shared)),
-            Json(HubProviderStdSaveRequest {
+            Arc::clone(&gw.shared),
+            HubProviderStdSaveRequest {
                 plugin_id: "mcp-bridge".into(),
                 id: "my-api".into(),
                 label: "My API".into(),
                 protocol: "openai".into(),
                 base_url: "https://api.example.com/v1".into(),
-            }),
+            },
         )
         .await;
         assert!(
@@ -638,14 +648,14 @@ mod tests {
         );
 
         let missing = provider_std_save(
-            State(Arc::clone(&gw.shared)),
-            Json(HubProviderStdSaveRequest {
+            Arc::clone(&gw.shared),
+            HubProviderStdSaveRequest {
                 plugin_id: "ghost-plugin".into(),
                 id: "my-api".into(),
                 label: "My API".into(),
                 protocol: "openai".into(),
                 base_url: "https://api.example.com/v1".into(),
-            }),
+            },
         )
         .await;
         assert!(
@@ -659,14 +669,14 @@ mod tests {
             "https://-bad.example.com/v1",
         ] {
             let res = provider_std_save(
-                State(Arc::clone(&gw.shared)),
-                Json(HubProviderStdSaveRequest {
+                Arc::clone(&gw.shared),
+                HubProviderStdSaveRequest {
                     plugin_id: "provider-std".into(),
                     id: "bad-host".into(),
                     label: "Bad".into(),
                     protocol: "openai".into(),
                     base_url: bad_url.into(),
-                }),
+                },
             )
             .await;
             assert!(
@@ -684,14 +694,14 @@ mod tests {
         );
 
         provider_std_save(
-            State(Arc::clone(&gw.shared)),
-            Json(HubProviderStdSaveRequest {
+            Arc::clone(&gw.shared),
+            HubProviderStdSaveRequest {
                 plugin_id: "provider-std".into(),
                 id: "good-api".into(),
                 label: "Good".into(),
                 protocol: "openai".into(),
                 base_url: "https://api.example.com/v1".into(),
-            }),
+            },
         )
         .await
         .expect("valid provider_std_save should succeed");

@@ -1,6 +1,6 @@
 //! What ZenPie changes in an agent's files, line by line and without keys.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
@@ -53,7 +53,7 @@ fn word_str(kind: &str) -> &'static str {
 
 pub fn changes_of_dto(preview: AgentPreviewChangesResponse) -> Vec<UiFileChange> {
     let mut out = Vec::new();
-    let mut skills: BTreeMap<String, (&'static str, usize)> = BTreeMap::new();
+    let mut skills: HashMap<String, (&'static str, usize)> = HashMap::new();
     for change in &preview.changes {
         if let Some(skill) = change.skill.as_deref() {
             let folder = format!("/{skill}/");
@@ -64,33 +64,34 @@ pub fn changes_of_dto(preview: AgentPreviewChangesResponse) -> Vec<UiFileChange>
             out.push(change_of_dto(change));
         }
     }
-    out.extend(
-        skills
-            .into_iter()
-            .map(|(path, (kind, files))| UiFileChange {
-                path,
-                kind,
-                added: 0,
-                removed: 0,
-                lines: Vec::new(),
-                settings: None,
-                replaced_endpoint: None,
-                note: Some(match kind {
-                    "gone" => host_plural(
-                        HostKey::ChangesRemoveSkillOne,
-                        HostKey::ChangesRemoveSkillOther,
-                        files as u64,
-                        &[],
-                    ),
-                    _ => host_plural(
-                        HostKey::ChangesSyncSkillOne,
-                        HostKey::ChangesSyncSkillOther,
-                        files as u64,
-                        &[],
-                    ),
-                }),
+    let mut paths: Vec<String> = skills.keys().cloned().collect();
+    zenpie_x::sort::sort_by(&mut paths, |a, b| a.cmp(b));
+    out.extend(paths.into_iter().filter_map(|path| {
+        let (kind, files) = skills.remove(&path)?;
+        Some(UiFileChange {
+            path,
+            kind,
+            added: 0,
+            removed: 0,
+            lines: Vec::new(),
+            settings: None,
+            replaced_endpoint: None,
+            note: Some(match kind {
+                "gone" => host_plural(
+                    HostKey::ChangesRemoveSkillOne,
+                    HostKey::ChangesRemoveSkillOther,
+                    files as u64,
+                    &[],
+                ),
+                _ => host_plural(
+                    HostKey::ChangesSyncSkillOne,
+                    HostKey::ChangesSyncSkillOther,
+                    files as u64,
+                    &[],
+                ),
             }),
-    );
+        })
+    }));
     out
 }
 

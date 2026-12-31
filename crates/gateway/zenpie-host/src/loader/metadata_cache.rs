@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -45,13 +45,13 @@ const MAX_ENTRIES_PER_PLUGIN: usize = 64;
 
 pub(super) struct MetadataCache {
     path: Option<PathBuf>,
-    entries: Arc<Mutex<BTreeMap<String, MetadataCacheEntry>>>,
+    entries: Arc<Mutex<HashMap<String, MetadataCacheEntry>>>,
     flush_scheduled: Arc<AtomicBool>,
     flush_lock: Arc<Mutex<()>>,
 }
 
 impl MetadataCache {
-    fn from_parts(path: Option<PathBuf>, entries: BTreeMap<String, MetadataCacheEntry>) -> Self {
+    fn from_parts(path: Option<PathBuf>, entries: HashMap<String, MetadataCacheEntry>) -> Self {
         Self {
             path,
             entries: Arc::new(Mutex::new(entries)),
@@ -61,13 +61,13 @@ impl MetadataCache {
     }
 
     pub(super) fn in_memory() -> Self {
-        Self::from_parts(None, BTreeMap::new())
+        Self::from_parts(None, HashMap::new())
     }
 
     pub(super) fn open(path: PathBuf) -> Self {
         let entries = zenpie_x::load_cache_json::<MetadataCacheFile>(&path)
             .filter(|f| f.schema_version == METADATA_CACHE_SCHEMA_VERSION)
-            .map(|f| f.entries)
+            .map(|f| f.entries.into_iter().collect())
             .unwrap_or_default();
         Self::from_parts(Some(path), entries)
     }
@@ -94,7 +94,10 @@ impl MetadataCache {
             flag.store(false, Ordering::Release);
             let payload = MetadataCacheFile {
                 schema_version: METADATA_CACHE_SCHEMA_VERSION,
-                entries: lock_m(&entries).clone(),
+                entries: lock_m(&entries)
+                    .iter()
+                    .map(|(key, entry)| (key.clone(), entry.clone()))
+                    .collect(),
             };
             if let Ok(bytes) = zenpie_x::json::to_vec(&payload) {
                 let _ = zenpie_x::atomic_write(&path, &bytes);

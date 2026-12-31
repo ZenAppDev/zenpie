@@ -2,7 +2,7 @@ mod middleware;
 mod observer;
 pub(crate) mod usage_plugin;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -597,18 +597,18 @@ impl MiddlewareMetrics {
 }
 
 pub(crate) struct PipelineManager {
-    mw_metrics: Mutex<BTreeMap<String, Arc<MiddlewareMetrics>>>,
-    obs_metrics: Mutex<BTreeMap<String, Arc<ObserverMetrics>>>,
-    obs_workers: tokio::sync::Mutex<BTreeMap<String, ObserverWorker>>,
+    mw_metrics: Mutex<HashMap<String, Arc<MiddlewareMetrics>>>,
+    obs_metrics: Mutex<HashMap<String, Arc<ObserverMetrics>>>,
+    obs_workers: tokio::sync::Mutex<HashMap<String, ObserverWorker>>,
     obs_targets: arc_swap::ArcSwap<Vec<ObserverTarget>>,
 }
 
 impl Default for PipelineManager {
     fn default() -> Self {
         Self {
-            mw_metrics: Mutex::new(BTreeMap::new()),
-            obs_metrics: Mutex::new(BTreeMap::new()),
-            obs_workers: tokio::sync::Mutex::new(BTreeMap::new()),
+            mw_metrics: Mutex::new(HashMap::new()),
+            obs_metrics: Mutex::new(HashMap::new()),
+            obs_workers: tokio::sync::Mutex::new(HashMap::new()),
             obs_targets: arc_swap::ArcSwap::from_pointee(Vec::new()),
         }
     }

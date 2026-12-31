@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -62,7 +62,7 @@ struct PhaseSinkBox {
 #[derive(Default)]
 pub(crate) struct InFlightRegistry {
     next_seq: AtomicU64,
-    entries: Mutex<BTreeMap<String, InFlightEntry>>,
+    entries: Mutex<HashMap<String, InFlightEntry>>,
     emit_sink: ArcSwapOption<PhaseSinkBox>,
 }
 

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,7 +34,7 @@ const FLAG_SAVE: u8 = 4;
 type SnapshotFilter<'a> = (
     &'a GatewayConfig,
     &'a BTreeSet<String>,
-    &'a BTreeSet<(String, String)>,
+    &'a HashSet<(String, String)>,
 );
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,9 +75,9 @@ struct CacheFile {
 #[derive(Debug, Default)]
 struct StoreState {
     entries: EntryMap,
-    entry_plugin_versions: BTreeMap<String, String>,
+    entry_plugin_versions: HashMap<String, String>,
     catalog_plugin: Option<(String, String)>,
-    anonymous_providers: BTreeSet<(String, String)>,
+    anonymous_providers: HashSet<(String, String)>,
 }
 
 fn entry_key(a: &str, b: &str) -> (String, String) {
@@ -96,14 +96,14 @@ fn pricing_key(plugin_id: &str, provider_id: &str, model_id: &str) -> (String, S
     )
 }
 
-fn is_anon_in(anon: &BTreeSet<(String, String)>, plugin_id: &str, provider_id: &str) -> bool {
+fn is_anon_in(anon: &HashSet<(String, String)>, plugin_id: &str, provider_id: &str) -> bool {
     anon.iter()
         .any(|(pid, prov)| pid == plugin_id && prov == provider_id)
 }
 
 fn entry_configured(
     cfg: &GatewayConfig,
-    anon: &BTreeSet<(String, String)>,
+    anon: &HashSet<(String, String)>,
     entry: &ProviderModelsEntry,
 ) -> bool {
     has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry))
@@ -130,10 +130,10 @@ pub(super) type RawModelsFetchResult = (
     Result<Vec<ProviderModelItem>, (ProviderModelFetchStatus, String)>,
 );
 
-type EntryMap = BTreeMap<(String, String), Arc<ProviderModelsEntry>>;
-type ModelIndex = BTreeMap<(String, String, String), (String, Arc<ProviderModelItem>)>;
-type CatalogPricingCache = BTreeMap<(String, String, String), (u64, Option<ModelPricing>)>;
-type BillingModeCache = (u64, BTreeMap<(String, String, String), BillingMode>);
+type EntryMap = HashMap<(String, String), Arc<ProviderModelsEntry>>;
+type ModelIndex = HashMap<(String, String, String), (String, Arc<ProviderModelItem>)>;
+type CatalogPricingCache = HashMap<(String, String, String), (u64, Option<ModelPricing>)>;
+type BillingModeCache = (u64, HashMap<(String, String, String), BillingMode>);
 
 #[derive(Debug)]
 pub(crate) struct ProviderModelsStore {
@@ -143,7 +143,7 @@ pub(crate) struct ProviderModelsStore {
     state: Mutex<StoreState>,
     snapshot_cache: ArcSwap<EntryMap>,
     model_index: ArcSwap<ModelIndex>,
-    anonymous_cache: ArcSwap<BTreeSet<(String, String)>>,
+    anonymous_cache: ArcSwap<HashSet<(String, String)>>,
     pub(super) flights: SingleFlight<RawModelsFetchResult>,
     pub(super) catalog_refresh_flight: SingleFlight<bool>,
     pricing_lookup_cache: Mutex<CatalogPricingCache>,
@@ -311,8 +311,8 @@ impl ProviderModelsStore {
             anonymous_cache,
             flights: SingleFlight::default(),
             catalog_refresh_flight: SingleFlight::default(),
-            pricing_lookup_cache: Mutex::new(BTreeMap::new()),
-            billing_mode_cache: Mutex::new((0, BTreeMap::new())),
+            pricing_lookup_cache: Mutex::new(HashMap::new()),
+            billing_mode_cache: Mutex::new((0, HashMap::new())),
         }
     }
 
@@ -334,9 +334,10 @@ impl ProviderModelsStore {
         let entries = self.snapshot_cache.load();
         let provider_id = raw_provider_id.unwrap_or_else(|| {
             entries
-                .values()
-                .find(|e| e.plugin_id == plugin_id && !e.provider_id.trim().is_empty())
-                .map_or_else(|| plugin_id.to_string(), |e| e.provider_id.clone())
+                .iter()
+                .filter(|(_, e)| e.plugin_id == plugin_id && !e.provider_id.trim().is_empty())
+                .min_by(|a, b| a.0.cmp(b.0))
+                .map_or_else(|| plugin_id.to_string(), |(_, e)| e.provider_id.clone())
         });
         let pool = raw_pool.unwrap_or_else(|| {
             entries
@@ -383,13 +384,28 @@ impl ProviderModelsStore {
             let mut st = lock(&self.state);
             let flags = f(&mut st);
             self.publish_flags(&st, flags);
-            (flags != 0).then(|| CacheFile {
-                schema_version: CACHE_SCHEMA_VERSION,
-                updated_at: now,
-                entries: st.entries.values().map(|e| (**e).clone()).collect(),
-                entry_plugin_versions: st.entry_plugin_versions.clone(),
-                catalog_plugin: st.catalog_plugin.clone(),
-                anonymous_providers: st.anonymous_providers.iter().cloned().collect(),
+            (flags != 0).then(|| {
+                let mut entries: Vec<ProviderModelsEntry> =
+                    st.entries.values().map(|e| (**e).clone()).collect();
+                zenpie_x::sort::sort_by(&mut entries, |a, b| {
+                    (a.plugin_id.as_str(), a.provider_id.as_str())
+                        .cmp(&(b.plugin_id.as_str(), b.provider_id.as_str()))
+                });
+                let mut anonymous_providers: Vec<(String, String)> =
+                    st.anonymous_providers.iter().cloned().collect();
+                zenpie_x::sort::sort_by(&mut anonymous_providers, |a, b| a.cmp(b));
+                CacheFile {
+                    schema_version: CACHE_SCHEMA_VERSION,
+                    updated_at: now,
+                    entries,
+                    entry_plugin_versions: st
+                        .entry_plugin_versions
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                    catalog_plugin: st.catalog_plugin.clone(),
+                    anonymous_providers,
+                }
             })
         };
         if let Some(snapshot) = snapshot
@@ -445,7 +461,7 @@ impl ProviderModelsStore {
         is_anon_in(&self.anonymous_snapshot(), plugin_id, provider_id)
     }
 
-    pub(crate) fn anonymous_snapshot(&self) -> Arc<BTreeSet<(String, String)>> {
+    pub(crate) fn anonymous_snapshot(&self) -> Arc<HashSet<(String, String)>> {
         self.anonymous_cache.load_full()
     }
 
@@ -533,7 +549,7 @@ impl ProviderModelsStore {
         cfg: &GatewayConfig,
     ) -> Option<Duration> {
         let anon = self.anonymous_snapshot();
-        let configured: BTreeSet<&String> = active_plugins
+        let configured: HashSet<&String> = active_plugins
             .iter()
             .filter(|pid| {
                 cfg.keypools
@@ -581,6 +597,10 @@ impl ProviderModelsStore {
             cloned.stale = is_entry_stale(&cloned, now);
             providers.push(cloned);
         }
+        zenpie_x::sort::sort_by(&mut providers, |a, b| {
+            (a.plugin_id.as_str(), a.provider_id.as_str())
+                .cmp(&(b.plugin_id.as_str(), b.provider_id.as_str()))
+        });
         ProviderModelsResponse {
             ttl_secs: PROVIDER_MODELS_TTL_SECS,
             updated_at,
@@ -625,7 +645,7 @@ impl ProviderModelsStore {
         let Some(prev) = entries.get(&entry_key(plugin_id, provider_id)) else {
             return true;
         };
-        let prev_ids: BTreeSet<&str> = prev.models.iter().map(|m| m.id.as_str()).collect();
+        let prev_ids: HashSet<&str> = prev.models.iter().map(|m| m.id.as_str()).collect();
         models.iter().any(|m| !prev_ids.contains(m.id.as_str()))
     }
 
@@ -634,7 +654,8 @@ impl ProviderModelsStore {
         active_plugins: &BTreeSet<String>,
         skip_keys: &BTreeSet<(String, String)>,
     ) -> Vec<ProviderModelsEntry> {
-        self.snapshot_cache
+        let mut entries: Vec<ProviderModelsEntry> = self
+            .snapshot_cache
             .load()
             .values()
             .filter(|e| {
@@ -643,7 +664,12 @@ impl ProviderModelsStore {
                     && !skip_keys.contains(&entry_key(&e.plugin_id, &e.provider_id))
             })
             .map(|e| (**e).clone())
-            .collect()
+            .collect();
+        zenpie_x::sort::sort_by(&mut entries, |a, b| {
+            (a.plugin_id.as_str(), a.provider_id.as_str())
+                .cmp(&(b.plugin_id.as_str(), b.provider_id.as_str()))
+        });
+        entries
     }
 
     pub(super) fn apply_enriched_entries(
@@ -681,9 +707,10 @@ impl ProviderModelsStore {
         (!trimmed.is_empty()).then_some(())?;
         self.snapshot_cache
             .load()
-            .values()
-            .find(|e| e.provider_id == trimmed)
-            .map(|e| e.plugin_id.clone())
+            .iter()
+            .filter(|(_, e)| e.provider_id == trimmed)
+            .min_by(|a, b| a.0.cmp(b.0))
+            .map(|(_, e)| e.plugin_id.clone())
     }
 
     pub(crate) fn find_fallback_pricing(
@@ -692,19 +719,20 @@ impl ProviderModelsStore {
         active_plugins: &BTreeSet<String>,
         model_id: &str,
     ) -> Option<ModelPricing> {
-        self.snapshot_cache
-            .load()
-            .values()
-            .filter(|e| {
-                (active_plugins.is_empty() || active_plugins.contains(&e.plugin_id))
-                    && cfg.is_model_enabled(&e.plugin_id, &e.provider_id, model_id)
-            })
-            .find_map(|e| {
+        let entries = self.snapshot_cache.load();
+        let mut items: Vec<_> = entries.iter().collect();
+        zenpie_x::sort::sort_by(&mut items, |a, b| a.0.cmp(b.0));
+        items.into_iter().find_map(|(_, e)| {
+            ((active_plugins.is_empty() || active_plugins.contains(&e.plugin_id))
+                && cfg.is_model_enabled(&e.plugin_id, &e.provider_id, model_id))
+            .then(|| {
                 e.models
                     .iter()
                     .find(|m| m.id.eq_ignore_ascii_case(model_id))
                     .and_then(ProviderModelItem::pricing)
             })
+            .flatten()
+        })
     }
 
     pub(crate) fn has_enabled_model(
@@ -741,7 +769,8 @@ impl ProviderModelsStore {
         if plugin_id.is_empty() {
             return index
                 .iter()
-                .find(|((_, prov, mid), _)| prov == provider_id && mid == model_id)
+                .filter(|((_, prov, mid), _)| prov == provider_id && mid == model_id)
+                .min_by(|a, b| a.0.cmp(b.0))
                 .map(|(_, (label, item))| (label.clone(), Arc::clone(item)));
         }
         None
@@ -812,12 +841,14 @@ impl ProviderModelsStore {
             })
             .flatten()
         };
-        if let Some(hit) = entries
-            .values()
-            .filter(|e| e.provider_id == first || e.pool == first)
-            .find_map(|e| lookup(e, rest))
-        {
-            return Some(hit);
+        let mut items: Vec<_> = entries.iter().collect();
+        zenpie_x::sort::sort_by(&mut items, |a, b| a.0.cmp(b.0));
+        for (_, e) in items {
+            if (e.provider_id == first || e.pool == first)
+                && let Some(hit) = lookup(e, rest)
+            {
+                return Some(hit);
+            }
         }
         let (prov, model_id) = rest.split_once('/')?;
         if !non_empty_pair(prov, model_id) {
@@ -894,6 +925,7 @@ impl ProviderModelsStore {
             st.entry_plugin_versions
                 .retain(|k, _| k.split_once('/').is_some_and(|(p, _)| active.contains(p)));
             st.anonymous_providers.retain(|(p, _)| active.contains(p));
+            zenpie_x::sort::sort_by(&mut evicted, |a, b| a.cmp(b));
             let flags = ((!evicted.is_empty() as u8) * FLAG_SNAP)
                 | (((st.entry_plugin_versions.len() != bv) as u8) * FLAG_SAVE)
                 | (((st.anonymous_providers.len() != ba) as u8) * FLAG_ANON);

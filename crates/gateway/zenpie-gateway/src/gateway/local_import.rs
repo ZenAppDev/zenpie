@@ -4,19 +4,16 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use axum::Router;
-use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::routing::post;
 use zenpie_api::{
-    LocalImportProbeRequest, ProbedLocalImport, ProbedLocalSource,
-    ProviderFinishLocalImportRequest, paths,
+    LocalImportProbeRequest, ProbedLocalImport, ProbedLocalSource, ProviderFinishLocalImportRequest,
 };
 use zenpie_x::dirs::{Dirs, home_dir};
 use zenpie_x::json::{Value, json};
 
 use super::Shared;
-use super::admin::{AdminError, AdminResult};
+use super::admin::rpc::{DispatchMatch, RpcRequest, try_dispatch};
+use super::admin::{AdminError, AdminResult, ok_admin};
 use super::state::PeerLocality;
 use crate::gateway::Json;
 
@@ -709,19 +706,31 @@ fn read_same_dir_companion(
     Ok(Some(content))
 }
 
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(paths::LOCAL_IMPORT_PROBE, post(probe_route))
-        .route(
-            "/api/v1/providers/{plugin}/{provider}/finish-local-import",
-            post(finish_local_import_route),
-        )
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match (method, segs) {
+        ("POST", ["local-import", "probe"]) => {
+            ok_admin(probe_route(req.shared(), req.peer_locality, try_dispatch!(req.json())).await)
+        }
+        (_, ["local-import", "probe"]) => DispatchMatch::MethodNotAllowed,
+        ("POST", ["providers", plugin, provider, "finish-local-import"]) => ok_admin(
+            finish_local_import_route(
+                req.shared(),
+                req.peer_locality,
+                (*plugin).to_string(),
+                (*provider).to_string(),
+                try_dispatch!(req.json()),
+            )
+            .await,
+        ),
+        (_, ["providers", _, _, "finish-local-import"]) => DispatchMatch::MethodNotAllowed,
+        _ => DispatchMatch::NotFound,
+    }
 }
 
 async fn probe_route(
-    State(s): State<Arc<Shared>>,
+    s: Arc<Shared>,
     peer: PeerLocality,
-    Json(req): Json<LocalImportProbeRequest>,
+    req: LocalImportProbeRequest,
 ) -> AdminResult<Option<ProbedLocalImport>> {
     s.require_local_host(peer)?;
     if req.authorize_response.get("local_import").is_none() {
@@ -771,10 +780,11 @@ async fn probe_route(
 }
 
 async fn finish_local_import_route(
-    State(s): State<Arc<Shared>>,
+    s: Arc<Shared>,
     peer: PeerLocality,
-    AxumPath((plugin, provider)): AxumPath<(String, String)>,
-    Json(mut body): Json<ProviderFinishLocalImportRequest>,
+    plugin: String,
+    provider: String,
+    mut body: ProviderFinishLocalImportRequest,
 ) -> AdminResult<Value> {
     s.require_local_host(peer)?;
     let recorded =
@@ -1003,37 +1013,28 @@ mod tests {
 
     #[tokio::test]
     async fn b1_routes_reject_unloaded_plugin_and_unprobed_session_id() {
-        use axum::body::Body;
-        use axum::http::Request as HttpRequest;
-        use tower::ServiceExt;
-
         let gw = crate::gateway::state::test_support::new_test_gateway_local("li-routes");
-        let router = admin_routes().with_state(Arc::clone(&gw.shared));
 
-        let probe_req = HttpRequest::builder()
-            .method("POST")
-            .uri(paths::LOCAL_IMPORT_PROBE)
-            .header("content-type", "application/json")
-            .body(Body::from(
-                r#"{"plugin_id":"unloaded-provider","authorize_response":{"local_import":{"allowed_paths":["~/.secret/creds.json"],"sources":[{"id":"s1","label":"S","kind":"json_file","paths":["~/.secret/creds.json"]}]}}}"#,
-            ))
-            .expect("build probe request");
-        let probe_resp = router
-            .clone()
-            .oneshot(probe_req)
-            .await
-            .expect("probe oneshot");
-        assert_eq!(probe_resp.status(), StatusCode::BAD_REQUEST);
+        let (probe_status, _) = crate::gateway::admin::dispatch_rpc(
+            Arc::clone(&gw.shared),
+            &axum::http::Method::POST,
+            zenpie_api::paths::LOCAL_IMPORT_PROBE,
+            None,
+            br#"{"plugin_id":"unloaded-provider","authorize_response":{"local_import":{"allowed_paths":["~/.secret/creds.json"],"sources":[{"id":"s1","label":"S","kind":"json_file","paths":["~/.secret/creds.json"]}]}}}"#.to_vec(),
+            PeerLocality::LOOPBACK,
+        )
+        .await;
+        assert_eq!(probe_status, StatusCode::BAD_REQUEST.as_u16());
 
-        let finish_req = HttpRequest::builder()
-            .method("POST")
-            .uri("/api/v1/providers/provider-demo/demo/finish-local-import")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                r#"{"req":{"auth_id":"a","input":"","label":""},"session_id":"forged-session","source_id":"s1"}"#,
-            ))
-            .expect("build finish request");
-        let finish_resp = router.oneshot(finish_req).await.expect("finish oneshot");
-        assert_eq!(finish_resp.status(), StatusCode::NOT_FOUND);
+        let (finish_status, _) = crate::gateway::admin::dispatch_rpc(
+            Arc::clone(&gw.shared),
+            &axum::http::Method::POST,
+            "/api/v1/providers/provider-demo/demo/finish-local-import",
+            None,
+            br#"{"req":{"auth_id":"a","input":"","label":""},"session_id":"forged-session","source_id":"s1"}"#.to_vec(),
+            PeerLocality::LOOPBACK,
+        )
+        .await;
+        assert_eq!(finish_status, StatusCode::NOT_FOUND.as_u16());
     }
 }

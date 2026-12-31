@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -75,7 +75,7 @@ struct VolatileEntry {
 
 #[derive(Debug, Default)]
 struct PluginVolatileStore {
-    entries: BTreeMap<String, VolatileEntry>,
+    entries: HashMap<String, VolatileEntry>,
     total_bytes: usize,
 }
 
@@ -87,12 +87,12 @@ struct PersistentEntry {
 }
 
 type PersistentSlot = Arc<Mutex<PersistentEntry>>;
-type PersistentMap = BTreeMap<(String, String), PersistentSlot>;
+type PersistentMap = HashMap<(String, String), PersistentSlot>;
 
 #[derive(Debug, Clone)]
 pub struct DirStorage {
     plugins_dir: PathBuf,
-    volatile: Arc<Mutex<BTreeMap<String, PluginVolatileStore>>>,
+    volatile: Arc<Mutex<HashMap<String, PluginVolatileStore>>>,
     persistent: Arc<Mutex<PersistentMap>>,
 }
 
@@ -102,8 +102,8 @@ impl DirStorage {
     pub fn new(plugins_dir: impl Into<PathBuf>) -> Self {
         Self {
             plugins_dir: plugins_dir.into(),
-            volatile: Arc::new(Mutex::new(BTreeMap::new())),
-            persistent: Arc::new(Mutex::new(BTreeMap::new())),
+            volatile: Arc::new(Mutex::new(HashMap::new())),
+            persistent: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
@@ -33,7 +33,7 @@ struct LocalSkillSnapshot {
     skill_md_text: String,
     name: String,
     description: String,
-    finding_keys: BTreeSet<(String, &'static str)>,
+    finding_keys: HashSet<(String, &'static str)>,
 }
 
 struct LocalSkillEntry {
@@ -47,14 +47,14 @@ fn finding_key(f: &Finding) -> (String, &'static str) {
     (f.path.to_ascii_lowercase(), f.reason)
 }
 
-fn findings_subset(incoming: &[Finding], existing: &BTreeSet<(String, &'static str)>) -> bool {
+fn findings_subset(incoming: &[Finding], existing: &HashSet<(String, &'static str)>) -> bool {
     incoming.iter().all(|f| existing.contains(&finding_key(f)))
 }
 
 fn collect_dir_files(
     dir: &Path,
     prefix: &str,
-    files: &mut BTreeMap<String, Vec<u8>>,
+    files: &mut HashMap<String, Vec<u8>>,
     findings: &mut Vec<Finding>,
     total_bytes: &mut usize,
 ) -> Result<(), HostError> {
@@ -142,7 +142,7 @@ fn inspect_skill_dir(dir: &Path, fallback_id: &str) -> Option<LocalSkillSnapshot
     if !dir.is_dir() {
         return None;
     }
-    let mut files = BTreeMap::new();
+    let mut files = HashMap::new();
     let mut findings = Vec::new();
     let mut total_bytes = 0usize;
     collect_dir_files(dir, "", &mut files, &mut findings, &mut total_bytes).ok()?;
@@ -179,7 +179,7 @@ fn normalize_ws(s: &str) -> String {
         .join(" ")
 }
 
-fn tokenize_text(text: &str) -> BTreeSet<String> {
+fn tokenize_text(text: &str) -> HashSet<String> {
     text.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
         .map(str::to_ascii_lowercase)
         .filter(|tok| tok.chars().count() >= 3)
@@ -187,7 +187,7 @@ fn tokenize_text(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
+fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
@@ -232,7 +232,7 @@ fn select_locked_candidate(repo: &RepositorySkills, subpath: &str, id: &str) -> 
 
 async fn discover_cached<'a>(
     host: &LocalHost,
-    repo_cache: &'a mut BTreeMap<String, Result<RepositorySkills, String>>,
+    repo_cache: &'a mut HashMap<String, Result<RepositorySkills, String>>,
     repo_slug: &str,
 ) -> Result<&'a RepositorySkills, String> {
     let key = repo_slug.to_ascii_lowercase();
@@ -252,9 +252,9 @@ async fn discover_cached<'a>(
 
 fn read_local_skill_entries(
     settings: &Value,
-    locked_ids_lower: &BTreeSet<String>,
+    locked_ids_lower: &HashSet<String>,
 ) -> Vec<LocalSkillEntry> {
-    let mut assignments_by_id: BTreeMap<String, Assignment> = BTreeMap::new();
+    let mut assignments_by_id: HashMap<String, Assignment> = HashMap::new();
     if let Some(arr) = settings.get("assignments").and_then(Value::as_array) {
         for raw in arr {
             if let Ok(a) = zenpie_x::json::from_value::<Assignment>(raw.clone())
@@ -393,12 +393,12 @@ pub(crate) async fn update_skills_safe(
     };
     let skills_root = host.skills_settings_root();
     let locked = host.locked_skills_for_plugin(&plugin_id)?;
-    let locked_ids_lower: BTreeSet<String> =
+    let locked_ids_lower: HashSet<String> =
         locked.iter().map(|s| s.id.to_ascii_lowercase()).collect();
 
-    let mut repo_cache: BTreeMap<String, Result<RepositorySkills, String>> = BTreeMap::new();
+    let mut repo_cache: HashMap<String, Result<RepositorySkills, String>> = HashMap::new();
     let mut known_repos: Vec<String> = Vec::new();
-    let mut by_repo: BTreeMap<String, Vec<_>> = BTreeMap::new();
+    let mut by_repo: HashMap<String, Vec<_>> = HashMap::new();
     for item in locked {
         let Some(slug) = normalize_github_repo_slug(&item.source.repository) else {
             continue;
@@ -409,6 +409,8 @@ pub(crate) async fn update_skills_safe(
         by_repo.entry(slug).or_default().push(item);
     }
 
+    let mut by_repo: Vec<(String, Vec<_>)> = by_repo.into_iter().collect();
+    zenpie_x::sort::sort_by(&mut by_repo, |(a, _), (b, _)| a.cmp(b));
     for (repo_slug, items) in by_repo {
         let repo = match discover_cached(host, &mut repo_cache, &repo_slug).await {
             Ok(r) => r.clone(),

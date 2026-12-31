@@ -1,6 +1,6 @@
 mod inspect;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -85,12 +85,12 @@ struct KeepAliveStateFile {
 
 #[derive(Debug, Default)]
 struct KeepAliveRuntimeState {
-    persisted: BTreeMap<String, PersistedKeyKeepAlive>,
-    backoff: BTreeMap<(OAuthKeyTarget, String), (u32, u64)>,
+    persisted: HashMap<String, PersistedKeyKeepAlive>,
+    backoff: HashMap<(OAuthKeyTarget, String), (u32, u64)>,
     next_scheduled_at: u64,
 }
 
-type FlightMap = BTreeMap<OAuthKeyTarget, watch::Receiver<Option<bool>>>;
+type FlightMap = HashMap<OAuthKeyTarget, watch::Receiver<Option<bool>>>;
 
 struct FlightCleanupGuard {
     flights: Arc<Mutex<FlightMap>>,
@@ -112,7 +112,7 @@ pub(crate) struct ProviderOAuthCoordinator {
     persist_lock: Mutex<()>,
     state: Mutex<KeepAliveRuntimeState>,
     flights: Arc<Mutex<FlightMap>>,
-    inspect_cache: Mutex<BTreeMap<OAuthKeyTarget, (String, Option<OAuthSecretInfo>)>>,
+    inspect_cache: Mutex<HashMap<OAuthKeyTarget, (String, Option<OAuthSecretInfo>)>>,
     wake: Notify,
 }
 
@@ -128,7 +128,7 @@ fn clamp_poll(secs: u64) -> Duration {
     Duration::from_secs(secs.clamp(KEEPALIVE_MIN_POLL, KEEPALIVE_MAX_POLL))
 }
 
-fn lookup_provider_id(map: &BTreeMap<(String, String), String>, t: &OAuthKeyTarget) -> String {
+fn lookup_provider_id(map: &HashMap<(String, String), String>, t: &OAuthKeyTarget) -> String {
     map.get(&(t.plugin_id.clone(), t.pool_id.clone()))
         .cloned()
         .unwrap_or_else(|| t.pool_id.clone())
@@ -196,7 +196,7 @@ impl ProviderOAuthCoordinator {
             .ok()
             .and_then(|raw| zenpie_x::json::from_slice::<KeepAliveStateFile>(&raw).ok())
             .filter(|f| f.schema_version == KEEPALIVE_STATE_SCHEMA_VERSION)
-            .map(|f| f.entries)
+            .map(|f| f.entries.into_iter().collect())
             .unwrap_or_default();
         Self {
             state_path,
@@ -205,8 +205,8 @@ impl ProviderOAuthCoordinator {
                 persisted,
                 ..KeepAliveRuntimeState::default()
             }),
-            flights: Arc::new(Mutex::new(BTreeMap::new())),
-            inspect_cache: Mutex::new(BTreeMap::new()),
+            flights: Arc::new(Mutex::new(HashMap::new())),
+            inspect_cache: Mutex::new(HashMap::new()),
             wake: Notify::new(),
         }
     }
@@ -215,10 +215,13 @@ impl ProviderOAuthCoordinator {
         self.wake.notify_one();
     }
 
-    fn persist_entries_locked(&self, entries: &BTreeMap<String, PersistedKeyKeepAlive>) {
+    fn persist_entries_locked(&self, entries: &HashMap<String, PersistedKeyKeepAlive>) {
         let file = KeepAliveStateFile {
             schema_version: KEEPALIVE_STATE_SCHEMA_VERSION,
-            entries: entries.clone(),
+            entries: entries
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
         };
         if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&file) {
             let _ = zenpie_x::atomic_write(&self.state_path, &bytes);
@@ -338,9 +341,9 @@ impl ProviderOAuthCoordinator {
         ts
     }
 
-    fn prune_missing_keys(&self, live: &BTreeSet<(OAuthKeyTarget, String)>) {
-        let state_keys: BTreeSet<String> = live.iter().map(|(t, _)| t.state_key()).collect();
-        let targets: BTreeSet<&OAuthKeyTarget> = live.iter().map(|(t, _)| t).collect();
+    fn prune_missing_keys(&self, live: &HashSet<(OAuthKeyTarget, String)>) {
+        let state_keys: HashSet<String> = live.iter().map(|(t, _)| t.state_key()).collect();
+        let targets: HashSet<&OAuthKeyTarget> = live.iter().map(|(t, _)| t).collect();
         lock(&self.inspect_cache).retain(|t, _| targets.contains(t));
         let _persist_guard = lock(&self.persist_lock);
         let snapshot = {
@@ -617,7 +620,7 @@ impl ProviderOAuthCoordinator {
             return Duration::from_secs(KEEPALIVE_MAX_POLL);
         }
         let active_plugins = active_provider_plugins(s);
-        let (mut live_keys, mut oauth_entries) = (BTreeSet::new(), Vec::new());
+        let (mut live_keys, mut oauth_entries) = (HashSet::new(), Vec::new());
         for (plugin_id, pool_id, key_id, raw_secret, health) in s.keypools.all_pool_entries() {
             let target = OAuthKeyTarget {
                 plugin_id,
@@ -665,7 +668,7 @@ impl ProviderOAuthCoordinator {
         if proactive.is_empty() && scheduled.is_empty() {
             return clamp_poll(next_secs);
         }
-        let need_plugins: BTreeSet<String> = proactive
+        let need_plugins: HashSet<String> = proactive
             .iter()
             .chain(scheduled.iter().map(|(_, t)| t))
             .map(|t| t.plugin_id.clone())
@@ -711,9 +714,9 @@ fn read_config_key_secret(s: &Shared, target: &OAuthKeyTarget) -> Option<String>
 
 async fn resolve_pool_provider_ids(
     s: &Arc<Shared>,
-    plugin_ids: &BTreeSet<String>,
-) -> BTreeMap<(String, String), String> {
-    let mut map = BTreeMap::new();
+    plugin_ids: &HashSet<String>,
+) -> HashMap<(String, String), String> {
+    let mut map = HashMap::new();
     for plugin_id in plugin_ids {
         let Ok(raw) = s
             .loader

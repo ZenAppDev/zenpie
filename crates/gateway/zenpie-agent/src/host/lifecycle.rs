@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use zenpie_decl::{AgentLaunchSpec, SyncPlan};
@@ -21,19 +21,20 @@ use super::{
 };
 
 fn collect_agent_module_names(
-    records: &BTreeMap<String, Record>,
+    records: &HashMap<String, Record>,
     pred: impl Fn(&str, &Record) -> bool,
 ) -> Vec<String> {
-    records
+    let mut names: Vec<String> = records
         .iter()
         .filter(|(id, r)| r.state == LocalState::Active && pred(id, r))
         .filter_map(|(_, r)| r.candidate.as_ref())
         .flat_map(|c| &c.manifest.modules)
         .filter(|m| m.slot == Slot::Agent)
         .map(|m| m.name.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 fn rejected_record(
@@ -88,9 +89,9 @@ impl LocalHost {
 
     async fn resolve_agent_probe_paths(
         &self,
-        records: &BTreeMap<String, Record>,
-    ) -> BTreeMap<String, Vec<String>> {
-        let mut out = BTreeMap::new();
+        records: &HashMap<String, Record>,
+    ) -> HashMap<String, Vec<String>> {
+        let mut out = HashMap::new();
         for (id, rec) in records {
             let Some(manifest) = rec
                 .candidate
@@ -124,10 +125,10 @@ impl LocalHost {
 
     fn compute_agent_detections(
         probe: &FsLocalProbe,
-        records: &BTreeMap<String, Record>,
-        probe_paths_map: &BTreeMap<String, Vec<String>>,
-    ) -> BTreeMap<String, (bool, Option<String>)> {
-        let mut out = BTreeMap::new();
+        records: &HashMap<String, Record>,
+        probe_paths_map: &HashMap<String, Vec<String>>,
+    ) -> HashMap<String, (bool, Option<String>)> {
+        let mut out = HashMap::new();
         for (id, rec) in records {
             let Some(manifest) = rec
                 .candidate
@@ -155,7 +156,7 @@ impl LocalHost {
             .unwrap_or((false, None))
     }
 
-    pub fn redetect_agents(&self) -> BTreeMap<String, (bool, Option<String>)> {
+    pub fn redetect_agents(&self) -> HashMap<String, (bool, Option<String>)> {
         self.probe.invalidate_cache();
         let manifests: Vec<(String, Manifest)> = lock(&self.records)
             .iter()
@@ -173,7 +174,7 @@ impl LocalHost {
             })
             .collect();
         let probe_paths_map = lock(&self.agent_probe_paths).clone();
-        let mut out = BTreeMap::new();
+        let mut out = HashMap::new();
         for (id, manifest) in manifests {
             let paths = probe_paths_map
                 .get(&id)
@@ -192,8 +193,8 @@ impl LocalHost {
         let mut scan_index = ScanIndex::load(&scan_index_path);
         let mut scan_index_dirty = false;
         let mut seen_ids = BTreeSet::new();
-        let mut records: BTreeMap<String, Record> = BTreeMap::new();
-        let mut dirs: BTreeMap<String, PathBuf> = BTreeMap::new();
+        let mut records: HashMap<String, Record> = HashMap::new();
+        let mut dirs: HashMap<String, PathBuf> = HashMap::new();
         let mut candidates = Vec::new();
         let meta_for = |path: &PathBuf, manifest: &Manifest| {
             let id = &manifest.id;
@@ -305,24 +306,29 @@ impl LocalHost {
         }
         let active = lock(&self.active).clone();
         let report = gate(&candidates, &active, &lock(&self.ledger), host_version());
-        let loaded: BTreeMap<String, String> = self
+        let loaded: HashMap<String, String> = self
             .loader
             .loaded()
             .into_iter()
             .map(|l| (l.id, l.sha256))
             .collect();
-        let mut keep = BTreeSet::new();
-        for (id, rec) in &mut records {
+        let mut keep = HashSet::new();
+        let mut record_ids: Vec<String> = records.keys().cloned().collect();
+        record_ids.sort();
+        for id in record_ids {
+            let Some(rec) = records.get_mut(&id) else {
+                continue;
+            };
             let Some(c) = rec.candidate.as_ref() else {
                 continue;
             };
-            rec.state = match report.outcome(id) {
+            rec.state = match report.outcome(&id) {
                 Some(GateOutcome::Ready) if c.manifest.kind == PluginKind::Declarative => {
                     LocalState::Active
                 }
                 Some(GateOutcome::Ready) => {
-                    let dir = &dirs[id];
-                    let result = match loaded.get(id) {
+                    let dir = &dirs[&id];
+                    let result = match loaded.get(&id) {
                         Some(sha) if *sha == c.sha256 => Ok(()),
                         Some(_) => self.loader.reload(dir, c).await.map(|_| ()),
                         None => self.loader.activate(dir, c).await.map(|_| ()),
@@ -348,7 +354,9 @@ impl LocalHost {
                 _ => LocalState::Inactive,
             };
         }
-        for id in loaded.keys() {
+        let mut loaded_ids: Vec<&String> = loaded.keys().collect();
+        loaded_ids.sort();
+        for id in loaded_ids {
             if !keep.contains(id) {
                 self.loader.deactivate(id).await;
             }
@@ -364,7 +372,7 @@ impl LocalHost {
 
     pub fn plugins(&self) -> Vec<LocalPlugin> {
         let active = lock(&self.active).clone();
-        lock(&self.records)
+        let mut out: Vec<LocalPlugin> = lock(&self.records)
             .iter()
             .map(|(id, r)| {
                 let m = r
@@ -413,7 +421,9 @@ impl LocalHost {
                     state: r.state.clone(),
                 }
             })
-            .collect()
+            .collect();
+        zenpie_x::sort::sort_by(&mut out, |a, b| a.id.cmp(&b.id));
+        out
     }
 
     pub fn has_rollback(&self, id: &str) -> bool {

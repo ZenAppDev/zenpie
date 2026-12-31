@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use zenpie_api::{
     BudgetRuleStatusDto, BudgetStatusDto, InferenceModelItem, LogEntry, LogFileInfo,
@@ -25,7 +25,7 @@ pub struct PreviewProviders {
     pub keypools: Vec<PoolStatus>,
     pub provider_models: ProviderModelsResponse,
     pub detailed_models: Vec<InferenceModelItem>,
-    pub status_views: BTreeMap<String, StatusView>,
+    pub status_views: HashMap<String, StatusView>,
 }
 
 pub struct PreviewTelemetry {
@@ -156,7 +156,7 @@ pub fn preview_providers() -> PreviewProviders {
             default_reasoning_effort: Some(s("medium")),
             ..Default::default()
         }],
-        status_views: BTreeMap::from([(
+        status_views: HashMap::from([(
             s(pid),
             StatusView {
                 summary: Some(s("已就绪")),

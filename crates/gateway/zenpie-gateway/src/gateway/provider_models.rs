@@ -8,16 +8,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::gateway::Json;
-use crate::gateway::Query;
-use axum::Router;
-use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post, put};
 use serde::Deserialize;
 use zenpie_api::{
     ProviderModelFetchStatus, ProviderModelItem, ProviderModelsResponse,
     RefreshProviderModelsRequest, UpdateProviderCustomModelsRequest,
-    UpdateProviderModelsSelectionRequest, paths,
+    UpdateProviderModelsSelectionRequest,
 };
 use zenpie_core::config::{ModelSelectionMode, ProviderModelSelection};
 use zenpie_host::Slot;
@@ -44,6 +40,7 @@ pub(crate) use self::store::{
     AUTO_REFRESH_INITIAL_DELAY, ProviderModelsStore, RefreshFilter, entry_has_usable_models,
 };
 use self::store::{PROVIDER_LIST_BUDGET, PROVIDER_MODELS_BUDGET};
+use super::admin::rpc::{DispatchMatch, RpcRequest, RpcResult, finish_admin};
 use super::admin::{AdminError, AdminResult, parse_provider_descriptors};
 use super::pipeline::redact_observer_text;
 use super::{Shared, shutdown_signal};
@@ -556,24 +553,52 @@ pub(crate) async fn auto_refresh_loop(s: Arc<Shared>, store: Arc<ProviderModelsS
     }
 }
 
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(paths::PROVIDERS_MODELS, get(get_provider_models))
-        .route(
-            paths::PROVIDERS_MODELS_REFRESH,
-            post(refresh_provider_models),
-        )
-        .route(
-            paths::PROVIDERS_MODELS_SELECTION,
-            put(update_provider_models_selection),
-        )
-        .route(
-            paths::PROVIDERS_MODELS_CUSTOM,
-            put(update_provider_custom_models),
-        )
+#[inline(never)]
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match segs {
+        ["providers", "models"] => match method {
+            "GET" => DispatchMatch::Handled(get_provider_models_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["providers", "models", "refresh"] => match method {
+            "POST" => DispatchMatch::Handled(refresh_provider_models_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["providers", "models", "selection"] => match method {
+            "PUT" => DispatchMatch::Handled(update_provider_models_selection_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["providers", "models", "custom"] => match method {
+            "PUT" => DispatchMatch::Handled(update_provider_custom_models_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        _ => DispatchMatch::NotFound,
+    }
 }
 
-async fn get_provider_models(State(s): State<Arc<Shared>>) -> Json<ProviderModelsResponse> {
+async fn get_provider_models_route(req: &RpcRequest) -> RpcResult {
+    finish_admin(Ok(get_provider_models_impl(req.shared())))
+}
+
+async fn refresh_provider_models_route(req: &RpcRequest) -> RpcResult {
+    let query: RefreshProviderModelsQuery = req.query()?;
+    let body: Option<RefreshProviderModelsRequest> = req.opt_json()?;
+    finish_admin(Ok(
+        refresh_provider_models_impl(req.shared(), query, body).await
+    ))
+}
+
+async fn update_provider_models_selection_route(req: &RpcRequest) -> RpcResult {
+    let body: UpdateProviderModelsSelectionRequest = req.json()?;
+    finish_admin(update_provider_models_selection_impl(req.shared(), body).await)
+}
+
+async fn update_provider_custom_models_route(req: &RpcRequest) -> RpcResult {
+    let body: UpdateProviderCustomModelsRequest = req.json()?;
+    finish_admin(update_provider_custom_models_impl(req.shared(), body).await)
+}
+
+fn get_provider_models_impl(s: Arc<Shared>) -> Json<ProviderModelsResponse> {
     let active_plugins = active_provider_plugins(&s);
     Json(s.provider_models.snapshot_for_active_plugins(
         now_unix_secs(),
@@ -600,19 +625,19 @@ pub(super) fn build_refresh_filter(
     }
 }
 
-async fn refresh_provider_models(
-    State(s): State<Arc<Shared>>,
-    Query(query): Query<RefreshProviderModelsQuery>,
-    req: Option<Json<RefreshProviderModelsRequest>>,
+async fn refresh_provider_models_impl(
+    s: Arc<Shared>,
+    query: RefreshProviderModelsQuery,
+    req: Option<RefreshProviderModelsRequest>,
 ) -> Json<ProviderModelsResponse> {
-    let req = req.map(|Json(r)| r).unwrap_or_default();
+    let req = req.unwrap_or_default();
     let filter = build_refresh_filter(query.force, req);
     Json(refresh_models(&s, &s.provider_models, filter).await)
 }
 
-async fn update_provider_models_selection(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<UpdateProviderModelsSelectionRequest>,
+async fn update_provider_models_selection_impl(
+    s: Arc<Shared>,
+    req: UpdateProviderModelsSelectionRequest,
 ) -> AdminResult<ProviderModelsResponse> {
     let plugin_id = req.plugin_id.trim().to_string();
     let provider_id = req.provider_id.trim().to_string();
@@ -667,9 +692,9 @@ async fn update_provider_models_selection(
     Ok(Json(snap))
 }
 
-async fn update_provider_custom_models(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<UpdateProviderCustomModelsRequest>,
+async fn update_provider_custom_models_impl(
+    s: Arc<Shared>,
+    req: UpdateProviderCustomModelsRequest,
 ) -> AdminResult<ProviderModelsResponse> {
     let plugin_id = req.plugin_id.trim().to_string();
     let provider_id = req.provider_id.trim().to_string();

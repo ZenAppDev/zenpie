@@ -2,7 +2,7 @@
 //! how to start it and what the operator must fill in.
 //! Format: <https://github.com/modelcontextprotocol/mcpb/blob/main/MANIFEST.md>
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -241,7 +241,7 @@ impl Bundle {
     }
 
     fn program_in(&self, dir: &Path) -> Option<PathBuf> {
-        expand(&self.command, dir, &BTreeMap::new()).map(PathBuf::from)
+        expand(&self.command, dir, &HashMap::new()).map(PathBuf::from)
     }
 
     /// `None` when the manifest is about something else than an MCP server.
@@ -382,8 +382,8 @@ impl Bundle {
     }
 
     /// The typed values, else the defaults, each as one or more words.
-    fn settings(&self, typed: &Values) -> Result<BTreeMap<String, Vec<String>>, String> {
-        let mut out = BTreeMap::new();
+    fn settings(&self, typed: &Values) -> Result<HashMap<String, Vec<String>>, String> {
+        let mut out = HashMap::new();
         for field in &self.fields {
             let value = typed.get(&field.name).unwrap_or(&field.value);
             let words: Vec<String> = match value {
@@ -427,7 +427,7 @@ fn field_of((name, setting): (String, Setting)) -> UiField {
         "file" => "file",
         _ => "text",
     };
-    let folders = |text: &str| expand(text, Path::new(""), &BTreeMap::new());
+    let folders = |text: &str| expand(text, Path::new(""), &HashMap::new());
     let value = match setting.default {
         Value::String(s) => folders(&s).map_or(Value::Null, Value::String),
         Value::Array(all) => all
@@ -452,7 +452,7 @@ fn field_of((name, setting): (String, Setting)) -> UiField {
 
 /// Fill in the variables of the format. `None` when a field in it was left empty; a variable that
 /// the format does not know stays as it is.
-fn expand(text: &str, dir: &Path, settings: &BTreeMap<String, Vec<String>>) -> Option<String> {
+fn expand(text: &str, dir: &Path, settings: &HashMap<String, Vec<String>>) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("${") {

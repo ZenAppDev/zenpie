@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ pub fn derive_remote_agent_ids(
     model_policy: Option<&ModelPolicyDto>,
     plugins: &[zenpie_api::PluginInfo],
 ) -> Vec<String> {
-    let mut ids = BTreeSet::new();
+    let mut ids = HashSet::new();
     let mut insert = |raw: &str| {
         let key = crate::agent_labels::canonical_agent_key(raw);
         if !key.is_empty() && key != "direct" {
@@ -64,7 +64,9 @@ pub fn derive_remote_agent_ids(
     {
         insert(&plugin.id);
     }
-    ids.into_iter().collect()
+    let mut sorted: Vec<String> = ids.into_iter().collect();
+    zenpie_x::sort::sort_by(&mut sorted, |a, b| a.cmp(b));
+    sorted
 }
 
 pub fn live_agent_row_from_dto(dto: AgentRowDto) -> LiveAgentRow {

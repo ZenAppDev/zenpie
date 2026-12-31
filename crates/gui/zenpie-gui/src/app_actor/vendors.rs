@@ -626,7 +626,7 @@ impl AppActor {
                 );
                 let mut st = self.lock_state();
                 while st.pending_host_grants.len() >= MAX_PENDING_GRANTS {
-                    if let Some(oldest) = st.pending_host_grants.keys().next().cloned() {
+                    if let Some(oldest) = st.pending_host_grants.keys().min().cloned() {
                         st.pending_host_grants.remove(&oldest);
                     } else {
                         break;
@@ -772,7 +772,7 @@ impl AppActor {
         };
 
         let fields: Vec<UiConfigField> = schema.fields.iter().filter_map(project_field).collect();
-        let allowed_keys: std::collections::BTreeSet<&str> =
+        let allowed_keys: std::collections::HashSet<&str> =
             fields.iter().map(|f| f.key.as_str()).collect();
         let mut values = BTreeMap::new();
         if let Some(obj) = detail.settings.as_object() {
