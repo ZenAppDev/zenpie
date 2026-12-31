@@ -37,8 +37,6 @@ env:
   RUST_TOOLCHAIN: stable
   RUSTUP_TOOLCHAIN: stable
   RUSTC_WRAPPER: sccache
-  SCCACHE_GHA_ENABLED: "true"
-  SCCACHE_GHA_VERSION: v1
   SCCACHE_CACHE_PROC_MACROS: "1"
   PLATFORM: ${{ inputs.platform }}
   TARGET: ${{ inputs.target }}
@@ -55,6 +53,9 @@ jobs:
   build:
     if: inputs.platform != 'macos'
     name: Build ${{ matrix.bin }} (${{ inputs.platform }})
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: v1
     runs-on: ${{ inputs.os }}
     permissions:
       contents: read
@@ -212,6 +213,12 @@ jobs:
           cd apps/desktop-ui
           npm ci
           npm run build
+      - name: Use local sccache on macOS
+        run: |
+          export SCCACHE_DIR="${SCCACHE_DIR:-$HOME/Library/Caches/Mozilla.sccache}"
+          echo "SCCACHE_DIR=$SCCACHE_DIR" >> "$GITHUB_ENV"
+          sccache --version
+          sccache --show-stats | grep -i 'Cache location' || echo '::warning::Could not report sccache location'
       - name: Setup macOS code signing
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
