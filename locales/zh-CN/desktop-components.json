@@ -23,9 +23,7 @@
   "common.colon": "：",
   "toast.deleted": "已删除“{label}”",
   "toast.undoHint": "按 ⌘Z 可撤销",
-
   "art.mascotPokeAria": "互动反馈",
-
   "panelui.modelPicker.choose": "选择模型",
   "panelui.modelPicker.noneChosen": "未选择",
   "panelui.modelPicker.triggerAria": "{label}：{value}",
@@ -45,17 +43,14 @@
   "panelui.modelPicker.effortFixed": "固定",
   "panelui.modelPicker.effortFixedAria": "{label}：该模型固定",
   "panelui.modelPicker.effortValueAria": "{label}：{value}",
-
   "comp.kind.rules": "规则",
   "comp.kind.skill": "技能",
   "comp.kind.mcp": "MCP",
   "comp.kindGroup.rules": "规则",
   "comp.kindGroup.skill": "技能",
   "comp.kindGroup.mcp": "MCP",
-
   "comp.unit.configure": "配置",
   "comp.unit.configureAria": "{name} 配置",
-
   "comp.modelPicker.strategyRoundRobin": "轮询",
   "comp.modelPicker.strategyFailover": "顺序",
   "comp.modelPicker.candidateOne": "{count} 个候选",
@@ -68,11 +63,9 @@
   "comp.modelPicker.effortLabel": "思考",
   "comp.modelPicker.effortFixed": "固定",
   "comp.modelPicker.manageRoutes": "管理模型路由",
-
   "comp.offerModels.aria": "{vendor} 开放的模型",
   "comp.offerModels.countOne": "{count} 个模型",
   "comp.offerModels.countOther": "{count} 个模型",
-
   "workspace.status.connected": "运行中",
   "workspace.status.connecting": "连接中",
   "workspace.status.disconnected": "未连接",
@@ -86,7 +79,6 @@
   "workspace.manageRemote": "管理或添加远程节点…",
   "workspace.connectRemote": "连接远程节点…",
   "workspace.switchLocal": "切回本机服务",
-
   "pluginGate.indexLoading": "正在加载{what}列表",
   "pluginGate.indexFailed": "无法加载{what}列表",
   "pluginGate.subject.agent": " Agent ",
@@ -106,7 +98,6 @@
   "pluginGate.blockedNotice": "未列出的操作会被 ZenPie 阻止",
   "pluginGate.noPermissionsNotice": "无需任何权限，不访问文件与网络",
   "pluginGate.installsWithHeading": "同时安装",
-
   "changes.mark.edit": "修改",
   "changes.mark.add": "新增",
   "changes.mark.del": "移除",
@@ -136,18 +127,15 @@
   "changes.loading": "正在比对配置文件",
   "changes.none": "无变更",
   "changes.reloading": "正在重新比对配置文件",
-
   "drawer.kit.selected": "已选",
   "drawer.kit.newTitle": "新建套件",
   "drawer.kit.searchAria": "搜索工具",
-
   "drawer.newAgent.installed": "已发现",
   "drawer.newAgent.readyToAdd": "待加入",
   "drawer.newAgent.hidden": "已隐藏",
   "drawer.newAgent.other": "其他",
   "drawer.newAgent.title": "添加 Agent",
   "drawer.newAgent.searchAria": "搜索 Agent",
-
   "drawer.addTool.folderPlaceholder": "文件夹",
   "drawer.addTool.filePlaceholder": "文件",
   "drawer.addTool.choose": "选择",
@@ -196,7 +184,6 @@
   "drawer.addTool.hiddenSelectedOther": "另有 {count} 项已选但被筛选隐藏",
   "drawer.addTool.searchFoundAria": "搜索找到的工具",
   "drawer.addTool.skillsShDisclaimer": "风险提示来自 skills.sh 的公开检查，仅供参考，查询时会向其发送仓库名 {repo} 与技能名称",
-
   "drawer.tool.rulesPrivateKeep": "本机已有独立规则，保留原内容",
   "drawer.tool.rulesPrivateEmpty": "本机已有独立规则，当前内容为空暂不写入",
   "drawer.tool.rulesPrivateAppend": "本机已有独立规则，保留原内容并在末尾追加",
@@ -238,8 +225,6 @@
   "drawer.tool.notConfigured": "未配置",
   "drawer.tool.localServerNotice": "此服务器在本机运行，可以运行命令并访问文件，不受插件沙箱限制",
   "drawer.tool.skillDoc": "技能说明",
-  "drawer.tool.collapse": "收起",
-  "drawer.tool.viewSource": "查看原文",
   "drawer.tool.skillDocFailed": "无法读取原文",
   "drawer.tool.skillDocLoading": "正在读取原文",
   "drawer.tool.loadingMode": "加载方式",
@@ -251,7 +236,9 @@
   "drawer.tool.local": "本地",
   "drawer.tool.remote": "远程",
   "drawer.tool.connectFailed": "连接失败：{problem}",
-
+  "drawer.tool.untested": "未测试",
+  "drawer.tool.keysGiven": "已配置 {given}/{total}",
+  "drawer.tool.inNoKit": "未加入",
   "drawer.rules.title": "全局规则",
   "drawer.rules.discard": "放弃",
   "drawer.rules.saveAndLeave": "保存并离开",
@@ -261,7 +248,6 @@
   "drawer.rules.textareaAria": "规则内容",
   "drawer.rules.textareaPlaceholder": "追加到已启用 Agent 规则文件末尾，例如：使用简体中文回答",
   "drawer.rules.scopeTitle": "启用范围 · 开关立即生效",
-
   "drawer.agent.backupBeforeEnable": "启用前会备份原始配置，停用后自动还原",
   "drawer.agent.backupReady": "原始配置已备份，停用后自动还原",
   "drawer.agent.backupEnabled": "已启用，停用后自动还原原有配置",
@@ -279,7 +265,12 @@
   "drawer.agent.externalGatewayNotice": "检测到当前配置已指向外部网关（{endpoints}），启用后将备份并切换至 ZenPie，停用时自动还原",
   "drawer.agent.configChanges": "配置文件变更",
   "drawer.agent.configChangesPreview": "启用后的配置文件变更",
-
+  "drawer.agent.toolsInUse": "已启用工具",
+  "drawer.agent.access": "权限与接管",
+  "drawer.agent.autoApproveOn": "已启用自动批准",
+  "drawer.agent.scopeSummary": "接管 {count} 项",
+  "drawer.agent.fileCountOne": "{count} 个文件",
+  "drawer.agent.fileCountOther": "{count} 个文件",
   "drawer.vendor.fieldRequired": "请填写{label}",
   "drawer.vendor.fieldInvalidJson": "{label}不是有效的 JSON",
   "drawer.vendor.allowHost": "放行 {host}",
@@ -350,7 +341,6 @@
   "drawer.vendor.addKey": "添加密钥",
   "drawer.vendor.strategy": "调度策略",
   "drawer.vendor.addOptionalApiKey": "添加可选 API 密钥",
-  "drawer.vendor.connectionAutoSave": "连接设置 · 自动保存",
   "drawer.vendor.address": "地址",
   "drawer.vendor.protocol": "协议",
   "drawer.vendor.selectPlan": "请选择套餐",
@@ -363,7 +353,6 @@
   "drawer.vendor.loadingLoginConfig": "正在加载登录配置",
   "drawer.vendor.loadingConfig": "正在加载配置",
   "drawer.vendor.getKey": "获取密钥",
-
   "drawer.newVendor.forAgentSub": "添加后将预览并启用 {agent}",
   "drawer.newVendor.searchAria": "搜索供应商",
   "comp.quota.resetsToday": "{time} 重置",
@@ -374,5 +363,7 @@
   "comp.quota.hours": "{count}小时",
   "comp.quota.minutes": "{count}分",
   "drawer.newVendor.tagSettings": "设置",
-  "drawer.newVendor.tagKey": "密钥"
+  "drawer.newVendor.tagKey": "密钥",
+  "drawer.draft.notice": "有未保存的内容",
+  "drawer.draft.stay": "继续编辑"
 }

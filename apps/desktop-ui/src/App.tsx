@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/panelui/button';
 import { NavRail } from '@/components/panelui/nav-rail';
+import { ScrollArea } from '@/components/panelui/scroll-area';
 import { Toast, useToast } from '@/components/panelui/toast';
 import { bridge } from './bridge';
 import { Grain } from './components/Dither';
@@ -17,7 +18,10 @@ import { DrawerHost } from './components/Drawer';
 import { Notice } from './components/shared';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher';
 import {
+  DraftLedger,
+  isSameDrawer,
   planNoticeToast,
+  fetchSettledEmpty,
   resolvePostVendorSettingsSave,
   resolveWaitingAgentHandoff,
   resolveWaitingAgentOnDrawerOpen,
@@ -25,6 +29,7 @@ import {
   type VendorSettingsSaveSource,
 } from './drawer-state';
 import { installGatewayLabel, localGatewayText } from './format';
+import { DraftContext } from './hooks';
 import { I18nProvider, translate, useI18n, type PlainMessageKey, type TranslateFn } from './i18n';
 import { AgentsPage } from './pages/AgentsPage';
 import { LivePage } from './pages/LivePage';
@@ -55,28 +60,6 @@ const DRAWER_W = 440;
 const EMPTY_LIST: string[] = [];
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
 const IS_WINDOWS = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent);
-
-function AppMark({ className }: { className?: string }) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 64 64"
-      aria-hidden="true"
-      className={className}
-    >
-      <g transform="translate(-0.91 -1.01) scale(0.25713)">
-        <path
-          fill="currentColor"
-          d="M38.42 61.79L114 23.99C120.94 20.52 129.09 20.47 136.07 23.85L212.81 61C220.79 64.86 225 71.58 225 80.44L225 149.25C225 161.93 216.43 168.36 207.33 165.08L152.09 145.19C149.29 144.19 148.54 140.58 150.69 138.53L174.8 115.58L38.83 68.23C35.91 67.21 35.65 63.18 38.42 61.79Z"
-        />
-        <path
-          fill="currentColor"
-          d="M37.95 136.71L91.74 113.54C94.3 112.44 96.4 112.24 98.31 112.71L105.19 114.43C109.23 115.43 111.04 120.15 108.71 123.6L85.23 158.41L186.28 195.99C189.49 197.18 189.81 201.59 186.82 203.24L134.87 231.92C127.2 236.15 118 236.55 109.99 233L40.58 202.24C34.44 199.53 31 194.23 31 187.52L31 147.27C31 142.43 33.51 138.62 37.95 136.71Z"
-        />
-      </g>
-    </svg>
-  );
-}
 
 const EMPTY_SNAPSHOT: UiSnapshot = {
   loaded: false,
@@ -288,7 +271,7 @@ function DesktopShell() {
   const activeWorkspaceRef = useRef<string>('local');
   const workspaceMemoryRef = useRef<WorkspaceViewMemory>({});
   const currentViewRef = useRef<WorkspaceViewState>(defaultWorkspaceView('local'));
-  const [rulesDirty, setRulesDirty] = useState(false);
+  const draftsRef = useRef(new DraftLedger());
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
   const [restoredNotice, setRestoredNotice] = useState<RestoredToast | null>(null);
   const turningOffRef = useRef<Set<string>>(new Set());
@@ -314,6 +297,31 @@ function DesktopShell() {
     [],
   );
 
+  const reportDraft = useCallback((id: string, dirty: boolean) => {
+    draftsRef.current.set(id, dirty);
+    if (!draftsRef.current.dirty) setPendingLeave(null);
+  }, []);
+
+  const stayInDraft = useCallback(() => setPendingLeave(null), []);
+
+  const leaveDraft = useCallback(() => {
+    const act = pendingLeave;
+    draftsRef.current.clear();
+    setPendingLeave(null);
+    act?.();
+    return drawerRef.current === null;
+  }, [pendingLeave]);
+
+  /** Everything that takes the drawer away goes through here, so a draft is never lost in silence. */
+  const guardLeave = useCallback((action: () => void) => {
+    if (drawerRef.current && draftsRef.current.dirty) {
+      setPendingLeave(() => action);
+      return;
+    }
+    setPendingLeave(null);
+    action();
+  }, []);
+
   useEffect(() => {
     const view: WorkspaceViewState = { tab, extView, vendorView, settingsSection };
     currentViewRef.current = view;
@@ -333,7 +341,7 @@ function DesktopShell() {
       const freshError =
         !workspaceChanged && next.lastError !== null && next.lastError !== prevLastErrorRef.current;
       const waitingFetchSettled =
-        !workspaceChanged && prevWaitingVendorFetchRef.current && !hasWaitingVendor;
+        !workspaceChanged && fetchSettledEmpty(prevWaitingVendorFetchRef.current, next.vendors);
       prevLastErrorRef.current = next.lastError;
       prevWaitingVendorFetchRef.current = hasWaitingVendor;
 
@@ -352,7 +360,7 @@ function DesktopShell() {
         prevAgentIdsRef.current = null;
         setWaiting(null);
         setDrawer(null);
-        setRulesDirty(false);
+        draftsRef.current.clear();
         setPendingLeave(null);
         setRestoredNotice(null);
         setTab(nextView.tab);
@@ -579,16 +587,19 @@ function DesktopShell() {
         }
         setDropping(event.type === 'enter' || event.type === 'over');
         if (event.type !== 'drop' || event.paths.length === 0) return;
-        setTab('ext');
-        setWaiting(null);
-        setDrawer({ kind: 'new-ext', paths: event.paths });
+        const { paths } = event;
+        guardLeave(() => {
+          setTab('ext');
+          setWaiting(null);
+          setDrawer({ kind: 'new-ext', paths });
+        });
       })
       .then((fn) => (gone ? fn() : (stop = fn)));
     return () => {
       gone = true;
       stop?.();
     };
-  }, [setDrawer, setWaiting]);
+  }, [guardLeave, setDrawer, setWaiting]);
 
   // The message stands in the middle of the part of the page that is not covered.
   const covered = drawer !== null;
@@ -596,32 +607,9 @@ function DesktopShell() {
     document.documentElement.style.setProperty('--toast-shift', covered ? `${NAV_W - DRAWER_W}px` : `${NAV_W}px`);
   }, [covered]);
 
-  const handleRulesDirtyChange = useCallback((dirty: boolean) => {
-    setRulesDirty(dirty);
-    if (!dirty) setPendingLeave(null);
-  }, []);
-
-  const leaveRules = useCallback(() => {
-    const act = pendingLeave;
-    setRulesDirty(false);
-    setPendingLeave(null);
-    act?.();
-  }, [pendingLeave]);
-
-  const guardLeave = useCallback(
-    (action: () => void) => {
-      if (drawer?.kind === 'ext' && rulesDirty) {
-        setPendingLeave(() => action);
-        return;
-      }
-      setPendingLeave(null);
-      action();
-    },
-    [drawer, rulesDirty],
-  );
-
   const openDrawer = useCallback(
     (next: DrawerState) => {
+      if (isSameDrawer(drawerRef.current, next)) return;
       guardLeave(() => {
         setWaiting(resolveWaitingAgentOnDrawerOpen(waitingAgentRef.current, next));
         setDrawer(next);
@@ -635,6 +623,7 @@ function DesktopShell() {
       setDrawer(null);
       setWaiting(null);
     });
+    return drawerRef.current === null;
   }, [guardLeave, setDrawer, setWaiting]);
 
   const handleVendorSettingsSaved = useCallback(
@@ -659,6 +648,16 @@ function DesktopShell() {
     [commitSnapshot, setDrawer, setWaiting],
   );
 
+  /** Closes the drawer a new entry was made in, unless it already gave way to something else. */
+  const finishCreate = useCallback(
+    (source: 'new-vendor' | 'new-ext'): boolean => {
+      if (drawerRef.current?.kind !== source) return false;
+      setDrawer(null);
+      return true;
+    },
+    [setDrawer],
+  );
+
   const goTab = useCallback(
     (next: TabKey) => {
       guardLeave(() => {
@@ -675,12 +674,14 @@ function DesktopShell() {
     async (pluginId: string, on: boolean, confirmed = false) => {
       const target = snapshot.agents.find((a) => a.id === pluginId);
       if (on && !hasModels && (target?.syncModels ?? true)) {
-        setWaiting(pluginId);
-        setDrawer({ kind: 'new-vendor' });
+        guardLeave(() => {
+          setWaiting(pluginId);
+          setDrawer({ kind: 'new-vendor' });
+        });
         return;
       }
       if (on && !confirmed && target && !target.backedUp) {
-        setDrawer({ kind: 'agent', id: pluginId, confirming: true });
+        guardLeave(() => setDrawer({ kind: 'agent', id: pluginId, confirming: true }));
         return;
       }
       if (!on) turningOffRef.current.add(pluginId);
@@ -691,7 +692,7 @@ function DesktopShell() {
         setDrawer((curr) => (curr?.kind === 'agent' && curr.id === pluginId ? null : curr));
       }
     },
-    [hasModels, snapshot.agents, setDrawer, setWaiting, commitSnapshot],
+    [hasModels, snapshot.agents, guardLeave, setDrawer, setWaiting, commitSnapshot],
   );
 
   const handleAddKey = useCallback(
@@ -805,47 +806,38 @@ function DesktopShell() {
 
   return (
     <I18nProvider locale={activeLocale}>
-    <div className="flex h-screen w-screen overflow-clip bg-sidebar text-foreground">
+    <DraftContext value={reportDraft}>
+    <div data-shell className="flex h-screen w-screen overflow-clip bg-sidebar text-foreground">
+      <ScrollArea className="h-full shrink-0">
       <NavRail
         aria-label={translate(activeLocale, 'nav.mainLabel')}
         collapsible="none"
         expandedWidth={NAV_W}
         data-tauri-drag-region
-        className="h-full shrink-0 rounded-none bg-sidebar bg-none ring-0 dark:ring-0"
+        className="h-auto min-h-screen overflow-visible rounded-none bg-sidebar bg-none ring-0 dark:ring-0"
       >
         <NavRail.Header
           data-tauri-drag-region
-          className="flex-col items-stretch gap-1.5 bg-transparent bg-none px-0 pb-2"
+          className="flex-col items-stretch gap-1.5 bg-sidebar bg-none px-0 pb-2"
         >
           {IS_MAC ? <div data-tauri-drag-region className="h-7 w-full" /> : null}
           <div
             data-tauri-drag-region
             data-t="app-brand"
-            className="flex items-center gap-2 px-2 pt-1 pb-0.5 select-none"
+            className="flex flex-col px-2.5 pt-1 pb-0.5 leading-tight select-none"
           >
-            <span
-              data-tauri-drag-region
-              className="flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-background text-foreground ring-1 ring-border"
-            >
-              <AppMark className="pointer-events-none size-3.5" />
+            <span data-tauri-drag-region className="truncate text-[14px] font-semibold tracking-[-0.015em]">
+              ZenPie
             </span>
-            <div data-tauri-drag-region className="min-w-0 flex-1 leading-none">
+            {appVersion ? (
               <span
                 data-tauri-drag-region
-                className="block truncate text-[13.5px] font-semibold tracking-[-0.015em] text-foreground"
+                title={`v${appVersion}`}
+                className="mt-0.5 truncate text-[12px] text-muted-foreground tabular-nums"
               >
-                ZenPie
+                v{appVersion}
               </span>
-              {appVersion ? (
-                <span
-                  data-tauri-drag-region
-                  title={`v${appVersion}`}
-                  className="mt-0.5 block truncate font-mono text-[12px] text-muted-foreground tabular-nums"
-                >
-                  v{appVersion}
-                </span>
-              ) : null}
-            </div>
+            ) : null}
           </div>
           <WorkspaceSwitcher
             workspace={snapshot.workspace}
@@ -870,7 +862,7 @@ function DesktopShell() {
           </NavRail.Group>
         </NavRail.Content>
         <div data-tauri-drag-region className="min-h-4 flex-1" />
-        <NavRail.Footer data-tauri-drag-region className="bg-transparent bg-none">
+        <NavRail.Footer data-tauri-drag-region className="bg-sidebar bg-none">
           <NavRail.Item
             icon={<SettingsIcon />}
             active={activeTab === 'set'}
@@ -881,6 +873,7 @@ function DesktopShell() {
           </NavRail.Item>
         </NavRail.Footer>
       </NavRail>
+      </ScrollArea>
 
       <div className="relative flex min-w-0 flex-1 flex-col overflow-clip border-l bg-background">
         <header
@@ -998,18 +991,26 @@ function DesktopShell() {
                   onSyncIndex={handleSyncIndex}
                   onGoTools={() => goTab('ext')}
                   onGoRoutes={handleGoRoutes}
-                  onGoAddVendor={() => {
-                    setTab('prov');
-                    setVendorView('vendors');
-                    setDrawer({ kind: 'new-vendor' });
-                  }}
+                  onGoAddVendor={() =>
+                    guardLeave(() => {
+                      setTab('prov');
+                      setVendorView('vendors');
+                      setDrawer({ kind: 'new-vendor' });
+                    })
+                  }
                 />
               ) : activeTab === 'prov' ? (
                 <VendorsPage
                   key={snapshot.workspace.active}
                   snapshot={snapshot}
                   view={vendorView}
-                  onView={setVendorView}
+                  onView={(view) =>
+                    guardLeave(() => {
+                      setVendorView(view);
+                      setDrawer(null);
+                      setWaiting(null);
+                    })
+                  }
                   drawer={drawer}
                   onOpenDrawer={openDrawer}
                   onOfferModels={(plugin, id, models, on) =>
@@ -1123,9 +1124,10 @@ function DesktopShell() {
             }
           }}
           onOpenExternalUrl={(url) => void bridge.openExternalUrl(url)}
-          rulesPendingLeave={pendingLeave !== null}
-          onRulesDirtyChange={handleRulesDirtyChange}
-          onLeaveRules={leaveRules}
+          onCreated={finishCreate}
+          pendingLeave={pendingLeave !== null}
+          onStay={stayInDraft}
+          onLeave={leaveDraft}
         />
       </div>
 
@@ -1148,6 +1150,7 @@ function DesktopShell() {
         onClearNotice={handleClearNotice}
       />
     </div>
+    </DraftContext>
     </I18nProvider>
   );
 }

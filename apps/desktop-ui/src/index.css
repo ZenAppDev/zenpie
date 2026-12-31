@@ -185,15 +185,6 @@
 
 /* The drawer stays one box while it is open: it slides in and out from where it is, also when it is
    turned back half way, and what it holds changes in place. */
-.drawer-backdrop {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s cubic-bezier(0.32, 0.72, 0, 1);
-}
-.drawer-backdrop[data-open] {
-  opacity: 1;
-  pointer-events: auto;
-}
 .drawer {
   translate: calc(100% + 1rem) 0;
   visibility: hidden;
@@ -215,6 +206,23 @@
   from { opacity: 0.45; }
 }
 
+/* The folded end of a card: it grows downward inside the card. */
+.card-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows 0.22s cubic-bezier(0.32, 0.72, 0, 1),
+    visibility 0s 0.22s;
+}
+.card-fold[data-open] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition:
+    grid-template-rows 0.22s cubic-bezier(0.32, 0.72, 0, 1),
+    visibility 0s;
+}
+
 /* Waiting: cells that light in steps, like the dither of the toast. */
 .cell-wait {
   animation: cell-wait 1.1s steps(4, jump-none) infinite;
@@ -231,7 +239,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .drawer, .drawer[data-open], .drawer-backdrop, .drawer-backdrop[data-open] { transition-duration: 0s; transition-delay: 0s; }
+  .drawer, .drawer[data-open], .card-fold, .card-fold[data-open] { transition-duration: 0s; transition-delay: 0s; }
   .drawer[data-open] .drawer-body[data-swapped], .cell-wait, .waiting-in { animation: none; }
   .matrix-dot, .matrix-ghost, .matrix-cell, .matrix-sprite { transition-duration: 0.01ms !important; }
   .unit[data-booting="true"] .unit-slot,
@@ -242,10 +250,10 @@
   .matrix-ripple-ring { display: none; }
 }
 
+:root[data-reduce-motion="true"] .card-fold,
+:root[data-reduce-motion="true"] .card-fold[data-open],
 :root[data-reduce-motion="true"] .drawer,
-:root[data-reduce-motion="true"] .drawer[data-open],
-:root[data-reduce-motion="true"] .drawer-backdrop,
-:root[data-reduce-motion="true"] .drawer-backdrop[data-open] { transition-duration: 0s; transition-delay: 0s; }
+:root[data-reduce-motion="true"] .drawer[data-open] { transition-duration: 0s; transition-delay: 0s; }
 :root[data-reduce-motion="true"] .drawer[data-open] .drawer-body[data-swapped],
 :root[data-reduce-motion="true"] .cell-wait,
 :root[data-reduce-motion="true"] .waiting-in { animation: none; }

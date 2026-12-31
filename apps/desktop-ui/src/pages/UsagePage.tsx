@@ -347,7 +347,7 @@ function BreakdownTable({
             return (
               <div
                 key={r.key}
-                className="grid grid-cols-[minmax(155px,1.25fr)_70px_92px_78px_72px_minmax(150px,1fr)_72px] items-center gap-3 px-3.5 py-2.5 text-[13px] tabular-nums"
+                className="grid grid-cols-[minmax(155px,1.25fr)_70px_92px_78px_72px_minmax(150px,1fr)_72px] min-h-[52px] items-center gap-3 px-3.5 py-2 text-[13px] leading-[1.35] tabular-nums"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
                   {kind === 'agent' ? (
@@ -368,7 +368,7 @@ function BreakdownTable({
                 <div className="text-right">
                   <span className="text-foreground">{formatCount(r.requests, locale)}</span>
                   {r.failedRequests > 0 ? (
-                    <span className="block text-[12px] text-destructive">
+                    <span className="mt-0.5 block text-[12px] text-destructive">
                       {plural(r.failedRequests, {
                         one: 'usage.table.failedOne',
                         other: 'usage.table.failedOther',

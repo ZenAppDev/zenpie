@@ -4,6 +4,7 @@ import { Button } from '@/components/panelui/button';
 import { Checkbox } from '@/components/panelui/checkbox';
 import { Input } from '@/components/panelui/input';
 import { bridge } from '../bridge';
+import { useDraft } from '../hooks';
 import { useI18n } from '../i18n';
 import type { UiExtension, UiKit, UiSnapshot } from '../types';
 import { Frame, Opt } from './PluginGate';
@@ -69,6 +70,8 @@ export function KitDrawer({
     saveTimerRef.current = window.setTimeout(flushSave, 300);
   };
 
+  const settle = useDraft(!kit && (draft.name.trim() !== '' || draft.items.length > 0));
+
   const q = query.trim().toLowerCase();
   const found = snapshot.extensions.filter((e) => e.name.toLowerCase().includes(q));
   const groups: [string, UiExtension[]][] = [
@@ -105,6 +108,7 @@ export function KitDrawer({
             disabled={!draft.name.trim() || membersOf(draft, snapshot.extensions).length === 0}
             onClick={() => {
               apply(bridge.kitSave({ ...draft, name: draft.name.trim() }));
+              settle();
               onView(`kit:${draft.id}`);
               onClose();
             }}

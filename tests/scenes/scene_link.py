@@ -82,7 +82,8 @@ with Window(lambda: json.dumps({'Claude Code 的技能': skills('.claude/skills'
     w.go('@ext-add', 0)
     took = until(lambda: 'pdf' in skills('.claude/skills'), 20)
     w.check('the skill reaches the chosen agent only', took is not None and 'pdf' not in skills('.pi'), f'{took} ms')
-    until(lambda: w.there('@item:skill:pdf') and w.there('[data-panel="ext"]'))
+    until(lambda: w.there('@item:skill:pdf') and not w.there('[data-panel]'))
+    w.go('@item:skill:pdf', .6)
     if LIVE_GITHUB:
         w.check('it says where it came from', w.there('@source'))
     else:

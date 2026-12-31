@@ -23,9 +23,7 @@
   "common.colon": ": ",
   "toast.deleted": "Deleted \"{label}\"",
   "toast.undoHint": "Press ⌘Z to undo",
-
   "art.mascotPokeAria": "Interactive reaction",
-
   "panelui.modelPicker.choose": "Choose a model",
   "panelui.modelPicker.noneChosen": "none chosen",
   "panelui.modelPicker.triggerAria": "{label}: {value}",
@@ -45,17 +43,14 @@
   "panelui.modelPicker.effortFixed": "Fixed",
   "panelui.modelPicker.effortFixedAria": "{label}: fixed for this model",
   "panelui.modelPicker.effortValueAria": "{label}: {value}",
-
   "comp.kind.rules": "Rules",
   "comp.kind.skill": "Skill",
   "comp.kind.mcp": "MCP",
   "comp.kindGroup.rules": "Rules",
   "comp.kindGroup.skill": "Skills",
   "comp.kindGroup.mcp": "MCP",
-
   "comp.unit.configure": "Edit",
   "comp.unit.configureAria": "Configure {name}",
-
   "comp.modelPicker.strategyRoundRobin": "Round-robin",
   "comp.modelPicker.strategyFailover": "Sequential",
   "comp.modelPicker.candidateOne": "{count} candidate",
@@ -68,11 +63,9 @@
   "comp.modelPicker.effortLabel": "Thinking",
   "comp.modelPicker.effortFixed": "Fixed",
   "comp.modelPicker.manageRoutes": "Manage model routes",
-
   "comp.offerModels.aria": "Exposed models for {vendor}",
   "comp.offerModels.countOne": "{count} model",
   "comp.offerModels.countOther": "{count} models",
-
   "workspace.status.connected": "Running",
   "workspace.status.connecting": "Connecting",
   "workspace.status.disconnected": "Disconnected",
@@ -86,7 +79,6 @@
   "workspace.manageRemote": "Manage remote nodes…",
   "workspace.connectRemote": "Connect remote node…",
   "workspace.switchLocal": "Switch to local service",
-
   "pluginGate.indexLoading": "Loading {what} list",
   "pluginGate.indexFailed": "Failed to load {what} list",
   "pluginGate.subject.agent": "agent",
@@ -106,7 +98,6 @@
   "pluginGate.blockedNotice": "Any actions not listed above are blocked by ZenPie",
   "pluginGate.noPermissionsNotice": "No permissions required, no file or network access",
   "pluginGate.installsWithHeading": "Also installs",
-
   "changes.mark.edit": "Modified",
   "changes.mark.add": "Added",
   "changes.mark.del": "Removed",
@@ -136,18 +127,15 @@
   "changes.loading": "Comparing configuration files",
   "changes.none": "No changes",
   "changes.reloading": "Re-comparing configuration files",
-
   "drawer.kit.selected": "Selected",
   "drawer.kit.newTitle": "New kit",
   "drawer.kit.searchAria": "Search tools",
-
   "drawer.newAgent.installed": "Detected",
   "drawer.newAgent.readyToAdd": "Ready to add",
   "drawer.newAgent.hidden": "Hidden",
   "drawer.newAgent.other": "Other",
   "drawer.newAgent.title": "Add Agent",
   "drawer.newAgent.searchAria": "Search agents",
-
   "drawer.addTool.folderPlaceholder": "Folder",
   "drawer.addTool.filePlaceholder": "File",
   "drawer.addTool.choose": "Choose",
@@ -196,7 +184,6 @@
   "drawer.addTool.hiddenSelectedOther": "{count} more items selected but hidden by filter",
   "drawer.addTool.searchFoundAria": "Search detected tools",
   "drawer.addTool.skillsShDisclaimer": "Risk notices come from public checks on skills.sh for reference only; querying sends repository {repo} and skill names",
-
   "drawer.tool.rulesPrivateKeep": "Local standalone rules exist and will be kept",
   "drawer.tool.rulesPrivateEmpty": "Local standalone rules exist; empty rules will not be written",
   "drawer.tool.rulesPrivateAppend": "Local standalone rules exist; shared rules will be appended at the end",
@@ -238,8 +225,6 @@
   "drawer.tool.notConfigured": "Not set",
   "drawer.tool.localServerNotice": "This server runs locally and can execute commands and access files outside the plugin sandbox",
   "drawer.tool.skillDoc": "Skill instructions",
-  "drawer.tool.collapse": "Collapse",
-  "drawer.tool.viewSource": "View source",
   "drawer.tool.skillDocFailed": "Failed to load instructions",
   "drawer.tool.skillDocLoading": "Loading instructions",
   "drawer.tool.loadingMode": "Loading mode",
@@ -251,7 +236,9 @@
   "drawer.tool.local": "Local",
   "drawer.tool.remote": "Remote",
   "drawer.tool.connectFailed": "Connection failed: {problem}",
-
+  "drawer.tool.untested": "Not tested",
+  "drawer.tool.keysGiven": "{given} of {total} set",
+  "drawer.tool.inNoKit": "None",
   "drawer.rules.title": "Global rules",
   "drawer.rules.discard": "Discard",
   "drawer.rules.saveAndLeave": "Save & leave",
@@ -261,7 +248,6 @@
   "drawer.rules.textareaAria": "Rules content",
   "drawer.rules.textareaPlaceholder": "Appended to enabled agents' rules files, e.g. Reply concisely",
   "drawer.rules.scopeTitle": "Scope · toggles apply immediately",
-
   "drawer.agent.backupBeforeEnable": "Original config is backed up and restored when disabled",
   "drawer.agent.backupReady": "Backup saved; restored when disabled",
   "drawer.agent.backupEnabled": "Enabled; original config restored when disabled",
@@ -279,7 +265,12 @@
   "drawer.agent.externalGatewayNotice": "Existing config points to an external gateway ({endpoints}); it will be backed up, switched to ZenPie, and restored when disabled",
   "drawer.agent.configChanges": "Configuration changes",
   "drawer.agent.configChangesPreview": "Configuration changes after enabling",
-
+  "drawer.agent.toolsInUse": "Tools in Use",
+  "drawer.agent.access": "Access & Takeover",
+  "drawer.agent.autoApproveOn": "Auto-approve on",
+  "drawer.agent.scopeSummary": "{count} of 4 managed",
+  "drawer.agent.fileCountOne": "{count} file",
+  "drawer.agent.fileCountOther": "{count} files",
   "drawer.vendor.fieldRequired": "Enter {label}",
   "drawer.vendor.fieldInvalidJson": "{label} is not valid JSON",
   "drawer.vendor.allowHost": "Allow {host}",
@@ -350,7 +341,6 @@
   "drawer.vendor.addKey": "Add API key",
   "drawer.vendor.strategy": "Strategy",
   "drawer.vendor.addOptionalApiKey": "Add optional API key",
-  "drawer.vendor.connectionAutoSave": "Connection · auto-saved",
   "drawer.vendor.address": "Address",
   "drawer.vendor.protocol": "Protocol",
   "drawer.vendor.selectPlan": "Select a plan",
@@ -363,7 +353,6 @@
   "drawer.vendor.loadingLoginConfig": "Loading sign-in settings",
   "drawer.vendor.loadingConfig": "Loading settings",
   "drawer.vendor.getKey": "Get API key",
-
   "drawer.newVendor.forAgentSub": "Preview and enable {agent} after adding",
   "drawer.newVendor.searchAria": "Search providers",
   "comp.quota.resetsToday": "Resets {time}",
@@ -374,5 +363,7 @@
   "comp.quota.hours": "{count}h",
   "comp.quota.minutes": "{count}m",
   "drawer.newVendor.tagSettings": "Setup",
-  "drawer.newVendor.tagKey": "API key"
+  "drawer.newVendor.tagKey": "API key",
+  "drawer.draft.notice": "You have unsaved changes",
+  "drawer.draft.stay": "Keep Editing"
 }

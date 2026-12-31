@@ -83,7 +83,7 @@ function InFlightRow({ item, compact }: { item: UiInFlight; compact: boolean }) 
   return (
     <div
       className={`flex flex-wrap items-center justify-between gap-3 px-4 ${
-        compact ? 'min-h-[58px] py-2.5' : 'min-h-[68px] py-3'
+        compact ? 'min-h-[52px] py-1.5' : 'min-h-[60px] py-2'
       }`}
     >
       <div className="flex min-w-0 items-center gap-3">
@@ -175,12 +175,12 @@ function TraceItem({
         type="button"
         data-t={`trace:${trace.requestId}`}
         aria-expanded={open}
-        className={`grid w-full ${TRACE_COLS} items-center gap-x-3 px-3.5 py-2.5 text-left transition-colors ${
+        className={`grid w-full ${TRACE_COLS} min-h-[52px] items-center gap-x-3 px-3.5 py-2 text-left leading-[1.35] transition-colors ${
           open ? 'bg-accent/65' : 'hover:bg-accent/40'
         }`}
         onClick={onToggle}
       >
-        <span className="flex items-center gap-1.5 font-mono text-[12.5px] tabular-nums">
+        <span className="flex items-center gap-1.5 font-mono text-[13px] tabular-nums">
           <ChevronRightIcon
             className={`size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none ${
               open ? 'rotate-90' : ''
@@ -206,14 +206,14 @@ function TraceItem({
             <AgentPic id={trace.canonicalId} icon={trace.agentIcon ?? null} w={18} s={failed ? 'failed' : 'idle'} />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate font-mono text-[12.5px] font-medium text-foreground" title={trace.model}>
+            <span className="block truncate font-mono text-[13px] font-medium text-foreground" title={trace.model}>
               {trace.model || t('live.trace.unspecifiedModel')}
             </span>
-            <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+            <span className="mt-0.5 flex items-center gap-1.5 text-[12px] text-muted-foreground">
               <span className="shrink-0">{trace.agent}</span>
               {trace.routeName ? (
                 <span
-                  className="min-w-0 truncate rounded-sm border border-border/70 bg-background/80 px-1.5 py-0 text-[12px] text-muted-foreground"
+                  className="min-w-0 truncate rounded-sm border border-border/70 bg-background/80 px-1.5 text-[12px] leading-[14px] text-muted-foreground"
                   title={trace.routeName}
                 >
                   {trace.routeName}
@@ -223,7 +223,7 @@ function TraceItem({
           </span>
         </span>
 
-        <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
           {trace.provider ? <BrandLogo hint={trace.provider} w={15} marks={marks} /> : null}
           <span className="truncate" title={trace.provider}>
             {trace.provider || '—'}
@@ -231,7 +231,7 @@ function TraceItem({
         </span>
 
         <span className="min-w-0 tabular-nums">
-          <span className="flex items-center gap-2.5 text-[12.5px] text-foreground">
+          <span className="flex items-center gap-2.5 text-[13px] text-foreground">
             <span>{t('live.trace.input', { tokens: formatTokens(ctxUsed > 0 ? ctxUsed : trace.inputTokens) })}</span>
             <span className="text-muted-foreground">
               {t('live.trace.output', { tokens: formatTokens(trace.outputTokens) })}
@@ -256,10 +256,10 @@ function TraceItem({
         </span>
 
         <span className="min-w-0 tabular-nums">
-          <span className={`block text-[12.5px] font-medium ${failed ? 'text-destructive' : 'text-foreground'}`}>
+          <span className={`block text-[13px] font-medium ${failed ? 'text-destructive' : 'text-foreground'}`}>
             {trace.tps ? formatTps(trace.tps) : formatDuration(trace.totalMs)}
           </span>
-          <span className="block truncate text-[12px] text-muted-foreground">
+          <span className="mt-0.5 block truncate text-[12px] text-muted-foreground">
             {trace.ttftMs != null
               ? t('live.trace.ttftValue', { duration: formatDuration(trace.ttftMs) })
               : failed
@@ -270,12 +270,12 @@ function TraceItem({
 
         <span className="text-right tabular-nums">
           <span
-            className="block text-[12.5px] text-foreground"
+            className="block text-[13px] text-foreground"
             title={cost.estimate ? t('live.cost.listEstimate') : undefined}
           >
             {costText}
           </span>
-          <span className="block font-mono text-[12px] text-muted-foreground">
+          <span className="mt-0.5 block font-mono text-[12px] text-muted-foreground">
             {formatClock(trace.startedAtMs, locale)}
           </span>
         </span>

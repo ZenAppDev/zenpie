@@ -133,12 +133,14 @@ export function ToolsPage({
     return (
       <div
         key={ext.key}
-        className={`matrix-row -mx-2 grid min-h-[42px] items-center border-b px-2 transition-colors ${active ? 'bg-accent' : 'hover:bg-accent/45'}`}
+        data-drawer-row=""
+        className={`matrix-row -mx-2 grid min-h-11 items-center border-b px-2 text-[13.5px] transition-colors ${active ? 'bg-accent' : 'hover:bg-accent/45'}`}
         style={cols}
       >
         <button
           type="button"
           data-t={`item:${ext.key}`}
+          data-drawer-open=""
           aria-expanded={active}
           className="group/item -ml-2 flex min-w-0 items-center gap-2 self-stretch rounded-md pr-3 pl-2 text-left"
           onClick={() => onOpenDrawer(active ? null : { kind: 'ext', key: ext.key })}
@@ -297,10 +299,10 @@ export function ToolsPage({
 
         {kit ? (
           <div className="matrix-row -mx-2 border-b px-2">
-            <div className="grid min-h-[68px] items-center" style={cols}>
+            <div className="grid min-h-[60px] items-center" style={cols}>
               <div className="flex min-w-0 items-center gap-2.5 pr-3">
                 <PackageIcon className="size-5 shrink-0" />
-                <b className="truncate text-[17px] font-semibold" title={kit.name}>
+                <b className="truncate text-[15px] font-semibold" title={kit.name}>
                   {kit.name}
                 </b>
                 <Button

@@ -8,11 +8,12 @@ import { Switch } from '@/components/panelui/switch';
 import { AgentPic } from '../art';
 import { useAsked } from '../asked';
 import { bridge } from '../bridge';
+import { useDraft } from '../hooks';
 import { useI18n, type TranslateFn } from '../i18n';
 import type { UiAgent, UiExtension, UiSnapshot, UiTool } from '../types';
 import { Cells, Waiting } from './Dither';
 import { Frame } from './PluginGate';
-import { Notice, Seg, Sub } from './shared';
+import { Facts, Fold, Notice, Seg, Sub } from './shared';
 import { AgentGrid } from './tools';
 import { kindOf, toggled, type Apply } from './tools-meta';
 
@@ -146,55 +147,34 @@ function ToolRow({ tool }: { tool: UiTool }) {
 function McpTools({ ext, apply }: { ext: UiExtension; apply: Apply }) {
   const { t, plural } = useI18n();
   const [all, setAll] = useState(false);
+  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [testedCount, setTestedCount] = useState<number | null>(null);
   const wasTryingRef = useRef(false);
+  // Every snapshot brings a new list, and one that comes within the same frame must not call this off.
+  const count = ext.tools && !ext.problem ? ext.tools.length : null;
 
   useEffect(() => {
     const prev = wasTryingRef.current;
     wasTryingRef.current = ext.trying;
-    if (prev && !ext.trying && ext.tools && !ext.problem) {
-      const count = ext.tools.length;
-      const raf = requestAnimationFrame(() => setTestedCount(count));
+    if (prev && !ext.trying && count !== null) {
+      const raf = requestAnimationFrame(() => {
+        setTestedCount(count);
+        setOpen(true);
+      });
       const timer = window.setTimeout(() => setTestedCount(null), 4000);
       return () => {
         cancelAnimationFrame(raf);
         window.clearTimeout(timer);
       };
     }
-  }, [ext.trying, ext.tools, ext.problem]);
+  }, [ext.trying, count]);
 
   const q = query.trim().toLowerCase();
   const found = (ext.tools ?? []).filter((t) => `${t.name} ${t.note}`.toLowerCase().includes(q));
   const shown = all || q ? found : found.slice(0, FIRST);
   return (
     <section>
-      <div className="flex items-center justify-between pt-5 pb-1.5">
-        <Sub flush>
-          {t('drawer.tool.availableTools')}
-          {ext.tools ? (
-            <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">{ext.tools.length}</span>
-          ) : null}
-        </Sub>
-        {ext.tools ? (
-          ext.trying ? (
-            <span role="status" className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
-              <Cells size={13} />
-              {t('drawer.tool.testing')}
-            </span>
-          ) : (
-            <Button
-              variant="ghost"
-              size="sm"
-              data-t="mcp-try"
-              className="-mr-2.5 text-muted-foreground"
-              onClick={() => apply(bridge.mcpTry(ext.id))}
-            >
-              {t('drawer.tool.retest')}
-            </Button>
-          )
-        ) : null}
-      </div>
       {testedCount !== null && !ext.trying ? (
         <p role="status" className="async-reveal flex items-center gap-1.5 pb-1.5 text-[12.5px] text-success tabular-nums">
           <CheckIcon className="size-3.5" />
@@ -222,7 +202,32 @@ function McpTools({ ext, apply }: { ext: UiExtension; apply: Apply }) {
           </Button>
         </div>
       ) : (
-        <div className={`async-reveal transition-opacity duration-150 ${ext.trying ? 'pointer-events-none opacity-55' : ''}`}>
+        <Fold
+          t="tools"
+          title={t('drawer.tool.availableTools')}
+          summary={plural(ext.tools.length, { one: 'agents.toolCountOne', other: 'agents.toolCountOther' })}
+          open={open}
+          onOpenChange={setOpen}
+        >
+          <div className="flex min-h-8 items-center">
+            {ext.trying ? (
+              <span role="status" className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
+                <Cells size={13} />
+                {t('drawer.tool.testing')}
+              </span>
+            ) : (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-t="mcp-try"
+                className="-ml-2.5 text-muted-foreground"
+                onClick={() => apply(bridge.mcpTry(ext.id))}
+              >
+                {t('drawer.tool.retest')}
+              </Button>
+            )}
+          </div>
+          <div className={`transition-opacity duration-150 ${ext.trying ? 'pointer-events-none opacity-55' : ''}`}>
           {ext.tools.length > FIRST * 2 ? (
             <div className="pb-1.5">
               <Input.Group size="sm">
@@ -255,7 +260,8 @@ function McpTools({ ext, apply }: { ext: UiExtension; apply: Apply }) {
           {found.length === 0 ? (
             <p className="py-3 text-[13px] text-muted-foreground">{q ? t('common.noResults') : t('drawer.tool.noTools')}</p>
           ) : null}
-        </div>
+          </div>
+        </Fold>
       )}
     </section>
   );
@@ -277,6 +283,7 @@ function McpOAuthSection({
   const [verificationUri, setVerificationUri] = useState<string | null>(null);
   const [loopbackHandleId, setLoopbackHandleId] = useState<string | null>(null);
   const [callbackInput, setCallbackInput] = useState('');
+  useDraft(callbackInput.trim() !== '');
   const [statusText, setStatusText] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [pendingGrant, setPendingGrant] = useState<{
@@ -564,9 +571,15 @@ function McpOAuthSection({
 function Connection({ ext }: { ext: UiExtension }) {
   const { t } = useI18n();
   if (!ext.note) return null;
+  // Before the first test the command is what has to be judged, and a missing key is what keeps it from working.
+  const toCheck = (ext.local && !ext.tools) || ext.keys.some((key) => !key.given);
   return (
-    <section>
-      <Sub>{ext.local ? t('drawer.tool.launchCommand') : t('drawer.tool.serverUrl')}</Sub>
+    <Fold
+      t="connection"
+      title={ext.local ? t('drawer.tool.launchCommand') : t('drawer.tool.serverUrl')}
+      summary={<span className="font-mono text-[12px]">{ext.note}</span>}
+      defaultOpen={toCheck}
+    >
       <p className="selectable rounded-lg bg-muted/70 px-3 py-2.5 font-mono text-[12.5px] leading-5 break-all">{ext.note}</p>
       {ext.keys.length > 0 ? (
         <ul className="pt-1.5">
@@ -582,33 +595,42 @@ function Connection({ ext }: { ext: UiExtension }) {
           ))}
         </ul>
       ) : null}
-      {ext.local ? (
-        <Notice tone="warn">{t('drawer.tool.localServerNotice')}</Notice>
-      ) : null}
-    </section>
+    </Fold>
   );
 }
 
-function SkillText({ id }: { id: string }) {
-  const { t } = useI18n();
-  const [open, setOpen] = useState(false);
+function Standing({ ext }: { ext: UiExtension }) {
+  const { t, plural } = useI18n();
+  if (ext.kind !== 'mcp') return null;
+  const given = ext.keys.filter((key) => key.given).length;
   return (
-    <section>
-      <div className="flex items-center justify-between pt-5 pb-1">
-        <Sub flush>{t('drawer.tool.skillDoc')}</Sub>
-        <Button
-          variant="ghost"
-          size="sm"
-          data-t="skill-text"
-          aria-expanded={open}
-          className="-mr-2.5 text-muted-foreground"
-          onClick={() => setOpen(!open)}
-        >
-          {open ? t('drawer.tool.collapse') : t('drawer.tool.viewSource')}
-        </Button>
-      </div>
-      {open ? <SkillMarkdown id={id} /> : null}
-    </section>
+    <Facts
+      items={[
+        {
+          label: t('drawer.tool.availableTools'),
+          value: ext.tools
+            ? plural(ext.tools.length, { one: 'agents.toolCountOne', other: 'agents.toolCountOther' })
+            : t('drawer.tool.untested'),
+        },
+        ...(ext.keys.length > 0
+          ? [
+              {
+                label: t('drawer.newVendor.tagKey'),
+                value: t('drawer.tool.keysGiven', { given, total: ext.keys.length }),
+                tone: given < ext.keys.length ? ('warn' as const) : undefined,
+              },
+            ]
+          : []),
+        ...(ext.lazy !== null
+          ? [
+              {
+                label: t('drawer.tool.loadingMode'),
+                value: ext.lazy ? t('drawer.tool.loadOnDemand') : t('drawer.tool.loadAlways'),
+              },
+            ]
+          : []),
+      ]}
+    />
   );
 }
 
@@ -628,8 +650,11 @@ function Loading({ ext, apply }: { ext: UiExtension; apply: Apply }) {
   const { t } = useI18n();
   if (ext.lazy === null) return null;
   return (
-    <section>
-      <Sub>{t('drawer.tool.loadingMode')}</Sub>
+    <Fold
+      t="loading"
+      title={t('drawer.tool.loadingMode')}
+      summary={ext.lazy ? t('drawer.tool.loadOnDemand') : t('drawer.tool.loadAlways')}
+    >
       <Seg
         label={t('drawer.tool.loadingMode')}
         t="lazy"
@@ -643,16 +668,16 @@ function Loading({ ext, apply }: { ext: UiExtension; apply: Apply }) {
       <p className="pt-2 text-[13px] text-muted-foreground">
         {ext.lazy ? t('drawer.tool.loadOnDemandNote') : t('drawer.tool.loadAlwaysNote')}
       </p>
-    </section>
+    </Fold>
   );
 }
 
 function InKits({ ext, snapshot, apply }: { ext: UiExtension; snapshot: UiSnapshot; apply: Apply }) {
   const { t } = useI18n();
   if (snapshot.kits.length === 0) return null;
+  const inside = snapshot.kits.filter((kit) => kit.items.includes(ext.key)).map((kit) => kit.name);
   return (
-    <section>
-      <Sub>{t('drawer.tool.inKits')}</Sub>
+    <Fold t="kits" title={t('drawer.tool.inKits')} summary={inside.join(t('common.listSep')) || t('drawer.tool.inNoKit')}>
       <div className="flex flex-wrap gap-x-5 gap-y-2.5 py-1.5">
         {snapshot.kits.map((kit) => (
           <label key={kit.id} className="flex max-w-full cursor-pointer items-center gap-2">
@@ -666,7 +691,7 @@ function InKits({ ext, snapshot, apply }: { ext: UiExtension; snapshot: UiSnapsh
           </label>
         ))}
       </div>
-    </section>
+    </Fold>
   );
 }
 
@@ -734,7 +759,6 @@ export function ToolDrawer({
       }
     >
       {ext.kind === 'skill' && ext.note ? <p className="selectable line-clamp-5 pt-1 leading-6 break-words">{ext.note}</p> : null}
-      {ext.kind === 'mcp' ? <Connection ext={ext} /> : null}
       {ext.kind === 'mcp' && ext.oauth ? (
         <McpOAuthSection ext={ext} apply={apply} onOpenExternalUrl={onOpenExternalUrl} />
       ) : null}
@@ -757,9 +781,16 @@ export function ToolDrawer({
           {t('drawer.tool.connectFailed', { problem: ext.problem })}
         </Notice>
       ) : null}
-      {ext.kind === 'mcp' && !ext.problem ? <McpTools ext={ext} apply={apply} /> : null}
+      {ext.local && ext.kind === 'mcp' ? <Notice tone="warn">{t('drawer.tool.localServerNotice')}</Notice> : null}
       <Users ext={ext} snapshot={snapshot} apply={apply} />
-      {ext.kind === 'skill' ? <SkillText id={ext.id} /> : null}
+      <Standing ext={ext} />
+      {ext.kind === 'mcp' && !ext.problem ? <McpTools ext={ext} apply={apply} /> : null}
+      {ext.kind === 'mcp' ? <Connection key={ext.key} ext={ext} /> : null}
+      {ext.kind === 'skill' ? (
+        <Fold t="skill-text" title={t('drawer.tool.skillDoc')}>
+          <SkillMarkdown id={ext.id} />
+        </Fold>
+      ) : null}
       <Loading ext={ext} apply={apply} />
       <InKits ext={ext} snapshot={snapshot} apply={apply} />
     </Frame>
@@ -771,14 +802,12 @@ export function RulesDrawer({
   snapshot,
   apply,
   pendingLeave,
-  onDirtyChange,
   onLeave,
 }: {
   ext: UiExtension;
   snapshot: UiSnapshot;
   apply: Apply;
   pendingLeave?: boolean;
-  onDirtyChange?: (dirty: boolean) => void;
   onLeave?: () => void;
 }) {
   const { locale, t } = useI18n();
@@ -793,17 +822,14 @@ export function RulesDrawer({
     if (text === from) setText(saved);
   }
   const dirty = text !== saved;
-  useEffect(() => {
-    onDirtyChange?.(dirty);
-  }, [dirty, onDirtyChange]);
+  const settle = useDraft(dirty);
   useEffect(() => () => {
-    onDirtyChange?.(false);
     if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
-  }, [onDirtyChange]);
+  }, []);
 
   const save = useCallback(() => {
     if (!dirty) return;
-    onDirtyChange?.(false);
+    settle();
     apply(bridge.rulesSave(text));
     setSavedNotice(true);
     if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
@@ -811,7 +837,7 @@ export function RulesDrawer({
       savedTimerRef.current = null;
       setSavedNotice(false);
     }, 2000);
-  }, [dirty, text, apply, onDirtyChange]);
+  }, [dirty, text, apply, settle]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

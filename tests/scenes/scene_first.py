@@ -63,6 +63,7 @@ with Window(lambda: re.sub(r'zpk_[\w-]+', 'zpk_…', read(SETTINGS))) as w:
 
     w.part('changes', '查看配置文件变更', '先看改了哪几项，再看原始差异。密钥不显示')
     w.go('@conf:agent-claude', 0)
+    w.go('@fold:changes', 0)
     took = until(lambda: w.there('@changes'), 10)
     w.go('@file:~/.claude/settings.json', .8)
     settings = ' '.join(w.text('[data-setting="edit"]'))
