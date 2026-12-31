@@ -6,7 +6,10 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 export LAB=${ZENPIE_LAB:-/tmp/zenpie-lab}
+LAB=${LAB%/}
 KEEP=${ZENPIE_LAB_PLUGINS:-$HOME/.cache/zenpie-lab/plugins}
+# shellcheck source=tests/scenes/lab-lock.sh
+. "$HERE/lab-lock.sh"
 name=${1:?usage: run.sh first|model|vendor|install|offline|ext|link|ops}
 plugins=$KEEP before=$HERE/settings.before.json seed= box=box
 case $name in
@@ -27,9 +30,12 @@ if [ -n "$plugins" ] && [ ! -d "$plugins" ]; then
 fi
 
 cd "$ROOT" || exit 1
+if [ ! -d "$ROOT/apps/desktop-ui/node_modules" ]; then
+  echo "==> apps/desktop-ui/node_modules missing; running npm ci --prefer-offline --no-audit --no-fund..."
+  (cd "$ROOT/apps/desktop-ui" && npm ci --prefer-offline --no-audit --no-fund) || exit 1
+fi
 (cd "$ROOT/apps/desktop-ui" && npm run build >/dev/null) || exit 1
-cargo build -q --locked -p zenpie-gateway --bin zenpie -p zenpie-gui --bin zenpie-gui || exit 1
-cargo build -q --locked -p zenpie-verify --example seed || exit 1
+cargo build -q --locked -p zenpie-gateway --bin zenpie -p zenpie-gui --bin zenpie-gui -p zenpie-verify --example seed || exit 1
 
 UPSTREAM_PID=
 SERVE_PID=
@@ -37,10 +43,17 @@ cleanup() {
   [ -n "$SERVE_PID" ] && kill "$SERVE_PID" 2>/dev/null || true
   [ -n "$UPSTREAM_PID" ] && kill "$UPSTREAM_PID" 2>/dev/null || true
   wait "$SERVE_PID" "$UPSTREAM_PID" 2>/dev/null || true
-  # Remove disposable runtime state while keeping $LAB/out/ proof artifacts intact.
-  rm -rf "$LAB/home" "$LAB/old" "$LAB/bin" "$LAB/tmp"
+  if [ "${LAB_LOCK_HELD:-0}" -eq 1 ]; then
+    # Remove disposable runtime state while keeping $LAB/out/ proof artifacts intact.
+    rm -rf "$LAB/home" "$LAB/old" "$LAB/bin" "$LAB/tmp"
+    release_lab_lock
+  fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+acquire_lab_lock
 
 rm -rf "$LAB/home" "$LAB/old" "$LAB/bin" "$LAB/tmp"
 mkdir -p "$LAB/bin" "$LAB/tmp" "$LAB/out/$name" "$LAB/home/.zenpie/data/plugins" "$LAB/home/.claude"
@@ -82,6 +95,6 @@ if [ -n "$seed" ]; then
   [ "$(tail -1 seed.log)" = ready ] || { echo "seed failed"; tail -5 seed.log; exit 1; }
 fi
 
-python3 "$HERE/scene_$name.py" "$LAB/bin/ui" "$LAB/out/$name" 2>&1 | tee result.log | tail -30
+run_with_caffeinate python3 "$HERE/scene_$name.py" "$LAB/bin/ui" "$LAB/out/$name" 2>&1 | tee result.log | tail -30
 [ -f "out/$name/path.json" ] && python3 "$HERE/page.py" "$LAB/out" "$name" "$title" "$side" && echo "board: $LAB/out/index.html#$name"
 grep -q '^PASS' result.log && ! grep -q '^FAIL\|Traceback' result.log

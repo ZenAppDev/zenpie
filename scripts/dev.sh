@@ -5,8 +5,12 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 LAB=${ZENPIE_LAB:-/tmp/zenpie-lab}
+LAB=${LAB%/}
 KEEP=${ZENPIE_LAB_PLUGINS:-$HOME/.cache/zenpie-lab/plugins}
 TARGET_WARN_KB=12582912 # 12 GiB
+
+# shellcheck source=tests/scenes/lab-lock.sh
+. "$ROOT/tests/scenes/lab-lock.sh"
 
 cmd=${1:-help}
 shift || true
@@ -66,8 +70,8 @@ use_sccache() {
 
 ensure_ui_deps() {
   if [ ! -d "$ROOT/apps/desktop-ui/node_modules" ]; then
-    echo "==> apps/desktop-ui/node_modules missing; running npm ci..."
-    (cd "$ROOT/apps/desktop-ui" && npm ci)
+    echo "==> apps/desktop-ui/node_modules missing; running npm ci --prefer-offline --no-audit --no-fund..."
+    (cd "$ROOT/apps/desktop-ui" && npm ci --prefer-offline --no-audit --no-fund)
   fi
 }
 
@@ -223,14 +227,21 @@ cmd_check() {
 
 cmd_gallery() {
   cd "$ROOT"
+  if [ $# -gt 0 ]; then
+    python3 "$ROOT/tests/scenes/gallery.py" --validate-shots "$@"
+  fi
   use_sccache
   if [ ! -d "$KEEP" ]; then
     echo "missing saved plugins in $KEEP"
     exit 1
   fi
-  (cd "$ROOT/apps/desktop-ui" && npm run build >/dev/null)
-  cargo build -q --locked -p zenpie-gateway --bin zenpie -p zenpie-gui --bin zenpie-gui
-  cargo build -q --locked -p zenpie-verify --example seed
+  ensure_ui_deps
+  if [ $# -gt 0 ]; then
+    build_ui_if_needed "$ROOT"
+  else
+    (cd "$ROOT/apps/desktop-ui" && npm run build >/dev/null)
+  fi
+  cargo build -q --locked -p zenpie-gateway --bin zenpie -p zenpie-gui --bin zenpie-gui -p zenpie-verify --example seed
 
   UP_PID=""
   SRV_PID=""
@@ -238,9 +249,16 @@ cmd_gallery() {
     [ -n "${SRV_PID:-}" ] && kill "$SRV_PID" 2>/dev/null || true
     [ -n "${UP_PID:-}" ] && kill "$UP_PID" 2>/dev/null || true
     wait "${SRV_PID:-}" "${UP_PID:-}" 2>/dev/null || true
-    rm -rf "$LAB/home" "$LAB/old" "$LAB/bin" "$LAB/tmp"
+    if [ "${LAB_LOCK_HELD:-0}" -eq 1 ]; then
+      rm -rf "$LAB/home" "$LAB/old" "$LAB/bin" "$LAB/tmp"
+      release_lab_lock
+    fi
   }
   trap cleanup_gallery EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  acquire_lab_lock
 
   rm -rf "$LAB/home" "$LAB/old" "$LAB/bin" "$LAB/tmp"
   mkdir -p "$LAB/bin" "$LAB/tmp" "$LAB/out/gallery" "$LAB/home/.zenpie/data/plugins" "$LAB/home/.claude"
@@ -272,8 +290,11 @@ cmd_gallery() {
   SEED=all "$ROOT/tests/scenes/in-box.sh" "$LAB/bin/seed" > "$LAB/seed.log" 2>&1
   [ "$(tail -1 "$LAB/seed.log")" = ready ] || { echo "seed failed"; tail -5 "$LAB/seed.log"; exit 1; }
 
-  ZENPIE_SERVE_PID="$SRV_PID" python3 "$ROOT/tests/scenes/gallery.py" "$LAB/bin/ui" "$LAB/out/gallery"
+  ZENPIE_SERVE_PID="$SRV_PID" ZENPIE_GALLERY_WRAPPER=1 run_with_caffeinate python3 "$ROOT/tests/scenes/gallery.py" "$LAB/bin/ui" "$LAB/out/gallery" "$@"
   echo "board: $LAB/out/index.html#gallery"
+  if [ $# -gt 0 ]; then
+    echo "NOTE: subset gallery completed ($*); run './scripts/dev.sh gallery' (no args) for full gate before review."
+  fi
 }
 
 cmd_scene() {
@@ -296,9 +317,21 @@ cmd_clean() {
     esac
     shift
   done
-  if [ -d "$LAB" ]; then
-    rm -rf "$LAB"
-    echo "cleaned $LAB"
+  if [ -d "$LAB" ] || [ -e "$LAB_LOCK" ]; then
+    trap release_lab_lock EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if try_acquire_lab_lock; then
+      if [ -d "$LAB" ]; then
+        rm -rf "$LAB"
+        echo "cleaned $LAB"
+      fi
+      release_lab_lock
+    else
+      local owner_pid
+      owner_pid=$(lab_lock_owner_pid)
+      echo "skipped cleaning $LAB: sandbox lock $LAB_LOCK is held by active PID ${owner_pid:-unknown}"
+    fi
   fi
   if [ "$all" -eq 1 ]; then
     (cd "$ROOT" && cargo clean)
@@ -347,7 +380,7 @@ case "$cmd" in
   board) cmd_board ;;
   clean) cmd_clean "$@" ;;
   *)
-    echo "usage: ./scripts/dev.sh <setup|doctor|build|build-gateway|build-gui|test|check|check-ui|gallery|scene <name>|board|clean [--all] [--cache]>"
+    echo "usage: ./scripts/dev.sh <setup|doctor|build|build-gateway|build-gui|test|check|check-ui|gallery [shot...]|scene <name>|board|clean [--all] [--cache]>"
     exit 2
     ;;
 esac
