@@ -17,7 +17,7 @@ wasmi.workspace = true
 zenpie-abi.workspace = true
 zenpie-api.workspace = true
 zenpie-core.workspace = true
-zenpie-x.workspace = true
+zenpie-x = { workspace = true, features = ["http-client"] }
 
 [lints]
 workspace = true

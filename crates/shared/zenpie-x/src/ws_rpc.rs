@@ -1,5 +1,4 @@
 use std::io::{Read, Write};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::{Buf, BytesMut};
@@ -13,13 +12,11 @@ use zenpie_api::{
     paths,
 };
 
-use crate::http::MaybeTlsStream;
+use crate::transport::MaybeTlsStream;
 use crate::url::Url;
 
 const MIN_COMPRESS_BYTES: usize = 1024;
 const MAX_HANDSHAKE_HEADER_BYTES: usize = 16 * 1024;
-
-static WS_TLS_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WsMessage {
@@ -346,18 +343,6 @@ pub fn unpack_wire(data: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-fn ws_tls_config() -> Result<Arc<rustls::ClientConfig>, WsDialError> {
-    let cached = WS_TLS_CONFIG.get_or_init(|| {
-        crate::tls::client_config_http1_with_options(true, true, &[], false)
-            .map(Arc::new)
-            .map_err(|e| e.to_string())
-    });
-    match cached {
-        Ok(cfg) => Ok(Arc::clone(cfg)),
-        Err(msg) => Err(WsDialError::Transport(msg.clone())),
-    }
-}
-
 pub fn admin_ws_url(base: &str) -> Result<String, WsDialError> {
     let trimmed = base.trim().trim_end_matches('/');
     let ws_base = if let Some(rest) = trimmed.strip_prefix("https://") {
@@ -416,7 +401,8 @@ pub async fn dial_admin_ws_with_auth(
     let port = parsed
         .port_or_known_default()
         .unwrap_or(if is_tls { 443 } else { 80 });
-    let tls = ws_tls_config()?;
+    let tls =
+        crate::tls::default_client_config().map_err(|e| WsDialError::Transport(e.to_string()))?;
     let resolved_proxy = use_proxy.then(|| {
         let net_cfg = crate::proxy::load_default_network_config();
         crate::proxy::resolve_proxy(&net_cfg, None)
@@ -435,7 +421,7 @@ pub async fn dial_admin_ws_with_auth(
     let key_owned = admin_key.to_string();
 
     tokio::time::timeout(timeout, async move {
-        let mut stream = crate::http::connect_tunnel_stream(
+        let mut stream = crate::transport::connect_tunnel_stream(
             &host,
             port,
             is_tls,

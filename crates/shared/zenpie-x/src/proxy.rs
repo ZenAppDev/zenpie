@@ -1,3 +1,4 @@
+#[cfg(feature = "http-client")]
 mod client;
 mod detect;
 
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::dirs::Dirs;
 use detect::{detect_os_system_proxy, read_env_proxy_settings, url_bypassed_by_no_proxy};
 
+#[cfg(feature = "http-client")]
 pub use client::{
     test_proxy_connectivity_with_fallback, test_proxy_target_connectivity, try_apply_proxy_to_http,
 };
@@ -563,6 +565,22 @@ pub(crate) fn validate_proxy_url(url: &str, _kind: ProxyKind) -> Result<(), Prox
             url: redact_proxy_url(url),
             reason: "proxy url missing host".into(),
         });
+    }
+    Ok(())
+}
+
+pub fn validate_resolved_proxy(resolved: &ResolvedProxy) -> Result<(), ProxyError> {
+    if !resolved.has_proxy() {
+        return Ok(());
+    }
+    for (url, kind) in [
+        (&resolved.http, ProxyKind::Http),
+        (&resolved.https, ProxyKind::Https),
+        (&resolved.all, ProxyKind::All),
+    ] {
+        if let Some(url) = url {
+            validate_proxy_url(url, kind)?;
+        }
     }
     Ok(())
 }

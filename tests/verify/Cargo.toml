@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-zenpie-x.workspace = true
+zenpie-x = { workspace = true, features = ["http-client"] }
 
 [dev-dependencies]
 axum.workspace = true

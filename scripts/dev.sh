@@ -184,7 +184,7 @@ cmd_check_isolation() {
     tauri wry tao tauri-build \
     cpui cpui-desktop cpui-icons objc2-app-kit \
     zenpie-gui zenpie-gui-model zenpie-client \
-    deser deser-json reqwest tokio-tungstenite \
+    deser deser-json h2 reqwest tokio-tungstenite \
     openssl-sys ring aws-lc-sys aws-lc-fips-sys libsqlite3-sys zstd-sys; do
     if grep -qE "^${forbidden} v" <<< "$gw_tree"; then
       echo "ERROR: zenpie-gateway must not depend on ${forbidden}" >&2
@@ -194,7 +194,7 @@ cmd_check_isolation() {
   gui_tree=$(cargo tree --locked -p zenpie-gui --prefix none)
   for forbidden in \
     zenpie-gateway zenpie-core zenpie-host zenpie-agent \
-    wasmi axum deser deser-json reqwest tokio-tungstenite; do
+    wasmi axum deser deser-json hyper hyper-util h2 reqwest tokio-tungstenite; do
     if grep -qE "^${forbidden} v" <<< "$gui_tree"; then
       echo "ERROR: zenpie-gui must not depend on ${forbidden}" >&2
       exit 1

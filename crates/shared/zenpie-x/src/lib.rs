@@ -5,6 +5,7 @@ pub mod cli_install;
 pub mod crypto;
 pub mod daemon;
 pub mod dirs;
+#[cfg(feature = "http-client")]
 pub mod http;
 pub mod icon;
 pub mod ipc;
@@ -25,6 +26,7 @@ pub mod sync;
 pub mod tls;
 pub mod tmp;
 pub mod toml_codec;
+pub mod transport;
 pub mod url;
 #[cfg(windows)]
 pub mod win_reg;

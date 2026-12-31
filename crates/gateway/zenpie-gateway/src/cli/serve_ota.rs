@@ -205,7 +205,7 @@ fn update_cli_inner(home: Option<&PathBuf>, command: UpdateCommand) -> Result<Ex
         build_cli_ota_config(home, channel, prerelease, api_base, download_base)
     };
 
-    let make_client = || -> Result<zenpie_x::http::Client, String> {
+    let make_client = || -> Result<zenpie_x::ota::HttpClient, String> {
         let net_cfg = dirs(home)
             .ok()
             .and_then(|d| zenpie_x::proxy::load_network_config(&d).ok())

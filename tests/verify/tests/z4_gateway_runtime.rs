@@ -37,7 +37,7 @@ async fn gateway_enforces_dual_plane_auth_and_serves_ws_mux_rpc() {
     let gw = start(opts).await.expect("start real in-process gateway");
     let inf_base = format!("http://{}", gw.inference_addr);
     let adm_base = format!("http://{}", gw.admin_addr);
-    let tls = zenpie_x::tls::client_config_with_options(true, false, &[], false)
+    let tls = zenpie_x::tls::shared_client_config(zenpie_x::tls::RootPolicy::WebpkiOnly)
         .expect("build rustls-graviola tls config");
     let client = zenpie_x::http::Client::builder()
         .use_preconfigured_tls(tls)
@@ -255,7 +255,7 @@ async fn gateway_forwards_peer_http_and_sse_and_blocks_federation_loops() {
     let inf_base = format!("http://{}", gw.inference_addr);
     let adm_base = format!("http://{}", gw.admin_addr);
 
-    let tls = zenpie_x::tls::client_config_with_options(true, false, &[], false)
+    let tls = zenpie_x::tls::shared_client_config(zenpie_x::tls::RootPolicy::WebpkiOnly)
         .expect("rustls-graviola tls");
     let client = zenpie_x::http::Client::builder()
         .use_preconfigured_tls(tls)
@@ -393,15 +393,14 @@ fn t1_tls_prewarm_preserves_native_roots_and_eager_config_validation() {
         "lazy outbound client must still reject invalid custom root PEM synchronously at startup"
     );
 
-    zenpie_x::tls::prewarm_client_config(true, true);
+    zenpie_x::tls::prewarm_default_client_config();
     assert!(
-        zenpie_x::tls::shared_client_config(true, true).is_ok(),
-        "prewarmed full TLS ClientConfig must initialize cleanly"
+        zenpie_x::tls::default_client_config().is_ok(),
+        "prewarmed default TLS ClientConfig must initialize cleanly"
     );
-    let webpki_len = zenpie_x::tls::webpki_root_store().len();
-    let full_len = zenpie_x::tls::shared_root_store(true, true).len();
+    let system_len = zenpie_x::tls::shared_root_store(zenpie_x::tls::RootPolicy::System).len();
     assert!(
-        full_len >= webpki_len && webpki_len > 0,
-        "full root store ({full_len}) must retain at least all webpki roots ({webpki_len})"
+        system_len > 0,
+        "system root store must contain at least one root certificate"
     );
 }

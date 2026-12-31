@@ -282,7 +282,8 @@ mod tests {
             }
         });
 
-        let tls = zenpie_x::tls::client_config_with_options(false, false, &[], false).expect("tls");
+        let tls =
+            zenpie_x::tls::shared_client_config(zenpie_x::tls::RootPolicy::Empty).expect("tls");
         let client = zenpie_x::http::Client::builder()
             .use_preconfigured_tls(tls)
             .no_proxy()
