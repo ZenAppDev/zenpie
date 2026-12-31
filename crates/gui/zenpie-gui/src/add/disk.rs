@@ -70,7 +70,6 @@ pub fn path_in(text: &str) -> Option<PathBuf> {
     (path.is_absolute() && !is_command).then_some(path)
 }
 
-#[cfg(windows)]
 fn rooted_path(path: &str) -> String {
     let drive = std::env::current_dir()
         .ok()
