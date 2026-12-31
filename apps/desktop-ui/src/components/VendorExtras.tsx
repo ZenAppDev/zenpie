@@ -14,6 +14,7 @@ import { Button } from '@/components/panelui/button';
 import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { bridge } from '../bridge';
+import type { SavedPluginSettingsPayload } from '../drawer-state';
 import { useI18n } from '../i18n';
 import type {
   UiAuthFinishResult,
@@ -245,7 +246,7 @@ export function DeclarativeSettingsForm({
   showTitle?: boolean;
   showTestButton?: boolean;
   hideWhenOnlyAdvanced?: boolean;
-  onSaved: (snapshot: UiSnapshot) => void;
+  onSaved: (snapshot: UiSnapshot, saved: SavedPluginSettingsPayload) => void;
 }) {
   const { locale, t } = useI18n();
   const resolvedSubmitLabel = submitLabel ?? t('drawer.vendor.saveSettings');
@@ -255,10 +256,17 @@ export function DeclarativeSettingsForm({
   const [hostsText, setHostsText] = useState(() => settings.grantedHosts.join(', '));
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const settingsSig = `${settings.plugin}:${settings.module}:${JSON.stringify(settings.values)}:${settings.grantedHosts.join(',')}`;
   const [prevSig, setPrevSig] = useState(settingsSig);
@@ -266,7 +274,6 @@ export function DeclarativeSettingsForm({
     setPrevSig(settingsSig);
     setValues(defaultSettingsValuesOf(settings));
     setHostsText(settings.grantedHosts.join(', '));
-    setSavedNotice(false);
     setProblem(null);
   }
 
@@ -308,23 +315,22 @@ export function DeclarativeSettingsForm({
       setProblem(t('drawer.vendor.allowHostFirst', { host: missingHosts[0] }));
       return;
     }
+    const grantedHosts = allowHostsField ? parsedHosts : null;
     setSaving(true);
     setProblem(null);
-    setSavedNotice(false);
     try {
       const nextSnap = await bridge.vendorSaveSettings({
         plugin,
         provider,
         module: settings.module,
         values: built.payload,
-        grantedHosts: allowHostsField ? parsedHosts : null,
+        grantedHosts,
       });
-      setSavedNotice(true);
-      onSaved(nextSnap);
+      onSaved(nextSnap, { values: built.payload, grantedHosts });
     } catch (err) {
-      setProblem(String(err));
+      if (mountedRef.current) setProblem(String(err));
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -344,12 +350,7 @@ export function DeclarativeSettingsForm({
 
   return (
     <div className="space-y-1">
-      {showTitle && !onlyAdvanced ? (
-        <div className="flex items-baseline justify-between">
-          <Sub>{t('drawer.vendor.connectionSettings')}</Sub>
-          {savedNotice ? <span className="text-[12px] text-success">{t('common.saved')}</span> : null}
-        </div>
-      ) : null}
+      {showTitle && !onlyAdvanced ? <Sub>{t('drawer.vendor.connectionSettings')}</Sub> : null}
 
       <ConfigFieldsList
         fields={primaryFields}
@@ -363,25 +364,20 @@ export function DeclarativeSettingsForm({
 
       {advancedFields.length > 0 ? (
         <div className="pt-1">
-          <div className="flex items-center justify-between">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="-ml-2 text-muted-foreground"
-              onClick={() => setShowAdvanced((v) => !v)}
-            >
-              {showAdvanced ? (
-                <ChevronDownIcon className="size-3.5" />
-              ) : (
-                <ChevronRightIcon className="size-3.5" />
-              )}
-              {t('drawer.vendor.advancedSettings')}
-            </Button>
-            {onlyAdvanced && savedNotice ? (
-              <span className="text-[12px] text-success">{t('common.saved')}</span>
-            ) : null}
-          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="-ml-2 text-muted-foreground"
+            onClick={() => setShowAdvanced((v) => !v)}
+          >
+            {showAdvanced ? (
+              <ChevronDownIcon className="size-3.5" />
+            ) : (
+              <ChevronRightIcon className="size-3.5" />
+            )}
+            {t('drawer.vendor.advancedSettings')}
+          </Button>
           {showAdvanced ? (
             <div className="mt-1">
               <ConfigFieldsList

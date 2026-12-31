@@ -174,7 +174,7 @@ cmd_check_ui() {
   py=$(command -v python3 2>/dev/null || command -v python)
   "$py" "$ROOT/scripts/check-words.py"
   "$py" "$ROOT/scripts/check-i18n.py"
-  (cd "$ROOT/apps/desktop-ui" && npm run lint && npm run build >/dev/null)
+  (cd "$ROOT/apps/desktop-ui" && npm run lint && npm test && npm run build >/dev/null)
 }
 
 cmd_check_isolation() {

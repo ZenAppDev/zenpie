@@ -16,6 +16,14 @@ import { Grain } from './components/Dither';
 import { DrawerHost } from './components/Drawer';
 import { Notice } from './components/shared';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher';
+import {
+  planNoticeToast,
+  resolvePostVendorSettingsSave,
+  resolveWaitingAgentHandoff,
+  resolveWaitingAgentOnDrawerOpen,
+  shouldClearBackgroundWaitingAgent,
+  type VendorSettingsSaveSource,
+} from './drawer-state';
 import { I18nProvider, translate, useI18n, type PlainMessageKey } from './i18n';
 import { AgentsPage } from './pages/AgentsPage';
 import { LivePage } from './pages/LivePage';
@@ -177,6 +185,7 @@ function ToastSync({
   const shownUndos = useRef<Map<string, string>>(new Map());
   const shownError = useRef<string | null>(null);
   const shownNotice = useRef<string | null>(null);
+  const activeNoticeToast = useRef<{ id: string; title: string } | null>(null);
 
   useEffect(() => {
     const activeTokens = new Set(snapshot.pendingUndos.map((u) => u.token));
@@ -231,16 +240,31 @@ function ToastSync({
   }, [snapshot.lastError, toast, onClearError]);
 
   useEffect(() => {
-    if (snapshot.lastNotice && snapshot.lastNotice !== shownNotice.current) {
-      shownNotice.current = snapshot.lastNotice;
-      toast.add({
-        title: snapshot.lastNotice,
+    const action = planNoticeToast(
+      { shownNotice: shownNotice.current, activeToast: activeNoticeToast.current },
+      snapshot.lastNotice,
+    );
+    if (action.kind === 'reset') {
+      shownNotice.current = null;
+      return;
+    }
+    if (action.kind === 'show') {
+      shownNotice.current = action.title;
+      if (action.closeToastId) {
+        toast.close(action.closeToastId);
+      }
+      const id = toast.add({
+        title: action.title,
         type: 'success',
         timeout: 3500,
-        onClose: onClearNotice,
+        onClose: () => {
+          if (activeNoticeToast.current?.id === id) {
+            activeNoticeToast.current = null;
+          }
+        },
       });
-    } else if (!snapshot.lastNotice) {
-      shownNotice.current = null;
+      activeNoticeToast.current = { id, title: action.title };
+      onClearNotice();
     }
   }, [snapshot.lastNotice, toast, onClearNotice]);
 
@@ -250,13 +274,16 @@ function ToastSync({
 function DesktopShell() {
   const [snapshot, setSnapshot] = useState<UiSnapshot>(EMPTY_SNAPSHOT);
   const [tab, setTab] = useState<TabKey>('agents');
-  const [drawer, setDrawer] = useState<DrawerState>(null);
+  const [drawer, setDrawerState] = useState<DrawerState>(null);
+  const drawerRef = useRef<DrawerState>(null);
   const [extView, setExtView] = useState('all');
   const [vendorView, setVendorView] = useState<VendorView>('vendors');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('plugins');
   const [dropping, setDropping] = useState(false);
   const [waitingAgent, setWaitingAgent] = useState<string | null>(null);
   const waitingAgentRef = useRef<string | null>(null);
+  const prevLastErrorRef = useRef<string | null>(null);
+  const prevWaitingVendorFetchRef = useRef<boolean>(false);
   const activeWorkspaceRef = useRef<string>('local');
   const workspaceMemoryRef = useRef<WorkspaceViewMemory>({});
   const currentViewRef = useRef<WorkspaceViewState>(defaultWorkspaceView('local'));
@@ -277,6 +304,15 @@ function DesktopShell() {
     setWaitingAgent(id);
   }, []);
 
+  const setDrawer = useCallback(
+    (next: DrawerState | ((curr: DrawerState) => DrawerState)) => {
+      const resolved = typeof next === 'function' ? next(drawerRef.current) : next;
+      drawerRef.current = resolved;
+      setDrawerState(resolved);
+    },
+    [],
+  );
+
   useEffect(() => {
     const view: WorkspaceViewState = { tab, extView, vendorView, settingsSection };
     currentViewRef.current = view;
@@ -287,41 +323,61 @@ function DesktopShell() {
     );
   }, [tab, extView, vendorView, settingsSection]);
 
-  const commitSnapshot = useCallback((next: UiSnapshot) => {
-    setSnapshot(next);
+  const commitSnapshot = useCallback(
+    (next: UiSnapshot, opts?: { skipWaitingHandoff?: boolean }) => {
+      setSnapshot(next);
 
-    if (next.workspace.active !== activeWorkspaceRef.current) {
-      const fromId = activeWorkspaceRef.current;
-      const toId = next.workspace.active;
-      const { nextMemory, nextView } = transitionWorkspaceView(
-        workspaceMemoryRef.current,
-        fromId,
-        currentViewRef.current,
-        toId,
-      );
-      workspaceMemoryRef.current = nextMemory;
-      activeWorkspaceRef.current = toId;
-      currentViewRef.current = nextView;
-      prevAgentIdsRef.current = null;
-      waitingAgentRef.current = null;
-      setWaitingAgent(null);
-      setDrawer(null);
-      setRulesDirty(false);
-      setPendingLeave(null);
-      setRestoredNotice(null);
-      setTab(nextView.tab);
-      setExtView(nextView.extView);
-      setVendorView(nextView.vendorView);
-      setSettingsSection(nextView.settingsSection);
-    }
+      const hasWaitingVendor = next.vendors.some((v) => v.fetchState === 'waiting');
+      const workspaceChanged = next.workspace.active !== activeWorkspaceRef.current;
+      const freshError =
+        !workspaceChanged && next.lastError !== null && next.lastError !== prevLastErrorRef.current;
+      const waitingFetchSettled =
+        !workspaceChanged && prevWaitingVendorFetchRef.current && !hasWaitingVendor;
+      prevLastErrorRef.current = next.lastError;
+      prevWaitingVendorFetchRef.current = hasWaitingVendor;
 
-    if (waitingAgentRef.current && next.choices.length > 0) {
-      const id = waitingAgentRef.current;
-      waitingAgentRef.current = null;
-      setWaitingAgent(null);
-      setTab('agents');
-      setDrawer({ kind: 'agent', id, confirming: true });
-    }
+      if (workspaceChanged) {
+        const fromId = activeWorkspaceRef.current;
+        const toId = next.workspace.active;
+        const { nextMemory, nextView } = transitionWorkspaceView(
+          workspaceMemoryRef.current,
+          fromId,
+          currentViewRef.current,
+          toId,
+        );
+        workspaceMemoryRef.current = nextMemory;
+        activeWorkspaceRef.current = toId;
+        currentViewRef.current = nextView;
+        prevAgentIdsRef.current = null;
+        setWaiting(null);
+        setDrawer(null);
+        setRulesDirty(false);
+        setPendingLeave(null);
+        setRestoredNotice(null);
+        setTab(nextView.tab);
+        setExtView(nextView.extView);
+        setVendorView(nextView.vendorView);
+        setSettingsSection(nextView.settingsSection);
+      }
+
+      if (!opts?.skipWaitingHandoff) {
+        const handoff = resolveWaitingAgentHandoff(waitingAgentRef.current, next.choices.length);
+        if (handoff.transitioned) {
+          setWaiting(handoff.nextWaitingAgent);
+          if (handoff.nextTab) setTab(handoff.nextTab);
+          setDrawer(handoff.nextDrawer);
+        } else if (
+          shouldClearBackgroundWaitingAgent({
+            waitingAgent: waitingAgentRef.current,
+            currentDrawer: drawerRef.current,
+            nextChoicesCount: next.choices.length,
+            freshError,
+            waitingFetchSettled,
+          })
+        ) {
+          setWaiting(null);
+        }
+      }
 
     if (next.loaded) {
       const prev = prevAgentIdsRef.current;
@@ -342,22 +398,24 @@ function DesktopShell() {
       }
     }
 
-    if (next.lastError) {
-      turningOffRef.current.clear();
-    } else if (turningOffRef.current.size > 0) {
-      for (const id of [...turningOffRef.current]) {
-        const a = next.agents.find((x) => x.id === id);
-        if (a && a.takeover === 'off') {
-          turningOffRef.current.delete(id);
-          setRestoredNotice({ key: 'toast.agentDisabled', name: a.name });
+      if (next.lastError) {
+        turningOffRef.current.clear();
+      } else if (turningOffRef.current.size > 0) {
+        for (const id of [...turningOffRef.current]) {
+          const a = next.agents.find((x) => x.id === id);
+          if (a && a.takeover === 'off') {
+            turningOffRef.current.delete(id);
+            setRestoredNotice({ key: 'toast.agentDisabled', name: a.name });
+          }
         }
       }
-    }
-  }, []);
+    },
+    [setDrawer, setWaiting],
+  );
 
   const apply = useCallback(
     (next: Promise<UiSnapshot>) => {
-      void next.then(commitSnapshot);
+      void next.then((snap) => commitSnapshot(snap));
     },
     [commitSnapshot],
   );
@@ -405,7 +463,7 @@ function DesktopShell() {
         curr && (curr.kind === 'new-agent' || curr.kind === 'agent') && curr.id === id ? null : curr,
       );
     },
-    [hiddenAgents, apply],
+    [hiddenAgents, apply, setDrawer],
   );
   const handleShowAgent = useCallback(
     (id: string) => {
@@ -529,7 +587,7 @@ function DesktopShell() {
       gone = true;
       stop?.();
     };
-  }, [setWaiting]);
+  }, [setDrawer, setWaiting]);
 
   // The message stands in the middle of the part of the page that is not covered.
   const covered = drawer !== null;
@@ -563,9 +621,12 @@ function DesktopShell() {
 
   const openDrawer = useCallback(
     (next: DrawerState) => {
-      guardLeave(() => setDrawer(next));
+      guardLeave(() => {
+        setWaiting(resolveWaitingAgentOnDrawerOpen(waitingAgentRef.current, next));
+        setDrawer(next);
+      });
     },
-    [guardLeave],
+    [guardLeave, setDrawer, setWaiting],
   );
 
   const closeDrawer = useCallback(() => {
@@ -573,7 +634,29 @@ function DesktopShell() {
       setDrawer(null);
       setWaiting(null);
     });
-  }, [guardLeave, setWaiting]);
+  }, [guardLeave, setDrawer, setWaiting]);
+
+  const handleVendorSettingsSaved = useCallback(
+    (next: UiSnapshot, source: VendorSettingsSaveSource): boolean => {
+      const sameWorkspace = next.workspace.active === activeWorkspaceRef.current;
+      const wasOpen = drawerRef.current !== null;
+      const outcome = resolvePostVendorSettingsSave({
+        currentDrawer: drawerRef.current,
+        sourceDrawer: source,
+        waitingAgent: sameWorkspace ? waitingAgentRef.current : null,
+        nextChoicesCount: next.choices.length,
+      });
+      commitSnapshot(next, { skipWaitingHandoff: true });
+      if (sameWorkspace) {
+        setWaiting(outcome.nextWaitingAgent);
+        if (outcome.nextTab) setTab(outcome.nextTab);
+        setDrawer(outcome.nextDrawer);
+        return outcome.closed;
+      }
+      return wasOpen;
+    },
+    [commitSnapshot, setDrawer, setWaiting],
+  );
 
   const goTab = useCallback(
     (next: TabKey) => {
@@ -583,7 +666,7 @@ function DesktopShell() {
         setWaiting(null);
       });
     },
-    [guardLeave, setWaiting],
+    [guardLeave, setDrawer, setWaiting],
   );
 
   const hasModels = snapshot.choices.length > 0;
@@ -607,7 +690,7 @@ function DesktopShell() {
         setDrawer((curr) => (curr?.kind === 'agent' && curr.id === pluginId ? null : curr));
       }
     },
-    [hasModels, snapshot.agents, setWaiting, commitSnapshot],
+    [hasModels, snapshot.agents, setDrawer, setWaiting, commitSnapshot],
   );
 
   const handleAddKey = useCallback(
@@ -684,7 +767,7 @@ function DesktopShell() {
       setDrawer(null);
       setWaiting(null);
     });
-  }, [guardLeave, setWaiting]);
+  }, [guardLeave, setDrawer, setWaiting]);
 
   const isRemote = snapshot.workspace.active !== 'local';
   const visibleNav = isRemote ? NAV.filter((n) => n.key !== 'agents') : NAV;
@@ -701,7 +784,7 @@ function DesktopShell() {
         apply(bridge.workspaceSelect(target));
       });
     },
-    [guardLeave, setWaiting, apply],
+    [guardLeave, setDrawer, setWaiting, apply],
   );
 
   const handleManageWorkspaces = useCallback(() => {
@@ -711,7 +794,7 @@ function DesktopShell() {
       setDrawer(null);
       setWaiting(null);
     });
-  }, [guardLeave, setWaiting]);
+  }, [guardLeave, setDrawer, setWaiting]);
 
   return (
     <I18nProvider locale={activeLocale}>
@@ -1031,6 +1114,7 @@ function DesktopShell() {
             apply(bridge.vendorScheduleRemove(plugin, id, keyId, label))
           }
           onSnapshot={commitSnapshot}
+          onVendorSettingsSaved={handleVendorSettingsSaved}
           onSyncIndex={handleSyncIndex}
           onLookInto={handleLookInto}
           onConfirmInstall={handleConfirmInstall}
