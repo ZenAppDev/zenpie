@@ -21,7 +21,7 @@ else
   SANDBOX_RUN = env HOME="$(DEV_LAB)/home" ZENPIE_HOME="$(DEV_LAB)/home/.zenpie" TMPDIR="$(DEV_LAB)/tmp" ZENPIE_GATEWAY_BIN="$(GATEWAY_BIN)"
 endif
 
-.PHONY: help doctor dev dev-gateway dev-gui dev-tray dev-ui \
+.PHONY: help setup doctor dev dev-gateway dev-gui dev-tray dev-ui \
 	build build-ui build-gateway build-gui \
 	test check check-ui fmt fmt-check \
 	gallery scene board clean clean-all
@@ -33,6 +33,9 @@ help: ## 显示可用指令与参数说明
 	@printf "  make dev GUI_ARGS=\"--theme dark --page vendors\"\n"
 	@printf "  make scene SCENE=first\n"
 	@printf "  make dev DEV_LAB=/tmp/zenpie-lab/custom\n"
+
+setup: ## 自动安装 sccache 与 cargo-nextest 编译加速工具
+	@"$(ROOT)/scripts/dev.sh" setup
 
 doctor: ## 检查本机开发工具链与沙箱状态
 	@"$(ROOT)/scripts/dev.sh" doctor

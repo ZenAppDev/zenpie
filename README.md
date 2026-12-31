@@ -95,7 +95,7 @@ zenpie key rotate <key-id>
 
 ## Development guide
 
-Install Rust `stable` (`1.100.1+`) via `rustup` and Node.js `22+` (for `apps/desktop-ui`). Run `./scripts/dev.sh check` locally (docs check, UI wording guard, `oxlint`, `tsc -b`, `vite build`, crate isolation guard, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo nextest run --workspace --locked`); PR CI additionally runs `cargo fmt --all --check`, Linux/Windows workspace tests, and a macOS cross-check.
+Install Rust `stable` (`1.100.1+`) via `rustup` and Node.js `22+` (for `apps/desktop-ui`). On a fresh checkout run `./scripts/dev.sh setup` (or `dev.cmd setup` on Windows) to install `sccache` and `cargo-nextest` via `cargo install`; on Windows `dev.cmd setup` also writes `rustc-wrapper = "sccache"` into the user-level `~/.cargo/config.toml` so all local `cargo` invocations use the compiler cache (`dev.cmd clean --cache` clears the sccache cache). Run `./scripts/dev.sh check` locally (docs check, UI wording guard, `oxlint`, `tsc -b`, `vite build`, crate isolation guard, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo nextest run --workspace --locked`); PR CI additionally runs `cargo fmt --all --check`, Linux/Windows workspace tests, and a macOS cross-check.
 
 For isolated local development (ports `4625/4626` under `/tmp/zenpie-lab/dev`), run `make dev`. Or build the desktop frontend once (`cd apps/desktop-ui && npm ci && npm run build`), then start the headless gateway via `cargo run --locked -p zenpie-gateway --bin zenpie -- --home target/dev-gateway serve` and launch the desktop window via `cargo run --locked -p zenpie-gui --bin zenpie-gui -- --home target/dev-gateway` (or `--tray` for the native menu bar).
 
