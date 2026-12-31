@@ -548,6 +548,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             reasoning_tokens: None,
             context_window: Some(256_000),
             billed_cost_usd: 0.01,
+            list_cost_usd: 0.01,
             cache_saved_usd: 0.02,
             translated: false,
             stop_reason: Some("end_turn".into()),
@@ -578,6 +579,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             reasoning_tokens: None,
             context_window: Some(128_000),
             billed_cost_usd: 0.0,
+            list_cost_usd: 0.0,
             cache_saved_usd: 0.0,
             translated: false,
             stop_reason: None,
@@ -820,6 +822,48 @@ fn z4_normalized_anthropic_tokens_flow_through_snapshot_and_tray_without_double_
         "inflight telemetry_right mismatch: {}",
         tray_live.requests[0].telemetry_right
     );
+}
+
+#[test]
+fn subscription_trace_still_projects_list_price_for_live_cost() {
+    use zenpie_api::{BillingMode, RequestTrace};
+    use zenpie_gui::snapshot::UiSnapshot;
+    use zenpie_gui_model::federation::trace_row;
+
+    // Subscription billing zeroes the billed cost but keeps the list price, which is
+    // what the Live page shows as an estimate when no amount was billed.
+    let trace = RequestTrace {
+        request_id: "req-sub-1".into(),
+        started_at_ms: 1_700_000_120_000,
+        kind: "inference".into(),
+        agent: Some("claude".into()),
+        model: Some("anthropic/claude-opus-4-6".into()),
+        provider: Some("Anthropic".into()),
+        status: 200,
+        input_tokens: Some(42_000),
+        output_tokens: Some(510),
+        cache_read_tokens: Some(0),
+        cache_write_tokens: Some(0),
+        billing_mode: Some(BillingMode::Subscription),
+        billed_cost_usd: 0.0,
+        list_cost_usd: 0.24,
+        ..Default::default()
+    };
+    let row = trace_row(&trace, &[]);
+    assert_eq!(row.billed_cost_micros, 0);
+    assert_eq!(row.list_cost_micros, 240_000);
+
+    let mut live = live();
+    live.receive(Update::Traces(vec![row]));
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    assert_eq!(snap.traces.len(), 1);
+    assert_eq!(snap.traces[0].billed_cost_usd, 0.0);
+    assert_eq!(snap.traces[0].list_cost_usd, 0.24);
+    assert_eq!(snap.traces[0].cache_read_tokens, Some(0));
+
+    let value = serde_json::to_value(&snap.traces[0]).expect("serialize UiTraceRow");
+    assert_eq!(value["billedCostUsd"].as_f64(), Some(0.0));
+    assert_eq!(value["listCostUsd"].as_f64(), Some(0.24));
 }
 
 #[test]

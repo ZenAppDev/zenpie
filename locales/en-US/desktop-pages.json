@@ -153,6 +153,7 @@
   "live.trace.cache": "Cache {pct}%",
   "live.trace.ttftValue": "TTFT {duration}",
   "live.trace.failed": "Request failed",
+  "live.cost.listEstimate": "List-price estimate",
   "live.detail.tokensAndContext": "Tokens & Context",
   "live.detail.pctParen": " ({pct}%)",
   "live.detail.cacheReadTitle": "Cache read {tokens}",

@@ -447,6 +447,7 @@ export interface UiTraceRow {
   reasoningTokens: number | null;
   contextWindow: number | null;
   billedCostUsd: number;
+  listCostUsd: number;
   cacheSavedUsd: number;
   translated: boolean;
   stopReason: string | null;
