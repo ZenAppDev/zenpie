@@ -253,6 +253,8 @@ macro_rules! probe_fn {
     };
 }
 
+type StorageWriteFn = fn(Caller<'_, HostState>, i32, i32, i32, i32) -> Result<i64, Error>;
+
 pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> {
     let mut l = Linker::<HostState>::new(engine);
 
@@ -440,22 +442,17 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         )
     });
 
-    l.func_wrap(
-        HOST_MODULE,
-        "body-from-bytes",
-        |c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i32, Error> {
-            let data = Bytes::copy_from_slice(read_mem_slice(&c, p, n)?);
-            let table = c.data().bodies()?;
-            Ok(lock(&table)
-                .insert(Body::from_bytes(data))
-                .map_err(|e| violation(e.message))? as i32)
-        },
-    )?;
+    let handler: fn(Caller<'_, HostState>, i32, i32) -> Result<i32, Error> = |c, p, n| {
+        let data = Bytes::copy_from_slice(read_mem_slice(&c, p, n)?);
+        let table = c.data().bodies()?;
+        Ok(lock(&table)
+            .insert(Body::from_bytes(data))
+            .map_err(|e| violation(e.message))? as i32)
+    };
+    l.func_wrap(HOST_MODULE, "body-from-bytes", handler)?;
 
-    l.func_wrap(
-        HOST_MODULE,
-        "body-read-chunk",
-        |mut c: Caller<'_, HostState>, b: i32, p: i32, cap: i32| -> Result<i64, Error> {
+    let handler: fn(Caller<'_, HostState>, i32, i32, i32) -> Result<i64, Error> =
+        |mut c, b, p, cap| {
             if cap <= 0 {
                 return Err(violation("body-read-chunk 的缓冲区容量必须为正"));
             }
@@ -506,23 +503,18 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
                     Ok(chunk.len() as i64)
                 }
             }
-        },
-    )?;
+        };
+    l.func_wrap(HOST_MODULE, "body-read-chunk", handler)?;
 
-    l.func_wrap(
-        HOST_MODULE,
-        "body-new-pipe",
-        |c: Caller<'_, HostState>| -> Result<i64, Error> {
-            let table = c.data().bodies()?;
-            let (r, w) = lock(&table).new_pipe().map_err(|e| violation(e.message))?;
-            Ok(((r as i64) << 32) | w as i64)
-        },
-    )?;
+    let handler: fn(Caller<'_, HostState>) -> Result<i64, Error> = |c| {
+        let table = c.data().bodies()?;
+        let (r, w) = lock(&table).new_pipe().map_err(|e| violation(e.message))?;
+        Ok(((r as i64) << 32) | w as i64)
+    };
+    l.func_wrap(HOST_MODULE, "body-new-pipe", handler)?;
 
-    l.func_wrap(
-        HOST_MODULE,
-        "body-write-chunk",
-        |mut c: Caller<'_, HostState>, w: i32, p: i32, n: i32| -> Result<i64, Error> {
+    let handler: fn(Caller<'_, HostState>, i32, i32, i32) -> Result<i64, Error> =
+        |mut c, w, p, n| {
             let data = Bytes::copy_from_slice(read_mem_slice(&c, p, n)?);
             let table = c.data().bodies()?;
             let Some(tx) = lock(&table).writer(w as u32) else {
@@ -546,90 +538,72 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
                     .data_mut()
                     .put_err(&PluginError::new(ErrorCode::Refused, "下游已关闭"))),
             }
-        },
-    )?;
+        };
+    l.func_wrap(HOST_MODULE, "body-write-chunk", handler)?;
 
-    l.func_wrap(
-        HOST_MODULE,
-        "body-finish",
-        |c: Caller<'_, HostState>, w: i32, p: i32, n: i32| -> Result<(), Error> {
-            let err = if n == 0 {
-                None
-            } else {
-                Some(PluginError::from_wire(&read_json(&c, p, n)?))
-            };
-            let table = c.data().bodies()?;
-            lock(&table).finish(w as u32, err);
-            Ok(())
-        },
-    )?;
+    let handler: fn(Caller<'_, HostState>, i32, i32, i32) -> Result<(), Error> = |c, w, p, n| {
+        let err = if n == 0 {
+            None
+        } else {
+            Some(PluginError::from_wire(&read_json(&c, p, n)?))
+        };
+        let table = c.data().bodies()?;
+        lock(&table).finish(w as u32, err);
+        Ok(())
+    };
+    l.func_wrap(HOST_MODULE, "body-finish", handler)?;
 
-    l.func_wrap(
-        HOST_MODULE,
-        "body-drop",
-        |c: Caller<'_, HostState>, b: i32| -> Result<(), Error> {
-            let table = c.data().bodies()?;
-            lock(&table).drop_body(b as u32);
-            Ok(())
-        },
-    )?;
+    let handler: fn(Caller<'_, HostState>, i32) -> Result<(), Error> = |c, b| {
+        let table = c.data().bodies()?;
+        lock(&table).drop_body(b as u32);
+        Ok(())
+    };
+    l.func_wrap(HOST_MODULE, "body-drop", handler)?;
 
-    l.func_wrap(
-        HOST_MODULE,
-        "storage-read",
-        |mut c: Caller<'_, HostState>, kp: i32, kl: i32| -> Result<i64, Error> {
-            let key = read_str(&c, kp, kl)?;
-            let env = Arc::clone(&c.data().env);
-            Ok(
-                match storage_guard(&env, &key).and_then(|s| s.read(&env.plugin_id, &key)) {
-                    Ok(Some(v)) if v.is_empty() => 0,
-                    Ok(Some(v)) => c.data_mut().put_inbox(v),
-                    Ok(None) => STATUS_NONE,
-                    Err(e) => c.data_mut().put_err(&e),
-                },
-            )
-        },
-    )?;
-
-    l.func_wrap(
-        HOST_MODULE,
-        "storage-write",
-        |mut c: Caller<'_, HostState>, kp: i32, kl: i32, dp: i32, dl: i32| -> Result<i64, Error> {
-            let key = read_str(&c, kp, kl)?;
-            let env = Arc::clone(&c.data().env);
-            let outcome = {
-                let data = read_mem_slice(&c, dp, dl)?;
-                storage_guard(&env, &key).and_then(|s| s.write(&env.plugin_id, &key, data))
-            };
-            Ok(outcome.map_or_else(|e| c.data_mut().put_err(&e), |()| 0))
-        },
-    )?;
-
-    l.func_wrap(
-        HOST_MODULE,
-        "storage-delete",
-        |mut c: Caller<'_, HostState>, kp: i32, kl: i32| -> Result<i64, Error> {
-            let key = read_str(&c, kp, kl)?;
-            let env = Arc::clone(&c.data().env);
-            let outcome = storage_guard(&env, &key).and_then(|s| s.delete(&env.plugin_id, &key));
-            Ok(outcome.map_or_else(|e| c.data_mut().put_err(&e), |()| 0))
-        },
-    )?;
-
-    l.func_wrap(
-        HOST_MODULE,
-        "asset-read",
-        |mut c: Caller<'_, HostState>, pp: i32, pl: i32| -> Result<i64, Error> {
-            let rel = read_str(&c, pp, pl)?;
-            let env = Arc::clone(&c.data().env);
-            Ok(match read_plugin_asset(&env, &rel) {
+    let handler: fn(Caller<'_, HostState>, i32, i32) -> Result<i64, Error> = |mut c, kp, kl| {
+        let key = read_str(&c, kp, kl)?;
+        let env = Arc::clone(&c.data().env);
+        Ok(
+            match storage_guard(&env, &key).and_then(|s| s.read(&env.plugin_id, &key)) {
                 Ok(Some(v)) if v.is_empty() => 0,
                 Ok(Some(v)) => c.data_mut().put_inbox(v),
                 Ok(None) => STATUS_NONE,
                 Err(e) => c.data_mut().put_err(&e),
-            })
-        },
-    )?;
+            },
+        )
+    };
+    l.func_wrap(HOST_MODULE, "storage-read", handler)?;
+
+    let handler: StorageWriteFn = |mut c, kp, kl, dp, dl| {
+        let key = read_str(&c, kp, kl)?;
+        let env = Arc::clone(&c.data().env);
+        let outcome = {
+            let data = read_mem_slice(&c, dp, dl)?;
+            storage_guard(&env, &key).and_then(|s| s.write(&env.plugin_id, &key, data))
+        };
+        Ok(outcome.map_or_else(|e| c.data_mut().put_err(&e), |()| 0))
+    };
+    l.func_wrap(HOST_MODULE, "storage-write", handler)?;
+
+    let handler: fn(Caller<'_, HostState>, i32, i32) -> Result<i64, Error> = |mut c, kp, kl| {
+        let key = read_str(&c, kp, kl)?;
+        let env = Arc::clone(&c.data().env);
+        let outcome = storage_guard(&env, &key).and_then(|s| s.delete(&env.plugin_id, &key));
+        Ok(outcome.map_or_else(|e| c.data_mut().put_err(&e), |()| 0))
+    };
+    l.func_wrap(HOST_MODULE, "storage-delete", handler)?;
+
+    let handler: fn(Caller<'_, HostState>, i32, i32) -> Result<i64, Error> = |mut c, pp, pl| {
+        let rel = read_str(&c, pp, pl)?;
+        let env = Arc::clone(&c.data().env);
+        Ok(match read_plugin_asset(&env, &rel) {
+            Ok(Some(v)) if v.is_empty() => 0,
+            Ok(Some(v)) => c.data_mut().put_inbox(v),
+            Ok(None) => STATUS_NONE,
+            Err(e) => c.data_mut().put_err(&e),
+        })
+    };
+    l.func_wrap(HOST_MODULE, "asset-read", handler)?;
 
     probe_fn!(l, "path-exists", "virtual-path", |env, pr, path, _args| {
         pr.path_exists(&env.caps, &path).map(Value::Bool)
@@ -656,49 +630,43 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
             .map(|o| o.unwrap_or(Value::Null))
     });
 
-    l.func_wrap(
-        ABI_MODULE,
-        "take",
-        |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<(), Error> {
-            let data = c
-                .data_mut()
-                .inbox
-                .take()
-                .ok_or_else(|| violation("收件箱为空"))?;
-            if data.len() != n as u32 as usize {
-                return Err(violation(format!(
-                    "take 长度 {n} 与收件箱 {} 不符",
-                    data.len()
-                )));
-            }
-            let mem = c
-                .data()
-                .memory
-                .ok_or_else(|| violation("缺少 memory 导出"))?;
-            mem.write(&mut c, p as u32 as usize, &data)
-                .map_err(|e| violation(format!("越界写：{e}")))
-        },
-    )?;
+    let handler: fn(Caller<'_, HostState>, i32, i32) -> Result<(), Error> = |mut c, p, n| {
+        let data = c
+            .data_mut()
+            .inbox
+            .take()
+            .ok_or_else(|| violation("收件箱为空"))?;
+        if data.len() != n as u32 as usize {
+            return Err(violation(format!(
+                "take 长度 {n} 与收件箱 {} 不符",
+                data.len()
+            )));
+        }
+        let mem = c
+            .data()
+            .memory
+            .ok_or_else(|| violation("缺少 memory 导出"))?;
+        mem.write(&mut c, p as u32 as usize, &data)
+            .map_err(|e| violation(format!("越界写：{e}")))
+    };
+    l.func_wrap(ABI_MODULE, "take", handler)?;
 
-    l.func_wrap(
-        ABI_MODULE,
-        "return",
-        |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<(), Error> {
-            let value: Value = zenpie_x::json::from_slice(read_mem_slice(&c, p, n)?)
-                .map_err(|e| violation(format!("return 载荷不是合法 JSON：{e}")))?;
-            let scope = c
-                .data_mut()
-                .scope
-                .as_mut()
-                .ok_or_else(|| violation("调用作用域之外调用了 return"))?;
-            if scope.returned {
-                return Err(violation("同一次导出调用内第二次调用 return"));
-            }
-            scope.returned = true;
-            c.data_mut().pending = Some(Op::Return(value));
-            Err(Error::host(Suspend))
-        },
-    )?;
+    let handler: fn(Caller<'_, HostState>, i32, i32) -> Result<(), Error> = |mut c, p, n| {
+        let value: Value = zenpie_x::json::from_slice(read_mem_slice(&c, p, n)?)
+            .map_err(|e| violation(format!("return 载荷不是合法 JSON：{e}")))?;
+        let scope = c
+            .data_mut()
+            .scope
+            .as_mut()
+            .ok_or_else(|| violation("调用作用域之外调用了 return"))?;
+        if scope.returned {
+            return Err(violation("同一次导出调用内第二次调用 return"));
+        }
+        scope.returned = true;
+        c.data_mut().pending = Some(Op::Return(value));
+        Err(Error::host(Suspend))
+    };
+    l.func_wrap(ABI_MODULE, "return", handler)?;
 
     Ok(l)
 }

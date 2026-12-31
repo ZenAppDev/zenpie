@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_x::http::Client;
 use zenpie_x::url::Url;
 

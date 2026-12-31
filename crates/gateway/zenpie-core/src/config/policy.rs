@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 pub use zenpie_api::WebSearchMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum ModelSelectionMode {
     #[default]
     All,
@@ -31,11 +31,11 @@ impl ModelSelectionMode {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ProviderModelSelection {
-    #[deser(default)]
+    #[serde(default)]
     pub mode: ModelSelectionMode,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enabled: Vec<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled: Vec<String>,
 }
 

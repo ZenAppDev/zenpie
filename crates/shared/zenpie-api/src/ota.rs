@@ -1,8 +1,8 @@
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_abi::json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum OtaChannelDto {
     #[default]
     Stable,
@@ -10,7 +10,7 @@ pub enum OtaChannelDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct OtaPreferencesDto {
     pub channel: OtaChannelDto,
     pub auto_check: bool,
@@ -34,7 +34,7 @@ impl Default for OtaPreferencesDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct OtaSnapshotDto {
     pub prefs: OtaPreferencesDto,
     pub state: Value,
@@ -46,7 +46,7 @@ pub struct OtaSnapshotDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct OtaCheckResponse {
     pub snapshot: OtaSnapshotDto,
     pub notice: Option<String>,

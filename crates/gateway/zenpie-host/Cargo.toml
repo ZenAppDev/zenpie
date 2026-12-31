@@ -10,14 +10,14 @@ publish.workspace = true
 [dependencies]
 arc-swap.workspace = true
 bytes.workspace = true
-deser.workspace = true
+serde.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 wasmi.workspace = true
 zenpie-abi.workspace = true
 zenpie-api.workspace = true
 zenpie-core.workspace = true
-zenpie-x.workspace = true
+zenpie-x = { workspace = true, features = ["http-client"] }
 
 [lints]
 workspace = true

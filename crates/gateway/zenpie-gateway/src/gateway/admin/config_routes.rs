@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::gateway::{Json, Query};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_api::{
     ClearCacheResult, ClearLogsResult, InFlightRequest, LogEntry, LogFileInfo, LogTailResponse,
     ModelPolicyDto, NetworkConfigDto, NetworkTestRequest, NetworkTestResultDto, NetworkZone,
@@ -70,7 +70,7 @@ pub(super) async fn list_log_files(State(s): State<Arc<Shared>>) -> Json<Vec<Log
 #[derive(Debug, Deserialize)]
 pub(super) struct LogTailQuery {
     file: String,
-    #[deser(default)]
+    #[serde(default)]
     lines: Option<usize>,
 }
 
@@ -250,10 +250,9 @@ pub(super) async fn put_model_policy(
         validate_effort(&format!("Agent `{agent}`"), effort)?;
     }
     let out = next.clone();
-    s.mutate_config("models.policy_updated", |cfg| {
-        cfg.model_policy = next;
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("models.policy_updated");
+    edit.config.model_policy = next;
+    edit.commit()?;
     s.emit("models.policy_updated", json!({"source": "admin"}));
     Ok(Json(out))
 }
@@ -308,9 +307,9 @@ pub(super) async fn clear_cache(State(s): State<Arc<Shared>>) -> AdminResult<Cle
 
 #[derive(Deserialize)]
 pub(super) struct RequestsQuery {
-    #[deser(default)]
+    #[serde(default)]
     request_id: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     limit: Option<usize>,
 }
 
@@ -328,17 +327,17 @@ pub(super) async fn requests_inflight(State(s): State<Arc<Shared>>) -> Json<Vec<
 
 #[derive(Deserialize)]
 pub(super) struct UsagePreviewQuery {
-    #[deser(default)]
+    #[serde(default)]
     kind: Option<String>,
-    #[deser(default, alias = "item")]
+    #[serde(default, alias = "item")]
     item_name: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     tag: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub(super) struct UsageBudgetQuery {
-    #[deser(default)]
+    #[serde(default)]
     tz_offset_mins: Option<i32>,
 }
 
@@ -469,16 +468,12 @@ pub(super) async fn add_zone_profile(
     }
     let record = profile_record(req);
     let view = profile_view(&record);
-    s.mutate_config("zone_profile.added", |cfg| {
-        if cfg.zone_profiles.iter().any(|p| p.id == record.id) {
-            return Err(GatewayError::Invalid(format!(
-                "访问范围规则 {} 已存在",
-                record.id
-            )));
-        }
-        cfg.zone_profiles.push(record);
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("zone_profile.added");
+    if edit.config.zone_profiles.iter().any(|p| p.id == record.id) {
+        return Err(GatewayError::Invalid(format!("访问范围规则 {} 已存在", record.id)).into());
+    }
+    edit.config.zone_profiles.push(record);
+    edit.commit()?;
     Ok(Json(view))
 }
 
@@ -490,13 +485,12 @@ pub(super) async fn update_zone_profile(
     req.id = id.clone();
     let record = profile_record(req);
     let view = profile_view(&record);
-    s.mutate_config("zone_profile.updated", |cfg| {
-        let Some(slot) = cfg.zone_profiles.iter_mut().find(|p| p.id == id) else {
-            return Err(GatewayError::NotFound(format!("访问范围规则 {id}")));
-        };
-        *slot = record;
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("zone_profile.updated");
+    let Some(slot) = edit.config.zone_profiles.iter_mut().find(|p| p.id == id) else {
+        return Err(GatewayError::NotFound(format!("访问范围规则 {id}")).into());
+    };
+    *slot = record;
+    edit.commit()?;
     Ok(Json(view))
 }
 
@@ -504,27 +498,28 @@ pub(super) async fn remove_zone_profile(
     State(s): State<Arc<Shared>>,
     Path(id): Path<String>,
 ) -> AdminResult<Value> {
-    s.mutate_config("zone_profile.removed", |cfg| {
-        let bound: Vec<&str> = cfg
-            .api_keys
-            .iter()
-            .filter(|k| k.profile.as_deref() == Some(id.as_str()))
-            .map(|k| k.label.as_str())
-            .collect();
-        if !bound.is_empty() {
-            return Err(GatewayError::Invalid(format!(
-                "访问范围规则 {id} 仍被 {} 把 AI 调用密钥使用（{}），请先修改或删除这些密钥",
-                bound.len(),
-                bound.join("、")
-            )));
-        }
-        let before = cfg.zone_profiles.len();
-        cfg.zone_profiles.retain(|p| p.id != id);
-        if cfg.zone_profiles.len() == before {
-            return Err(GatewayError::NotFound(format!("访问范围规则 {id}")));
-        }
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("zone_profile.removed");
+    let bound: Vec<String> = edit
+        .config
+        .api_keys
+        .iter()
+        .filter(|k| k.profile.as_deref() == Some(id.as_str()))
+        .map(|k| k.label.clone())
+        .collect();
+    if !bound.is_empty() {
+        return Err(GatewayError::Invalid(format!(
+            "访问范围规则 {id} 仍被 {} 把 AI 调用密钥使用（{}），请先修改或删除这些密钥",
+            bound.len(),
+            bound.join("、")
+        ))
+        .into());
+    }
+    let before = edit.config.zone_profiles.len();
+    edit.config.zone_profiles.retain(|p| p.id != id);
+    if edit.config.zone_profiles.len() == before {
+        return Err(GatewayError::NotFound(format!("访问范围规则 {id}")).into());
+    }
+    edit.commit()?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -551,9 +546,9 @@ pub(super) async fn put_grants(
     Path(id): Path<String>,
     Json(req): Json<GrantsReq>,
 ) -> AdminResult<Value> {
-    let hosts = s.mutate_config("plugin.granted_hosts", |cfg| {
-        crate::gateway::state::set_granted_hosts(cfg, &id, &req.hosts)
-    })?;
+    let mut edit = s.begin_config_edit("plugin.granted_hosts");
+    let hosts = crate::gateway::state::set_granted_hosts(&mut edit.config, &id, &req.hosts)?;
+    edit.commit()?;
     Ok(Json(json!({"ok": true, "hosts": hosts})))
 }
 
@@ -567,10 +562,11 @@ pub(super) async fn put_protocol(
 ) -> AdminResult<ProtocolStatus> {
     let record = protocol::config_from_api(&req);
     record.validate().map_err(bad_req)?;
-    s.mutate_config("protocol.updated", |cfg| {
-        cfg.protocol = record;
-        Ok(())
-    })?;
+    {
+        let mut edit = s.begin_config_edit("protocol.updated");
+        edit.config.protocol = record;
+        edit.commit()?;
+    }
     s.emit("protocol.updated", json!({"source": "admin"}));
     Ok(Json(s.protocol.status(&s).await))
 }
@@ -595,15 +591,14 @@ pub(super) async fn put_router(
 ) -> AdminResult<Value> {
     let router_cfg: RouterConfig = convert_json(&req).map_err(|e| bad_req(e.to_string()))?;
     let active_router = s.bus.active(Slot::Router);
-    s.mutate_config("router.updated", |cfg| {
-        let pids: Vec<&str> = active_router
-            .as_ref()
-            .map(|r| r.plugin_id.as_str())
-            .into_iter()
-            .collect();
-        crate::gateway::state::apply_router_config(cfg, &pids, router_cfg)?;
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("router.updated");
+    let pids: Vec<&str> = active_router
+        .as_ref()
+        .map(|r| r.plugin_id.as_str())
+        .into_iter()
+        .collect();
+    crate::gateway::state::apply_router_config(&mut edit.config, &pids, router_cfg)?;
+    edit.commit()?;
     s.emit("router.changed", json!({"source": "admin"}));
     if let Some(active_router) = active_router {
         s.emit(
@@ -639,11 +634,11 @@ pub(super) async fn put_web_search_policy(
         }
         sanitized.insert(trimmed.to_string(), mode);
     }
-    let updated = s.mutate_config("web_search.policy_updated", |cfg| {
-        cfg.web_search_mode = req.mode;
-        cfg.provider_web_search_modes = sanitized.clone();
-        Ok(web_search_policy_to_dto(cfg))
-    })?;
+    let mut edit = s.begin_config_edit("web_search.policy_updated");
+    edit.config.web_search_mode = req.mode;
+    edit.config.provider_web_search_modes = sanitized.clone();
+    let updated = web_search_policy_to_dto(&edit.config);
+    edit.commit()?;
     s.emit(
         "web_search.policy_changed",
         json!({ "mode": updated.mode.as_str() }),
@@ -692,10 +687,11 @@ pub(super) async fn put_pipeline(
             ensure_plugin_slot(&plugins, &obs.plugin_id, Slot::Observer, "用量统计插件")?;
         }
     }
-    s.mutate_config("pipeline.updated", |cfg| {
-        cfg.pipeline = record;
-        Ok(())
-    })?;
+    {
+        let mut edit = s.begin_config_edit("pipeline.updated");
+        edit.config.pipeline = record;
+        edit.commit()?;
+    }
     s.pipeline.reconcile_observers(&s).await;
     s.emit("pipeline.updated", json!({"source": "admin"}));
     Ok(Json(s.pipeline.status(&s)))
@@ -721,16 +717,15 @@ mod tests {
     #[tokio::test]
     async fn put_router_and_put_grants_use_centralized_policy_helpers() {
         let gw = new_test_gateway("config-routes-b3-b4", false);
-        gw.shared
-            .mutate_config("seed", |cfg| {
-                cfg.router.routes = vec![RouteGroupConfig {
-                    name: "keep-cz".into(),
-                    allow_cross_zone_fallback: true,
-                    ..Default::default()
-                }];
-                Ok(())
-            })
-            .expect("seed");
+        {
+            let mut edit = gw.shared.begin_config_edit("seed");
+            edit.config.router.routes = vec![RouteGroupConfig {
+                name: "keep-cz".into(),
+                allow_cross_zone_fallback: true,
+                ..Default::default()
+            }];
+            edit.commit().expect("seed");
+        }
 
         let dto: RouterConfigDto = zenpie_x::json::from_value(json!({
             "routes": [

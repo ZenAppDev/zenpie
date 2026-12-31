@@ -274,7 +274,7 @@ impl Live {
                     *existing = entry;
                 } else {
                     self.quotas.push(entry);
-                    self.quotas.sort_by(|a, b| {
+                    zenpie_x::sort::sort_by(&mut self.quotas, |a, b| {
                         a.node_id
                             .is_some()
                             .cmp(&b.node_id.is_some())
@@ -586,7 +586,7 @@ impl Live {
 
     pub fn inflight_requests(&self) -> Vec<&InFlightRequest> {
         let mut items: Vec<&InFlightRequest> = self.inflight.values().collect();
-        items.sort_by_key(|r| std::cmp::Reverse(r.started_at_ms));
+        zenpie_x::sort::sort_by_key(&mut items, |r| std::cmp::Reverse(r.started_at_ms));
         items
     }
 
@@ -667,18 +667,18 @@ impl Live {
         })
     }
 
-    /// Change one agent's settings: show it now, and return what to tell the backend.
-    pub fn change(
-        &mut self,
-        plugin_id: &str,
-        edit: impl FnOnce(&mut AgentSyncPolicy),
-    ) -> Vec<Command> {
+    #[inline(never)]
+    pub fn prepare_change(&self, plugin_id: &str) -> Option<AgentSyncPolicy> {
+        self.agent(plugin_id)
+            .map(|agent| self.policy(agent).clone())
+    }
+
+    #[inline(never)]
+    pub fn apply_policy(&mut self, plugin_id: &str, policy: AgentSyncPolicy) -> Vec<Command> {
         let Some(agent) = self.agent(plugin_id) else {
             return Vec::new();
         };
         let before = self.policy(agent).clone();
-        let mut policy = before.clone();
-        edit(&mut policy);
         if policy == before {
             return Vec::new();
         }
@@ -705,21 +705,27 @@ impl Live {
     /// Pick a model. The thinking level moves to the nearest one the new model has.
     pub fn choose(&mut self, plugin_id: &str, model: &str) -> Vec<Command> {
         let efforts = self.efforts_of(Some(model));
-        self.change(plugin_id, |p| {
-            p.sync_models = true;
-            p.default_model = Some(model.to_string());
-            p.reasoning_effort =
-                reconcile_effort_for_model(p.reasoning_effort.as_deref(), &efforts);
-        })
+        let Some(mut policy) = self.prepare_change(plugin_id) else {
+            return Vec::new();
+        };
+        policy.sync_models = true;
+        policy.default_model = Some(model.to_string());
+        policy.reasoning_effort =
+            reconcile_effort_for_model(policy.reasoning_effort.as_deref(), &efforts);
+        self.apply_policy(plugin_id, policy)
     }
 
     /// Turning an agent on settles its model, so what is shown is what gets written.
     pub fn turn(&mut self, plugin_id: &str, on: bool) -> Vec<Command> {
         if !on {
-            return self.change(plugin_id, |p| p.mode = AgentOwnershipMode::Private);
+            let Some(mut policy) = self.prepare_change(plugin_id) else {
+                return Vec::new();
+            };
+            policy.mode = AgentOwnershipMode::Private;
+            return self.apply_policy(plugin_id, policy);
         }
         match self.on_policy(plugin_id) {
-            Some((policy, _)) => self.change(plugin_id, |p| *p = policy),
+            Some((policy, _)) => self.apply_policy(plugin_id, policy),
             None => Vec::new(),
         }
     }

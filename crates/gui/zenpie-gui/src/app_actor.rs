@@ -14,9 +14,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
-use zenpie_api::{
-    NetworkConfigDto, ProxyProfileDto, RouterConfigDto, UsageSummaryQuery, UsageTracesQuery,
-};
+use zenpie_api::{ProxyProfileDto, UsageSummaryQuery, UsageTracesQuery};
 use zenpie_gui_model::hub::{Request, Response};
 use zenpie_gui_model::i18n::{HostKey, host_t};
 use zenpie_gui_model::plugins::PluginHost;
@@ -70,6 +68,36 @@ pub struct AppActor {
     next_undo: AtomicU64,
 }
 
+struct StateEdit<'a> {
+    actor: &'a AppActor,
+    guard: std::sync::MutexGuard<'a, State>,
+}
+
+impl std::ops::Deref for StateEdit<'_> {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for StateEdit<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.guard
+    }
+}
+
+impl StateEdit<'_> {
+    #[inline(never)]
+    fn commit(self, commands: Vec<Command>) -> UiSnapshot {
+        let snap = snapshot_locked(&self.guard);
+        drop(self.guard);
+        self.actor.send_commands(commands);
+        self.actor.emit_snapshot(&snap);
+        snap
+    }
+}
+
 impl AppActor {
     pub fn spawn(
         app: AppHandle,
@@ -105,10 +133,9 @@ impl AppActor {
                 let _ = std::fs::remove_dir_all(left);
             }
             let there = zenpie_x::process::programs_on_this_machine;
-            finder.mutate(|st| {
-                st.live.look_for_agents(there);
-                Vec::new()
-            });
+            let mut st = finder.begin_mutate();
+            st.live.look_for_agents(there);
+            st.commit(Vec::new());
         });
 
         let bg = Arc::clone(&actor);
@@ -200,19 +227,12 @@ impl AppActor {
         }
     }
 
-    fn mutate<F>(&self, f: F) -> UiSnapshot
-    where
-        F: FnOnce(&mut State) -> Vec<Command>,
-    {
-        let (commands, snap) = {
-            let mut st = self.lock_state();
-            let cmds = f(&mut st);
-            let snap = snapshot_locked(&st);
-            (cmds, snap)
-        };
-        self.send_commands(commands);
-        self.emit_snapshot(&snap);
-        snap
+    #[inline(never)]
+    fn begin_mutate(&self) -> StateEdit<'_> {
+        StateEdit {
+            actor: self,
+            guard: self.lock_state(),
+        }
     }
 
     pub fn restart_daemon(&self) {
@@ -220,15 +240,28 @@ impl AppActor {
     }
 
     pub fn agent_turn(&self, plugin_id: &str, on: bool) -> UiSnapshot {
-        self.mutate(|st| st.live.turn(plugin_id, on))
+        let mut st = self.begin_mutate();
+        let cmds = st.live.turn(plugin_id, on);
+        st.commit(cmds)
     }
 
     pub fn agent_choose_model(&self, plugin_id: &str, model_id: &str) -> UiSnapshot {
-        self.mutate(|st| st.live.choose(plugin_id, model_id))
+        let mut st = self.begin_mutate();
+        let cmds = st.live.choose(plugin_id, model_id);
+        st.commit(cmds)
     }
 
     pub fn agent_set_effort(&self, plugin_id: &str, effort: Option<String>) -> UiSnapshot {
-        self.mutate(|st| st.live.change(plugin_id, |p| p.reasoning_effort = effort))
+        let mut st = self.begin_mutate();
+        let before = st.live.prepare_change(plugin_id);
+        let cmds = match before {
+            Some(mut policy) => {
+                policy.reasoning_effort = effort;
+                st.live.apply_policy(plugin_id, policy)
+            }
+            None => Vec::new(),
+        };
+        st.commit(cmds)
     }
 
     pub fn agent_update_policy(
@@ -240,25 +273,30 @@ impl AppActor {
         sync_skills: Option<bool>,
         sync_rules: Option<bool>,
     ) -> UiSnapshot {
-        self.mutate(|st| {
-            st.live.change(plugin_id, |p| {
+        let mut st = self.begin_mutate();
+        let before = st.live.prepare_change(plugin_id);
+        let cmds = match before {
+            Some(mut policy) => {
                 if let Some(v) = yolo_mode {
-                    p.yolo_mode = v;
+                    policy.yolo_mode = v;
                 }
                 if let Some(v) = sync_models {
-                    p.sync_models = v;
+                    policy.sync_models = v;
                 }
                 if let Some(v) = sync_mcp {
-                    p.sync_mcp = v;
+                    policy.sync_mcp = v;
                 }
                 if let Some(v) = sync_skills {
-                    p.sync_skills = v;
+                    policy.sync_skills = v;
                 }
                 if let Some(v) = sync_rules {
-                    p.sync_rules = v;
+                    policy.sync_rules = v;
                 }
-            })
-        })
+                st.live.apply_policy(plugin_id, policy)
+            }
+            None => Vec::new(),
+        };
+        st.commit(cmds)
     }
 
     pub fn vendor_offer_models(
@@ -269,7 +307,9 @@ impl AppActor {
         on: bool,
     ) -> UiSnapshot {
         let at = VendorId { plugin, id };
-        self.mutate(|st| st.live.offer(&at, &models, on))
+        let mut st = self.begin_mutate();
+        let cmds = st.live.offer(&at, &models, on);
+        st.commit(cmds)
     }
 
     pub fn vendor_set_strategy(
@@ -278,13 +318,15 @@ impl AppActor {
         pool: String,
         strategy: String,
     ) -> UiSnapshot {
-        self.mutate(|_| {
+        let st = self.begin_mutate();
+        let cmds = {
             vec![Command::SetPoolStrategy {
                 plugin,
                 pool,
                 strategy,
             }]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub async fn vendor_add_key(
@@ -461,24 +503,29 @@ impl AppActor {
     }
 
     pub fn plugin_sync_index(&self) -> UiSnapshot {
-        self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             st.live.index_loading = true;
             vec![Command::SyncPlugins {
                 force: true,
                 mark_seen: false,
             }]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn plugin_look_into(&self, id: &str) -> UiSnapshot {
-        self.mutate(|st| match st.live.new_plugin(id) {
+        let mut st = self.begin_mutate();
+        let cmds = match st.live.new_plugin(id) {
             Some(plugin) => st.live.look_into(&plugin),
             None => Vec::new(),
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn plugin_confirm_install(&self) -> UiSnapshot {
-        self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             let mut cmds = Vec::new();
             if let Some(id) = st.live.getting.as_ref().map(|g| g.id().to_string())
                 && st
@@ -495,14 +542,17 @@ impl AppActor {
             }
             cmds.extend(st.live.get_plugin());
             cmds
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn plugin_clear_getting(&self) -> UiSnapshot {
-        self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             st.live.getting = None;
             Vec::new()
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn on_window_close(&self) {
@@ -535,21 +585,26 @@ impl AppActor {
     }
 
     pub fn clear_error(&self) -> UiSnapshot {
-        self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             st.last_error = None;
             Vec::new()
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn clear_notice(&self) -> UiSnapshot {
-        self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             st.live.last_notice = None;
             Vec::new()
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn usage_load(&self, range: String) -> UiSnapshot {
-        self.mutate(|_| {
+        let st = self.begin_mutate();
+        let cmds = {
             vec![
                 Command::LoadUsageSummary(UsageSummaryQuery {
                     range: Some(range.clone()),
@@ -565,20 +620,20 @@ impl AppActor {
                 },
                 Command::RefreshProviderQuotas,
             ]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn usage_clear(&self) -> UiSnapshot {
-        self.mutate(|_| vec![Command::ClearUsageHistory])
+        let st = self.begin_mutate();
+        let cmds = vec![Command::ClearUsageHistory];
+        st.commit(cmds)
     }
 
     pub fn router_save(&self, routes: Vec<UiRoute>, default_route: Option<String>) -> UiSnapshot {
-        self.mutate(|st| {
-            let mut cfg = st
-                .live
-                .router_config
-                .clone()
-                .unwrap_or_else(RouterConfigDto::default);
+        let mut st = self.begin_mutate();
+        let cmds = {
+            let mut cfg = st.live.router_config.clone().unwrap_or_default();
             let plugin_by_provider: std::collections::HashMap<String, String> = st
                 .live
                 .vendor_rows()
@@ -591,16 +646,14 @@ impl AppActor {
                 .filter(|s| !s.is_empty());
             st.live.router_config = Some(cfg.clone());
             vec![Command::SaveRouterConfig(cfg)]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn router_set_direct_models(&self, models: Vec<String>, enabled: bool) -> UiSnapshot {
-        self.mutate(|st| {
-            let mut cfg = st
-                .live
-                .router_config
-                .clone()
-                .unwrap_or_else(RouterConfigDto::default);
+        let mut st = self.begin_mutate();
+        let cmds = {
+            let mut cfg = st.live.router_config.clone().unwrap_or_default();
             for raw in models {
                 let id = raw.trim();
                 if id.is_empty() {
@@ -614,38 +667,49 @@ impl AppActor {
             }
             st.live.router_config = Some(cfg.clone());
             vec![Command::SaveRouterConfig(cfg)]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn plugin_set_enabled(&self, id: String, host: &str, enabled: bool) -> UiSnapshot {
         let host = parse_plugin_host(host);
-        self.mutate(|_| vec![Command::SetPluginEnabled { id, host, enabled }])
+        let st = self.begin_mutate();
+        let cmds = vec![Command::SetPluginEnabled { id, host, enabled }];
+        st.commit(cmds)
     }
 
     pub fn plugin_remove(&self, id: String, host: &str) -> UiSnapshot {
         let host = parse_plugin_host(host);
-        self.mutate(|_| vec![Command::RemovePlugin { id, host }])
+        let st = self.begin_mutate();
+        let cmds = vec![Command::RemovePlugin { id, host }];
+        st.commit(cmds)
     }
 
     pub fn plugin_apply_updates(&self) -> UiSnapshot {
-        self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             st.live.plugins_updating = true;
             vec![Command::ApplySafePluginUpdates]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn network_load(&self) -> UiSnapshot {
-        self.mutate(|_| vec![Command::LoadNetworkConfig])
+        let st = self.begin_mutate();
+        let cmds = vec![Command::LoadNetworkConfig];
+        st.commit(cmds)
     }
 
     pub fn vendor_refresh_models(&self, plugin: String, id: String) -> UiSnapshot {
-        self.mutate(|_| {
+        let st = self.begin_mutate();
+        let cmds = {
             vec![Command::RefreshProviderModels {
                 plugin_id: Some(plugin),
                 provider_id: Some(id),
                 sync_routes: true,
             }]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn network_save(
@@ -654,12 +718,9 @@ impl AppActor {
         no_proxy: String,
         proxy_url: Option<String>,
     ) -> UiSnapshot {
-        self.mutate(|st| {
-            let mut cfg = st
-                .live
-                .network_config
-                .clone()
-                .unwrap_or_else(NetworkConfigDto::default);
+        let mut st = self.begin_mutate();
+        let cmds = {
+            let mut cfg = st.live.network_config.clone().unwrap_or_default();
             cfg.no_proxy = no_proxy;
             let profile_id = default_target
                 .trim()
@@ -688,7 +749,8 @@ impl AppActor {
             cfg.default_target = parse_proxy_target(&default_target);
             st.live.network_config = Some(cfg.clone());
             vec![Command::SaveNetworkConfig(cfg)]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn network_test(
@@ -697,14 +759,11 @@ impl AppActor {
         no_proxy: Option<String>,
         proxy_url: Option<String>,
     ) -> UiSnapshot {
-        self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             st.live.network_testing = true;
             st.live.network_test_result = None;
-            let mut cfg = st
-                .live
-                .network_config
-                .clone()
-                .unwrap_or_else(NetworkConfigDto::default);
+            let mut cfg = st.live.network_config.clone().unwrap_or_default();
             if let Some(np) = no_proxy {
                 cfg.no_proxy = np;
             }
@@ -736,7 +795,8 @@ impl AppActor {
                 target: Some(target),
                 proxy_url: clean_url,
             }]
-        })
+        };
+        st.commit(cmds)
     }
 
     fn refresh_menu(&self, locale: zenpie_gui_model::i18n::Locale) {
@@ -761,7 +821,8 @@ impl AppActor {
         hidden_agents: Option<Vec<String>>,
     ) -> UiSnapshot {
         let mut selected_locale = None;
-        let snap = self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             let mut prefs = st.live.prefs().clone();
             if let Some(mode) = appearance_mode {
                 prefs.appearance_mode = match mode.as_str() {
@@ -798,7 +859,8 @@ impl AppActor {
             }
             st.live.set_prefs(prefs.clone());
             vec![Command::SaveDesktopPrefs(prefs)]
-        });
+        };
+        let snap = st.commit(cmds);
 
         if let Some(locale) = selected_locale {
             self.refresh_menu(locale);
@@ -823,20 +885,24 @@ impl AppActor {
     }
 
     pub fn set_autostart(&self, enabled: bool) -> UiSnapshot {
-        self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             st.live.autostart = enabled;
             vec![Command::SetAutostart(enabled)]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn cli_install(&self, install: bool) -> UiSnapshot {
-        self.mutate(|_| {
+        let st = self.begin_mutate();
+        let cmds = {
             vec![if install {
                 Command::InstallCli
             } else {
                 Command::UninstallCli
             }]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn workspace_select(&self, target: &str) -> UiSnapshot {
@@ -845,11 +911,15 @@ impl AppActor {
         } else {
             WorkspaceTarget::Remote(target.to_string())
         };
-        self.mutate(|_| vec![Command::SelectWorkspaceScope(next)])
+        let st = self.begin_mutate();
+        let cmds = vec![Command::SelectWorkspaceScope(next)];
+        st.commit(cmds)
     }
 
     pub fn workspace_remove(&self, id: String) -> UiSnapshot {
-        self.mutate(|_| vec![Command::RemoveRemoteServer { id }])
+        let st = self.begin_mutate();
+        let cmds = vec![Command::RemoveRemoteServer { id }];
+        st.commit(cmds)
     }
 
     pub fn workspace_probe_remote(
@@ -885,14 +955,16 @@ impl AppActor {
             .map(str::to_string)
             .or_else(|| parsed.and_then(|p| p.admin_key))
             .unwrap_or_default();
-        Ok(self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             st.live.remote_probe_testing = true;
             st.live.remote_probe_result = None;
             vec![Command::ProbeRemoteServer {
                 admin_url: resolved_admin,
                 admin_key: resolved_key,
             }]
-        }))
+        };
+        Ok(st.commit(cmds))
     }
 
     #[expect(
@@ -982,15 +1054,19 @@ impl AppActor {
             allow_insecure_http,
             switch_immediately,
         };
-        Ok(self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             st.live.remote_connect_busy = true;
             st.live.remote_connect_result = None;
             vec![Command::ConnectRemoteServer(req)]
-        }))
+        };
+        Ok(st.commit(cmds))
     }
 
     pub fn ota_check(&self) -> UiSnapshot {
-        self.mutate(|_| vec![Command::OtaCheck])
+        let st = self.begin_mutate();
+        let cmds = vec![Command::OtaCheck];
+        st.commit(cmds)
     }
 
     pub fn ota_set_prefs(
@@ -1002,7 +1078,8 @@ impl AppActor {
         auto_update_plugins: Option<bool>,
         auto_update_skills: Option<bool>,
     ) -> UiSnapshot {
-        self.mutate(|st| {
+        let mut st = self.begin_mutate();
+        let cmds = {
             let mut prefs = st
                 .live
                 .gui_ota
@@ -1039,7 +1116,8 @@ impl AppActor {
                 ota.prefs = prefs.clone();
             }
             vec![Command::SetUpdatePrefs(prefs)]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn ota_download(&self, target: Option<&str>) -> Result<UiSnapshot, String> {
@@ -1071,7 +1149,8 @@ impl AppActor {
                 }
             }
         };
-        Ok(self.mutate(|_| vec![cmd]))
+        let st = self.begin_mutate();
+        Ok(st.commit(vec![cmd]))
     }
 
     pub fn ota_apply(&self, target: Option<&str>) -> UiSnapshot {
@@ -1084,21 +1163,29 @@ impl AppActor {
                 st.live.gateway_ota.as_ref().map(|o| &o.state),
             )
         };
-        self.mutate(|_| vec![cmd])
+        let st = self.begin_mutate();
+        let cmds = vec![cmd];
+        st.commit(cmds)
     }
 
     pub fn install_local_gateway(&self) -> UiSnapshot {
-        self.mutate(|_| vec![Command::InstallLocalGateway])
+        let st = self.begin_mutate();
+        let cmds = vec![Command::InstallLocalGateway];
+        st.commit(cmds)
     }
 
     pub fn skills_update_safe(&self) -> UiSnapshot {
-        self.mutate(|_| vec![Command::UpdateSkillsSafe])
+        let st = self.begin_mutate();
+        let cmds = vec![Command::UpdateSkillsSafe];
+        st.commit(cmds)
     }
 
     pub fn recreate_windows_shortcuts(&self) -> UiSnapshot {
         #[cfg(windows)]
         {
-            self.mutate(|_| vec![Command::RecreateWindowsShortcuts])
+            let st = self.begin_mutate();
+            let cmds = vec![Command::RecreateWindowsShortcuts];
+            st.commit(cmds)
         }
         #[cfg(not(windows))]
         {
@@ -1107,14 +1194,16 @@ impl AppActor {
     }
 
     pub fn sync_action(&self, action: &str) -> UiSnapshot {
-        self.mutate(|_| {
+        let st = self.begin_mutate();
+        let cmds = {
             let cmd = match action {
                 "pull" => Command::SyncPull { apply: true },
                 "push" => Command::SyncPush { message: None },
                 _ => Command::SyncFetch,
             };
             vec![cmd]
-        })
+        };
+        st.commit(cmds)
     }
 
     pub fn open_logs_dir(&self) {
@@ -1122,7 +1211,9 @@ impl AppActor {
     }
 
     pub fn clear_cache(&self) -> UiSnapshot {
-        self.mutate(|_| vec![Command::ClearCache])
+        let st = self.begin_mutate();
+        let cmds = vec![Command::ClearCache];
+        st.commit(cmds)
     }
 
     async fn run_hub_requests(&self, requests: Vec<Request>) -> Result<(), String> {

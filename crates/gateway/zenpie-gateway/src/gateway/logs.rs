@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use zenpie_api::LogEntry;
 use zenpie_host::wasm::{EventSink, HostKeyPools, LogRecord, LogSink};
@@ -23,7 +23,7 @@ struct DiskLogLine {
     ts: u64,
     plugin: String,
     level: String,
-    #[deser(default)]
+    #[serde(default)]
     target: String,
     message: String,
 }
@@ -327,7 +327,7 @@ fn list_log_files_sorted(logs_dir: &Path) -> Vec<PathBuf> {
             Some((key, e.path()))
         })
         .collect();
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    zenpie_x::sort::sort_by(&mut keyed, |a, b| a.0.cmp(&b.0));
     keyed.into_iter().map(|(_, p)| p).collect()
 }
 

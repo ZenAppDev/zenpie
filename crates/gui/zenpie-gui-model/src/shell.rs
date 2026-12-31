@@ -1,4 +1,4 @@
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_decl::PageLayout;
 
 use crate::i18n::{HostKey, Locale, current_locale, host_f, host_t, host_text};
@@ -95,7 +95,7 @@ const SLOT_META: &[(&str, PluginCategory, Option<HostKey>)] = &[
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum SettingsSection {
     #[default]
     General,
@@ -138,7 +138,7 @@ impl SettingsSection {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum PluginSection {
     #[default]
     Installed,
@@ -160,7 +160,7 @@ impl PluginSection {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum PluginCategory {
     #[default]
     All,
@@ -537,7 +537,9 @@ impl NavModel {
         router_enabled: bool,
     ) -> Self {
         let mut caps: Vec<&CapabilityPlugin> = capabilities.iter().collect();
-        caps.sort_by(|a, b| a.slot.cmp(&b.slot).then(a.plugin_id.cmp(&b.plugin_id)));
+        zenpie_x::sort::sort_by(&mut caps, |a, b| {
+            a.slot.cmp(&b.slot).then(a.plugin_id.cmp(&b.plugin_id))
+        });
         let (mut seen, mut ignored, mut extra) =
             (std::collections::BTreeSet::new(), Vec::new(), Vec::new());
         let mut skills_label = host_t(HostKey::ShellSlotSkills).to_string();

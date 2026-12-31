@@ -609,7 +609,7 @@ fn project_buckets(
             }
         })
         .collect();
-    list.sort_by(|a, b| {
+    zenpie_x::sort::sort_by(&mut list, |a, b| {
         b.total_tokens
             .cmp(&a.total_tokens)
             .then_with(|| b.requests.cmp(&a.requests))

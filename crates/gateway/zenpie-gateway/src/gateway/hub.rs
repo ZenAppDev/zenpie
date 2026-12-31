@@ -505,7 +505,9 @@ async fn provider_std_save(
     };
     let protocol = normalize_std_protocol(&req.protocol);
     let (target_pid, _, builtins) = load_instance_settings_and_builtins(&s, &req.plugin_id).await?;
-    let saved = s.mutate_config("plugin.settings", |cfg| {
+    let mut edit = s.begin_config_edit("plugin.settings");
+    let saved = {
+        let cfg = &mut edit.config;
         let current = cfg.settings(&target_pid, "default");
         let (mut next, mut map) = provider_std_instance_map(&current, &builtins);
         map.insert(id.clone(), std_instance_entry(&label, &protocol, &base_url));
@@ -515,8 +517,9 @@ async fn provider_std_save(
             .entry(target_pid.clone())
             .or_default()
             .insert("default".into(), next.clone());
-        Ok(next)
-    })?;
+        next
+    };
+    edit.commit()?;
     s.emit(
         "plugin.settings_changed",
         json!({"id": target_pid, "module": "default"}),
@@ -532,7 +535,9 @@ async fn provider_std_delete(
 ) -> AdminResult<Value> {
     let id = req.id.trim().to_string();
     let (target_pid, _, builtins) = load_instance_settings_and_builtins(&s, &req.plugin_id).await?;
-    let saved = s.mutate_config("plugin.settings", |cfg| {
+    let mut edit = s.begin_config_edit("plugin.settings");
+    let saved = {
+        let cfg = &mut edit.config;
         let current = cfg.settings(&target_pid, "default");
         let (mut next, mut map) = provider_std_instance_map(&current, &builtins);
         map.remove(&id);
@@ -541,8 +546,9 @@ async fn provider_std_delete(
             .entry(target_pid.clone())
             .or_default()
             .insert("default".into(), next.clone());
-        Ok(next)
-    })?;
+        next
+    };
+    edit.commit()?;
     s.emit(
         "plugin.settings_changed",
         json!({"id": target_pid, "module": "default"}),
@@ -557,14 +563,17 @@ fn persist_router_save(s: &Shared, target_pid: &str, next: Value) -> Result<Valu
         return Err(bad_req("路由设置必须是 JSON 对象"));
     }
     let parsed_router = RouterConfig::from_legacy_value(&next);
-    let saved = s.mutate_config("router.updated", |cfg| {
+    let mut edit = s.begin_config_edit("router.updated");
+    let saved = {
+        let cfg = &mut edit.config;
         cfg.plugin_settings
             .entry(target_pid.to_string())
             .or_default()
             .insert("default".into(), next);
         crate::gateway::state::apply_router_config(cfg, &[target_pid], parsed_router)?;
-        Ok(cfg.settings(target_pid, "default"))
-    })?;
+        cfg.settings(target_pid, "default")
+    };
+    edit.commit()?;
     Ok(saved)
 }
 
@@ -597,17 +606,16 @@ mod tests {
         register_test_plugin(&gw.shared, "provider-std", Slot::Provider);
         register_test_plugin(&gw.shared, "mcp-bridge", Slot::Mcp);
 
-        gw.shared
-            .mutate_config("seed", |cfg| {
-                for pid in ["provider-std", "mcp-bridge"] {
-                    cfg.plugin_settings.entry(pid.into()).or_default().insert(
-                        "default".into(),
-                        json!({"instances": {"seed": {"kind": "openai", "base_url": "https://api.openai.com/v1", "label": "Seed"}}}),
-                    );
-                }
-                Ok(())
-            })
-            .expect("seed settings");
+        {
+            let mut edit = gw.shared.begin_config_edit("seed");
+            for pid in ["provider-std", "mcp-bridge"] {
+                edit.config.plugin_settings.entry(pid.into()).or_default().insert(
+                "default".into(),
+                json!({"instances": {"seed": {"kind": "openai", "base_url": "https://api.openai.com/v1", "label": "Seed"}}}),
+            );
+            }
+            edit.commit().expect("seed settings");
+        }
 
         let non_provider = provider_std_save(
             State(Arc::clone(&gw.shared)),
@@ -696,16 +704,15 @@ mod tests {
     #[test]
     fn persist_router_save_strips_cross_zone_fallback_and_validates_efforts() {
         let gw = new_test_gateway("hub-b3-router-save", false);
-        gw.shared
-            .mutate_config("seed", |cfg| {
-                cfg.router.routes = vec![zenpie_core::router::RouteGroupConfig {
-                    name: "keep-cross".into(),
-                    allow_cross_zone_fallback: true,
-                    ..Default::default()
-                }];
-                Ok(())
-            })
-            .expect("seed");
+        {
+            let mut edit = gw.shared.begin_config_edit("seed");
+            edit.config.router.routes = vec![zenpie_core::router::RouteGroupConfig {
+                name: "keep-cross".into(),
+                allow_cross_zone_fallback: true,
+                ..Default::default()
+            }];
+            edit.commit().expect("seed");
+        }
 
         let saved = persist_router_save(
             &gw.shared,

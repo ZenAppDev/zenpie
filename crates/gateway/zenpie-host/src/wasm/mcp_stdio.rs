@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use deser::Deserialize;
+use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
@@ -52,20 +52,20 @@ fn lock_sync<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Clone, Deserialize)]
 struct StdioStep {
     write: Value,
-    #[deser(default)]
+    #[serde(default)]
     expect_id: Option<Value>,
 }
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct StdioRequest {
     command: String,
-    #[deser(default)]
+    #[serde(default)]
     args: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     env: BTreeMap<String, String>,
-    #[deser(default)]
+    #[serde(default)]
     timeout_ms: Option<u64>,
-    #[deser(default)]
+    #[serde(default)]
     init_steps: usize,
     steps: Vec<StdioStep>,
 }
@@ -588,7 +588,7 @@ impl StdioPool {
             }
         }
         if active.len() >= MAX_POOLED_SESSIONS {
-            active.sort_by_key(|(ts, _)| *ts);
+            zenpie_x::sort::sort_by_key(&mut active, |(ts, _)| *ts);
             let to_drop = active.len() + 1 - MAX_POOLED_SESSIONS;
             for (_, arc) in active.into_iter().take(to_drop) {
                 if let Ok(mut guard) = arc.try_lock() {

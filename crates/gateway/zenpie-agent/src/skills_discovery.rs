@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_x::crypto::sha256_hex;
 use zenpie_x::http::{Client, Response};
 use zenpie_x::json::Value;
@@ -186,20 +186,20 @@ pub(super) fn parse_plugin_search_page(value: Value) -> Result<Option<SearchPage
 #[derive(Debug, Clone, Deserialize)]
 struct PluginBlob {
     path: String,
-    #[deser(default)]
+    #[serde(default)]
     size: Option<usize>,
-    #[deser(default)]
+    #[serde(default)]
     executable: bool,
-    #[deser(default)]
+    #[serde(default)]
     mode: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct PluginCandidate {
     subpath: String,
-    #[deser(default)]
+    #[serde(default)]
     blobs: Vec<PluginBlob>,
 }
 
@@ -208,9 +208,9 @@ struct PluginDiscoverPayload {
     owner: String,
     repo: String,
     commit_sha: String,
-    #[deser(default)]
+    #[serde(default)]
     source_id: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     source_label: Option<String>,
     candidates: Vec<PluginCandidate>,
 }
@@ -325,9 +325,9 @@ pub use zenpie_x::skill_folder::Finding;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Metadata {
     pub(super) name: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) source_id: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) source_label: Option<String>,
     pub(super) summary: String,
     pub(super) repository: String,
@@ -649,7 +649,9 @@ pub(super) async fn review(
         }
         files.insert(path, bytes);
     }
-    findings.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    zenpie_x::sort::sort_by(&mut findings, |a, b| {
+        (&a.path, a.line).cmp(&(&b.path, b.line))
+    });
     let skill_md_bytes = files
         .get("SKILL.md")
         .ok_or_else(|| bad("技能缺少 SKILL.md"))?;

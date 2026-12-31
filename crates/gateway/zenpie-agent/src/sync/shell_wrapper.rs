@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_decl::{AgentLaunchSpec, AgentLauncherEntry, AgentLaunchersFile};
 use zenpie_host::Capabilities;
 use zenpie_x::shell_wrapper::{
@@ -12,7 +12,7 @@ use super::types::{FileChange, Preview, SyncError, digest_of};
 use super::{SyncExecutor, io, read_text};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case")]
 pub enum LauncherPlanOp {
     Upsert(Box<AgentLauncherEntry>),
     Remove { agent_id: String },
@@ -21,7 +21,7 @@ pub enum LauncherPlanOp {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LauncherRollbackRecord {
     pub agent_id: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<AgentLauncherEntry>,
 }
 

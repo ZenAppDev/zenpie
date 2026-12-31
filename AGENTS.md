@@ -4,7 +4,9 @@
 
 ## 常用命令（`rustup override` = `1.100.1`）
 
-- 快环检查（Clippy + Nextest）：`./scripts/dev.sh check`
+- 首次开发环境准备（自动 `cargo install` sccache / cargo-nextest）：`./scripts/dev.sh setup`（Windows 用 `dev.cmd setup`，会同时把 `rustc-wrapper = "sccache"` 写入用户级 `~/.cargo/config.toml`）
+- Windows 快捷入口：`dev.cmd <setup|doctor|build|build-gateway|build-gui|test|check|clean [--all] [--cache]>`（PowerShell 脚本在 `scripts/dev.ps1`）
+- 快环检查（Clippy + Nextest）：`./scripts/dev.sh check`（或 `dev.cmd check`）
 - 视觉对比板（浅/深色静默截图 + 原生菜单栏）：`./scripts/dev.sh gallery`
 - 隔离 E2E 场景：`./scripts/dev.sh scene <first|model|vendor|install|offline|ext|link|ops>`
 - 生成验收页（录像、截图、意见与决策）：`./scripts/dev.sh board`
@@ -59,11 +61,12 @@
 
 `docs/` 下的文档放进这些子目录：`adr/`、`specs/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。给人阅读的文档用中文文件名，被程序或其他团队按原名引用的文件保持原名。提交前运行 `docstrata check`。
 
-### ADR 清单（2 条）
+### ADR 清单（3 条）
 
 全文在 `docs/adr/` 下，文件名以编号开头。
 
 - ADR-0002 桌面验证强制走沙箱与 4625 隔离端口 · `tests/scenes/**`
 - ADR-0004 双二进制分离与 C2 桌面三层混合架构 · `crates/gui/zenpie-gui/**` +2
+- ADR-0005 统一全仓序列化栈至 serde 与 serde_json · `Cargo.toml` +2
 
 <!-- docstrata:end -->

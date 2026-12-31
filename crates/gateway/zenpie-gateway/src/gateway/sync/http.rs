@@ -5,7 +5,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{
     SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
     SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolveRequest,
@@ -90,7 +90,7 @@ async fn api_test(
 
 #[derive(Deserialize, Default)]
 struct ExportQuery {
-    #[deser(default)]
+    #[serde(default)]
     include_secrets: bool,
 }
 

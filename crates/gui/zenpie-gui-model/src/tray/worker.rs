@@ -268,9 +268,10 @@ impl SyncWorker {
         if self.admin.is_some() {
             let _ = self.pull_current(false).await;
         } else {
-            self.store.update(|snap| {
+            {
+                let mut snap = self.store.edit();
                 snap.summary.gateway_running = false;
-            });
+            }
             (self.on_changed)();
         }
         if self.is_idle() {
@@ -360,13 +361,14 @@ impl SyncWorker {
                                 .unwrap_or_default()
                                 .to_string();
                             let locale = self.locale;
-                            self.store.update(|s| {
+                            {
+                                let mut s = self.store.edit();
                                 s.checking_updates = false;
                                 s.summary.update_version = Some(version.clone());
                                 s.update_phase = TrayUpdatePhase::Applying { version };
                                 s.status_notice =
                                     Some(tray_text(locale, TrayKey::WorkerGatewayUpdating).into());
-                            });
+                            }
                             (self.on_changed)();
                             continue;
                         }
@@ -438,7 +440,10 @@ impl SyncWorker {
     fn handle_ota_event(&self, data: zenpie_x::json::Value) {
         if let Ok(dto) = zenpie_x::json::from_value::<OtaSnapshotDto>(data) {
             let locale = self.locale;
-            self.store.update(|s| apply_ota_dto(s, &dto, locale));
+            {
+                let mut s = self.store.edit();
+                apply_ota_dto(&mut s, &dto, locale);
+            }
             (self.on_changed)();
         }
     }
@@ -452,7 +457,7 @@ impl SyncWorker {
                 } else {
                     let was_idle = self.throttle.mode() == TraySyncMode::Idle;
                     self.throttle.set_mode(TraySyncMode::Active);
-                    if was_idle || self.store.read(|s| s.agents.is_empty()) {
+                    if was_idle || self.store.read().agents.is_empty() {
                         if self.admin.is_none() && !self.user_paused {
                             self.admin = probe_local_admin(&self.dirs).await;
                         }
@@ -497,13 +502,14 @@ impl SyncWorker {
     }
 
     async fn handle_set_agent_context_cap(&mut self, agent_id: String, cap: Option<u64>) {
-        self.store.update(|s| {
+        {
+            let mut s = self.store.edit();
             for agent in &mut s.agents {
                 if agent.agent_id == agent_id {
                     agent.context_cap = cap;
                 }
             }
-        });
+        }
         (self.on_changed)();
 
         if self.admin.is_none() {
@@ -511,10 +517,11 @@ impl SyncWorker {
         }
         let Some((client, _)) = self.admin.clone() else {
             let locale = self.locale;
-            self.store.update(|s| {
+            {
+                let mut s = self.store.edit();
                 s.status_notice =
                     Some(tray_text(locale, TrayKey::WorkerGatewayOfflineContextCap).into());
-            });
+            }
             (self.on_changed)();
             return;
         };
@@ -535,20 +542,22 @@ impl SyncWorker {
                             &[("cap", &cap_label)],
                         )
                     });
-                self.store.update(|s| {
+                {
+                    let mut s = self.store.edit();
                     s.status_notice = Some(notice);
-                });
+                }
                 let _ = self.pull_current(false).await;
             }
             Err(err) => {
                 let err_s = err.to_string();
-                self.store.update(|s| {
+                {
+                    let mut s = self.store.edit();
                     s.status_notice = Some(tray_fmt(
                         locale,
                         TrayKey::WorkerContextCapFailed,
                         &[("error", &err_s)],
                     ));
-                });
+                }
                 (self.on_changed)();
             }
         }
@@ -559,7 +568,7 @@ impl SyncWorker {
         if !should_refresh_tray_quotas(elapsed, force) {
             return;
         }
-        if self.store.read(|s| s.quotas_loading) {
+        if self.store.read().quotas_loading {
             return;
         }
         if self.admin.is_none() {
@@ -568,7 +577,10 @@ impl SyncWorker {
         let Some((client, _)) = self.admin.as_ref() else {
             return;
         };
-        self.store.update(|s| s.quotas_loading = true);
+        {
+            let mut s = self.store.edit();
+            s.quotas_loading = true;
+        }
         (self.on_changed)();
         let locale = self.locale;
         match client
@@ -578,29 +590,31 @@ impl SyncWorker {
             Ok(resp) => {
                 let items = build_quota_items(&resp, locale);
                 self.quotas_fetched_at = Some(Instant::now());
-                self.store.update(|s| {
+                {
+                    let mut s = self.store.edit();
                     s.quotas = items;
                     s.quotas_loading = false;
                     s.status_notice = None;
-                });
+                }
             }
             Err(e) => {
                 let err_s = e.to_string();
-                self.store.update(|s| {
+                {
+                    let mut s = self.store.edit();
                     s.quotas_loading = false;
                     s.status_notice = Some(tray_fmt(
                         locale,
                         TrayKey::WorkerQuotaRefreshFailed,
                         &[("error", &err_s)],
                     ));
-                });
+                }
             }
         }
         (self.on_changed)();
     }
 
     async fn handle_update_now(&mut self) {
-        if self.store.read(|s| s.update_phase.is_busy()) {
+        if self.store.read().update_phase.is_busy() {
             return;
         }
         if self.admin.is_none() {
@@ -610,11 +624,12 @@ impl SyncWorker {
         let gui_ota = self.gui_ota.clone();
         let locale = self.locale;
 
-        self.store.update(|s| {
+        {
+            let mut s = self.store.edit();
             s.checking_updates = true;
             s.update_phase = TrayUpdatePhase::Checking;
             s.status_notice = Some(tray_text(locale, TrayKey::UpdateChecking).into());
-        });
+        }
         (self.on_changed)();
 
         let store = self.store.clone();
@@ -658,12 +673,13 @@ impl SyncWorker {
                 } else {
                     tray_text(locale, TrayKey::WorkerGuiUpToDate).into()
                 };
-                store.update(|s| {
+                {
+                    let mut s = store.edit();
                     s.checking_updates = false;
                     s.update_phase = TrayUpdatePhase::Idle;
                     s.summary.update_version = None;
                     s.status_notice = Some(notice);
-                });
+                }
                 (on_changed)();
                 return;
             }
@@ -671,7 +687,8 @@ impl SyncWorker {
             let mut gui_ready = gui_ready_ver.is_some();
             if let Some(offer) = gui_offer {
                 let ver = offer.version.clone();
-                store.update(|s| {
+                {
+                    let mut s = store.edit();
                     s.checking_updates = true;
                     s.summary.update_version = Some(ver.clone());
                     s.update_phase = TrayUpdatePhase::Downloading {
@@ -683,37 +700,43 @@ impl SyncWorker {
                         TrayKey::WorkerDownloadingGui,
                         &[("version", strip_leading_v(&ver))],
                     ));
-                });
+                }
                 (on_changed)();
                 let store_p = store.clone();
                 let on_ch_p = Arc::clone(&on_changed);
                 match gui_ota
-                    .download(offer, true, move |snap| {
-                        if let zenpie_x::ota::OtaPhase::Downloading {
-                            version,
-                            downloaded_bytes,
-                            total_bytes,
-                        } = snap.status.phase
-                        {
-                            let pct = total_bytes.filter(|&t| t > 0).map(|t| {
-                                ((downloaded_bytes.saturating_mul(100)) / t).min(100) as u8
-                            });
-                            store_p.update(|s| {
-                                s.update_phase = TrayUpdatePhase::Downloading {
-                                    version: version.clone(),
-                                    percent: pct,
-                                };
-                            });
-                            (on_ch_p)();
-                        }
-                    })
+                    .download(
+                        offer,
+                        true,
+                        Arc::new(move |snap| {
+                            if let zenpie_x::ota::OtaPhase::Downloading {
+                                version,
+                                downloaded_bytes,
+                                total_bytes,
+                            } = snap.status.phase
+                            {
+                                let pct = total_bytes.filter(|&t| t > 0).map(|t| {
+                                    ((downloaded_bytes.saturating_mul(100)) / t).min(100) as u8
+                                });
+                                {
+                                    let mut s = store_p.edit();
+                                    s.update_phase = TrayUpdatePhase::Downloading {
+                                        version: version.clone(),
+                                        percent: pct,
+                                    };
+                                }
+                                (on_ch_p)();
+                            }
+                        }),
+                    )
                     .await
                 {
                     Ok((snap, _)) => {
                         gui_ready = matches!(snap.state, UpdateState::Ready(_));
                     }
                     Err(err) => {
-                        store.update(|s| {
+                        {
+                            let mut s = store.edit();
                             s.checking_updates = false;
                             s.update_phase = TrayUpdatePhase::Failed(err.clone());
                             s.status_notice = Some(tray_fmt(
@@ -721,7 +744,7 @@ impl SyncWorker {
                                 TrayKey::WorkerDownloadGuiFailed,
                                 &[("error", &err)],
                             ));
-                        });
+                        }
                         (on_changed)();
                         return;
                     }
@@ -743,7 +766,8 @@ impl SyncWorker {
                     .and_then(zenpie_x::json::Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                store.update(|s| {
+                {
+                    let mut s = store.edit();
                     s.checking_updates = true;
                     s.summary.update_version = Some(ver.clone());
                     s.update_phase = TrayUpdatePhase::Downloading {
@@ -755,7 +779,7 @@ impl SyncWorker {
                         TrayKey::WorkerDownloadingGateway,
                         &[("version", strip_leading_v(&ver))],
                     ));
-                });
+                }
                 (on_changed)();
                 match client.ota_download(&OtaDownloadRequest { offer }).await {
                     Ok(next) => {
@@ -764,12 +788,16 @@ impl SyncWorker {
                             .get("kind")
                             .and_then(zenpie_x::json::Value::as_str)
                             == Some("ready");
-                        store.update(|s| apply_ota_dto(s, &next, locale));
+                        {
+                            let mut s = store.edit();
+                            apply_ota_dto(&mut s, &next, locale);
+                        }
                         gw_dto = Some(next);
                     }
                     Err(err) => {
                         let err_s = err.to_string();
-                        store.update(|s| {
+                        {
+                            let mut s = store.edit();
                             s.checking_updates = false;
                             s.update_phase = TrayUpdatePhase::Failed(err_s.clone());
                             s.status_notice = Some(tray_fmt(
@@ -777,7 +805,7 @@ impl SyncWorker {
                                 TrayKey::WorkerDownloadGatewayFailed,
                                 &[("error", &err_s)],
                             ));
-                        });
+                        }
                         (on_changed)();
                         return;
                     }
@@ -787,7 +815,8 @@ impl SyncWorker {
             if gw_ready && let Some(client) = client_opt.as_ref() {
                 if let Err(err) = client.ota_apply(&OtaApplyRequest {}).await {
                     let err_s = err.to_string();
-                    store.update(|s| {
+                    {
+                        let mut s = store.edit();
                         s.checking_updates = false;
                         s.update_phase = TrayUpdatePhase::Failed(err_s.clone());
                         s.status_notice = Some(tray_fmt(
@@ -795,7 +824,7 @@ impl SyncWorker {
                             TrayKey::WorkerApplyGatewayFailed,
                             &[("error", &err_s)],
                         ));
-                    });
+                    }
                     (on_changed)();
                     return;
                 }
@@ -809,12 +838,13 @@ impl SyncWorker {
                         })
                         .unwrap_or_default()
                         .to_string();
-                    store.update(|s| {
+                    {
+                        let mut s = store.edit();
                         s.checking_updates = false;
                         s.update_phase = TrayUpdatePhase::Applying { version: ver };
                         s.status_notice =
                             Some(tray_text(locale, TrayKey::WorkerGatewayUpdating).into());
-                    });
+                    }
                     (on_changed)();
                     return;
                 }
@@ -823,7 +853,8 @@ impl SyncWorker {
             if gui_ready {
                 match gui_ota.apply_ready() {
                     Ok(ver) => {
-                        store.update(|s| {
+                        {
+                            let mut s = store.edit();
                             s.checking_updates = false;
                             s.update_phase = TrayUpdatePhase::Applying {
                                 version: ver.clone(),
@@ -833,14 +864,15 @@ impl SyncWorker {
                                 TrayKey::WorkerRestartingApply,
                                 &[("version", strip_leading_v(&ver))],
                             ));
-                        });
+                        }
                         (on_changed)();
                         if let Some(cb) = on_quit_for_update.as_deref() {
                             cb();
                         }
                     }
                     Err(err) => {
-                        store.update(|s| {
+                        {
+                            let mut s = store.edit();
                             s.checking_updates = false;
                             s.update_phase = TrayUpdatePhase::Failed(err.clone());
                             s.status_notice = Some(tray_fmt(
@@ -848,7 +880,7 @@ impl SyncWorker {
                                 TrayKey::WorkerRestartGuiFailed,
                                 &[("error", &err)],
                             ));
-                        });
+                        }
                         (on_changed)();
                     }
                 }
@@ -858,12 +890,13 @@ impl SyncWorker {
 
     #[cfg(windows)]
     async fn handle_toggle_gateway(&mut self) {
-        let running = self.store.read(|s| s.summary.gateway_running);
+        let running = self.store.read().summary.gateway_running;
         let locale = self.locale;
-        self.store.update(|s| {
+        {
+            let mut s = self.store.edit();
             s.gateway_busy = true;
             s.status_notice = None;
-        });
+        }
         (self.on_changed)();
 
         if running {
@@ -873,19 +906,16 @@ impl SyncWorker {
             self.quotas_fetched_at = None;
             match stop_local_daemon_ipc(&self.dirs, locale).await {
                 Ok(()) => {
-                    self.store.update(|s| {
-                        s.summary.gateway_running = false;
-                        s.uptime_secs = 0;
-                        s.gateway_busy = false;
-                        s.status_notice =
-                            Some(tray_text(locale, TrayKey::WorkerGatewayStopped).into());
-                    });
+                    let mut s = self.store.edit();
+                    s.summary.gateway_running = false;
+                    s.uptime_secs = 0;
+                    s.gateway_busy = false;
+                    s.status_notice = Some(tray_text(locale, TrayKey::WorkerGatewayStopped).into());
                 }
                 Err(err) => {
-                    self.store.update(|s| {
-                        s.gateway_busy = false;
-                        s.status_notice = Some(err);
-                    });
+                    let mut s = self.store.edit();
+                    s.gateway_busy = false;
+                    s.status_notice = Some(err);
                 }
             }
         } else {
@@ -908,30 +938,33 @@ impl SyncWorker {
                         .await;
                         self.throttle.mark_pulled(Instant::now());
                         self.admin = Some((client, addr));
-                        self.store.update(|s| {
+                        {
+                            let mut s = self.store.edit();
                             s.gateway_busy = false;
                             s.status_notice =
                                 Some(tray_text(locale, TrayKey::WorkerGatewayStarted).into());
-                        });
+                        }
                     }
                     Err(err) => {
                         let err_s = err.to_string();
-                        self.store.update(|s| {
+                        {
+                            let mut s = self.store.edit();
                             s.gateway_busy = false;
                             s.status_notice = Some(tray_fmt(
                                 locale,
                                 TrayKey::WorkerStartGatewayFailed,
                                 &[("error", &err_s)],
                             ));
-                        });
+                        }
                     }
                 }
             } else {
-                self.store.update(|s| {
+                {
+                    let mut s = self.store.edit();
                     s.gateway_busy = false;
                     s.status_notice =
                         Some(tray_text(locale, TrayKey::WorkerGatewayBinaryMissing).into());
-                });
+                }
             }
         }
         (self.on_changed)();

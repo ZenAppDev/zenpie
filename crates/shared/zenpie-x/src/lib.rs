@@ -5,6 +5,7 @@ pub mod cli_install;
 pub mod crypto;
 pub mod daemon;
 pub mod dirs;
+#[cfg(feature = "http-client")]
 pub mod http;
 pub mod icon;
 pub mod ipc;
@@ -19,11 +20,13 @@ pub mod proxy;
 pub mod shell_wrapper;
 mod single_flight;
 pub mod skill_folder;
+pub mod sort;
 #[cfg(feature = "gateway")]
 pub mod sync;
 pub mod tls;
 pub mod tmp;
 pub mod toml_codec;
+pub mod transport;
 pub mod url;
 #[cfg(windows)]
 pub mod win_reg;
@@ -37,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 static UNIQUE_STAMP_SEQ: AtomicU64 = AtomicU64::new(0);
 

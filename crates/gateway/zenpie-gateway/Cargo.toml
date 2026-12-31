@@ -18,7 +18,7 @@ path = "src/main.rs"
 arc-swap.workspace = true
 axum.workspace = true
 bytes.workspace = true
-deser.workspace = true
+serde.workspace = true
 form_urlencoded.workspace = true
 futures-util.workspace = true
 hyper = { workspace = true, features = ["server"] }

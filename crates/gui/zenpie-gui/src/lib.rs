@@ -5,7 +5,6 @@ mod app_actor;
 mod changes;
 mod gui;
 pub(crate) mod host;
-pub(crate) mod json_bridge;
 pub mod live;
 pub mod locale;
 #[cfg(target_os = "macos")]

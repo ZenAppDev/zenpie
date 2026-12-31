@@ -43,10 +43,15 @@ pub use ws::EventStream;
 pub use zenpie_api::pairing::{PAIRING_SCHEME_PREFIX, PairingUri};
 pub use zenpie_x::ws_rpc::WsAuthMode;
 
+use std::future::Future;
+use std::marker::PhantomData;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use deser::{Deserialize, Serialize};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use zenpie_api::{
     AddMcpServerRequest, AddPoolKeyRequest, ConfirmRequest, KeySummary, LogFileInfo,
     LogTailResponse, McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse, McpOAuthFinishRequest,
@@ -104,6 +109,30 @@ fn query_path(base: &str, params: Vec<String>) -> String {
     } else {
         format!("{base}?{}", params.join("&"))
     }
+}
+
+type BytesFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>, ClientError>> + Send + 'a>>;
+
+struct DecodeFuture<'a, T>(BytesFuture<'a>, PhantomData<fn() -> T>);
+
+impl<T: DeserializeOwned> Future for DecodeFuture<'_, T> {
+    type Output = Result<T, ClientError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.0.as_mut().poll(cx).map(decode_json_bytes)
+    }
+}
+
+fn decode_json_bytes<T: DeserializeOwned>(
+    res: Result<Vec<u8>, ClientError>,
+) -> Result<T, ClientError> {
+    let bytes = res?;
+    zenpie_x::json::from_slice(&bytes).map_err(map_decode_error)
+}
+
+#[inline(never)]
+fn map_decode_error(err: zenpie_x::json::JsonError) -> ClientError {
+    ClientError::Decode(err.to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -186,66 +215,67 @@ impl AdminClient {
     }
 
     #[inline(never)]
-    async fn request_bytes(
-        &self,
-        method: &str,
-        path: &str,
-        body: Vec<u8>,
-        timeout: Duration,
-    ) -> Result<Vec<u8>, ClientError> {
-        self.ws.request(method, path, body, timeout).await
-    }
-
-    async fn request_json<T: for<'de> Deserialize<'de>>(
-        &self,
+    fn request_bytes<'a>(
+        &'a self,
         method: &'static str,
-        path: &str,
+        path: &'a str,
         body: Result<Vec<u8>, ClientError>,
         timeout: Duration,
-    ) -> Result<T, ClientError> {
-        let bytes = self.request_bytes(method, path, body?, timeout).await?;
-        zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
+    ) -> BytesFuture<'a> {
+        Box::pin(async move {
+            let body = body?;
+            self.ws.request(method, path, body, timeout).await
+        })
     }
 
-    pub fn get<'a, T: for<'de> Deserialize<'de>>(
+    pub fn get<'a, T: DeserializeOwned>(
         &'a self,
         path: &'a str,
-    ) -> impl std::future::Future<Output = Result<T, ClientError>> + use<'a, T> {
-        self.request_json("GET", path, Ok(Vec::new()), Duration::from_secs(15))
+    ) -> impl Future<Output = Result<T, ClientError>> + Send + use<'a, T> {
+        DecodeFuture(
+            self.request_bytes("GET", path, Ok(Vec::new()), Duration::from_secs(15)),
+            PhantomData,
+        )
     }
 
-    pub fn post<'a, B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
+    pub fn post<'a, B: Serialize + ?Sized, T: DeserializeOwned>(
         &'a self,
         path: &'a str,
         body: &B,
-    ) -> impl std::future::Future<Output = Result<T, ClientError>> + use<'a, B, T> {
+    ) -> impl Future<Output = Result<T, ClientError>> + Send + use<'a, B, T> {
         self.post_with_timeout(path, body, Duration::from_secs(60))
     }
 
-    pub fn post_with_timeout<'a, B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
+    pub fn post_with_timeout<'a, B: Serialize + ?Sized, T: DeserializeOwned>(
         &'a self,
         path: &'a str,
         body: &B,
         timeout: Duration,
-    ) -> impl std::future::Future<Output = Result<T, ClientError>> + use<'a, B, T> {
-        let raw = zenpie_x::json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()));
-        self.request_json("POST", path, raw, timeout)
+    ) -> impl Future<Output = Result<T, ClientError>> + Send + use<'a, B, T> {
+        let raw = zenpie_x::json::to_vec(body).map_err(map_decode_error);
+        DecodeFuture(self.request_bytes("POST", path, raw, timeout), PhantomData)
     }
 
-    pub fn put<'a, B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
+    pub fn put<'a, B: Serialize + ?Sized, T: DeserializeOwned>(
         &'a self,
         path: &'a str,
         body: &B,
-    ) -> impl std::future::Future<Output = Result<T, ClientError>> + use<'a, B, T> {
-        let raw = zenpie_x::json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()));
-        self.request_json("PUT", path, raw, Duration::from_secs(60))
+    ) -> impl Future<Output = Result<T, ClientError>> + Send + use<'a, B, T> {
+        let raw = zenpie_x::json::to_vec(body).map_err(map_decode_error);
+        DecodeFuture(
+            self.request_bytes("PUT", path, raw, Duration::from_secs(60)),
+            PhantomData,
+        )
     }
 
-    pub fn delete<'a, T: for<'de> Deserialize<'de>>(
+    pub fn delete<'a, T: DeserializeOwned>(
         &'a self,
         path: &'a str,
-    ) -> impl std::future::Future<Output = Result<T, ClientError>> + use<'a, T> {
-        self.request_json("DELETE", path, Ok(Vec::new()), Duration::from_secs(60))
+    ) -> impl Future<Output = Result<T, ClientError>> + Send + use<'a, T> {
+        DecodeFuture(
+            self.request_bytes("DELETE", path, Ok(Vec::new()), Duration::from_secs(60)),
+            PhantomData,
+        )
     }
 
     fn workspace_query_path(

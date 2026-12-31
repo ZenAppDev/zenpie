@@ -323,7 +323,8 @@ async fn main() {
     let gw = start(opts).await.expect("start gateway");
     let gw_start_ms = t_gw_start.elapsed().as_secs_f64() * 1000.0;
 
-    let tls = zenpie_x::tls::client_config_with_options(true, false, &[], false).expect("tls");
+    let tls =
+        zenpie_x::tls::shared_client_config(zenpie_x::tls::RootPolicy::WebpkiOnly).expect("tls");
     let client = zenpie_x::http::Client::builder()
         .use_preconfigured_tls(tls)
         .no_proxy()

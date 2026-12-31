@@ -407,21 +407,21 @@ async fn upsert_server(
     } else {
         "mcp.server_added"
     };
-    let res = s.mutate_config(event, |cfg| {
-        commit_prepared_upsert(
-            cfg,
-            &PreparedUpsertCommit {
-                master_key: &master_key,
-                plugin_id: &plugin_id,
-                expected_settings: &settings0,
-                plan: &plan,
-                header_slots: &header_slots,
-                env_slots: &env_slots,
-                oauth_secret_slot: oauth_slot.as_ref(),
-                validated_host: host_from_req,
-            },
-        )
-    })?;
+    let mut edit = s.begin_config_edit(event);
+    let res = commit_prepared_upsert(
+        &mut edit.config,
+        &PreparedUpsertCommit {
+            master_key: &master_key,
+            plugin_id: &plugin_id,
+            expected_settings: &settings0,
+            plan: &plan,
+            header_slots: &header_slots,
+            env_slots: &env_slots,
+            oauth_secret_slot: oauth_slot.as_ref(),
+            validated_host: host_from_req,
+        },
+    )?;
+    edit.commit()?;
     let id = res.id;
 
     if is_update {
@@ -554,9 +554,9 @@ async fn delete_server(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> 
     .map_err(map_action_err)?;
     map_plan_rejection(&plan)?;
 
-    s.mutate_config("mcp.server_deleted", |cfg| {
-        commit_prepared_delete(cfg, &plugin_id, &settings0, &plan)
-    })?;
+    let mut edit = s.begin_config_edit("mcp.server_deleted");
+    commit_prepared_delete(&mut edit.config, &plugin_id, &settings0, &plan)?;
+    edit.commit()?;
     oauth::remove_server_refresh_lock(&s, &plugin_id, &id);
     s.rebuild_keypools()?;
     s.emit(

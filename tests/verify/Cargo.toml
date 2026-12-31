@@ -7,11 +7,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
-zenpie-x.workspace = true
+zenpie-x = { workspace = true, features = ["http-client"] }
 
 [dev-dependencies]
 axum.workspace = true
-deser.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 rustls-native-certs.workspace = true

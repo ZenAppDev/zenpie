@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_decl::{AgentLaunchSpec, LoadMode, Targets};
 
 use crate::default_true;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum AgentOwnershipMode {
     #[default]
     Private,
@@ -36,31 +36,31 @@ impl AgentOwnershipMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentSyncPolicy {
     pub mode: AgentOwnershipMode,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub sync_models: bool,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub sync_mcp: bool,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub sync_skills: bool,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub sync_rules: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_models: Vec<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub picked_models: Option<Vec<String>>,
     pub tier_rows_hidden: bool,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub yolo_mode: bool,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_attribution: Option<String>,
-    #[deser(skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tier_models: BTreeMap<String, String>,
 }
 
@@ -94,27 +94,27 @@ impl Default for AgentSyncPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentModelDetail {
     pub id: String,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_label: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
-    #[deser(skip_serializing_if = Vec::is_empty)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_images: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct GlobalRulesSnapshot {
     pub path: PathBuf,
     pub exists: bool,
@@ -123,14 +123,14 @@ pub struct GlobalRulesSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentRulesSupport {
     pub global_path: Option<String>,
     pub workspace_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentPrivateState {
     pub has_rules_file: bool,
     pub has_private_rules: bool,
@@ -142,7 +142,7 @@ pub struct AgentPrivateState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentLaunchUiStatus {
     pub agent_id: String,
     pub binary: String,
@@ -162,7 +162,7 @@ impl AgentLaunchUiStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentAuthDelivery {
     pub kind: String,
     pub agent_key_id: String,
@@ -170,7 +170,7 @@ pub struct AgentAuthDelivery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum AgentModelSupport {
     #[default]
     Sync,
@@ -202,7 +202,7 @@ impl AgentModelSupport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentCapabilities {
     pub model_support: AgentModelSupport,
     pub supports_mcp: bool,
@@ -257,7 +257,7 @@ impl AgentCapabilities {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentLabelEntry {
     pub id: String,
     pub label: String,
@@ -271,7 +271,7 @@ pub struct AgentLabelEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentRowDto {
     pub plugin_id: String,
     pub name: String,
@@ -285,13 +285,13 @@ pub struct AgentRowDto {
     pub policy: AgentSyncPolicy,
     pub launch_status: Option<AgentLaunchUiStatus>,
     pub capabilities: AgentCapabilities,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub icon_svg: Option<String>,
     pub synced: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct SaveAgentPolicyResponse {
     pub rows: Vec<AgentRowDto>,
     pub snapshot: Option<String>,
@@ -311,27 +311,27 @@ pub struct AgentProbePendingResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AgentPreviewChangesRequest {
     pub policy: AgentSyncPolicy,
-    #[deser(default)]
+    #[serde(default)]
     pub applied: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentFileChangeDto {
     pub path: String,
     pub kind: String,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub skill: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub is_binary: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentPreviewChangesResponse {
     pub agent: String,
     pub changes: Vec<AgentFileChangeDto>,
@@ -343,7 +343,7 @@ pub struct AgentRollbackRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct AgentRollbackResponse {
     pub rows: Vec<AgentRowDto>,
     pub notice: String,
@@ -370,7 +370,7 @@ pub struct ExternalSkillOrigin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExternalSkillStatus {
     Unmanaged,
     BrokenLink { reason: String },
@@ -392,7 +392,7 @@ pub struct ExternalSkill {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum AdoptMode {
     #[default]
     MoveIntoManaged,
@@ -400,7 +400,7 @@ pub enum AdoptMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum AdoptConflictPolicy {
     #[default]
     Reject,
@@ -415,19 +415,19 @@ fn default_adopt_load_mode() -> LoadMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdoptExternalSkillRequest {
     pub source_path: PathBuf,
-    #[deser(default)]
+    #[serde(default)]
     pub skill_id: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub desired_id: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub origins_to_migrate: Vec<PathBuf>,
-    #[deser(default)]
+    #[serde(default)]
     pub mode: AdoptMode,
-    #[deser(default)]
+    #[serde(default)]
     pub conflict_policy: AdoptConflictPolicy,
-    #[deser(default)]
+    #[serde(default)]
     pub targets: Targets,
-    #[deser(default = default_adopt_load_mode())]
+    #[serde(default = "default_adopt_load_mode")]
     pub load_mode: LoadMode,
 }
 
@@ -445,16 +445,16 @@ pub struct AdoptExternalSkillResult {
 pub struct ImportSkillFilesRequest {
     pub desired_id: String,
     pub files: BTreeMap<String, Vec<u8>>,
-    #[deser(default)]
+    #[serde(default)]
     pub conflict_policy: AdoptConflictPolicy,
-    #[deser(default)]
+    #[serde(default)]
     pub targets: Targets,
-    #[deser(default = default_adopt_load_mode())]
+    #[serde(default = "default_adopt_load_mode")]
     pub load_mode: LoadMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(tag = "action", rename_all = "snake_case")]
+#[serde(tag = "action", rename_all = "snake_case")]
 pub enum ExternalSkillCleanupRequest {
     RemoveBrokenLink { path: PathBuf },
     RemoveInvalidLocal { path: PathBuf },
@@ -464,9 +464,9 @@ pub enum ExternalSkillCleanupRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SearchHit {
     pub name: String,
-    #[deser(rename = "source", alias = "repository")]
+    #[serde(rename = "source", alias = "repository")]
     pub repository: String,
-    #[deser(alias = "skillId")]
+    #[serde(alias = "skillId")]
     pub skill_id: String,
 }
 
@@ -476,9 +476,9 @@ pub struct SearchPage {
     pub fetched_at: u64,
     pub stale: bool,
     pub offline: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_label: Option<String>,
 }
 
@@ -490,7 +490,7 @@ pub struct SkillFindingDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct RepositorySkillsDto {
     pub session_id: String,
     pub repository: String,
@@ -499,7 +499,7 @@ pub struct RepositorySkillsDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct SkillReviewDto {
     pub session_id: String,
     pub name: String,
@@ -514,14 +514,14 @@ pub struct SkillReviewDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SkillsSearchRequest {
     pub query: String,
-    #[deser(default)]
+    #[serde(default)]
     pub force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SkillsDiscoverRequest {
     pub repository: String,
-    #[deser(default)]
+    #[serde(default)]
     pub skill: Option<String>,
 }
 
@@ -533,25 +533,25 @@ pub struct SkillsReviewRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SkillsConfirmRequest {
-    #[deser(default)]
+    #[serde(default)]
     pub plugin: Option<String>,
     pub review_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub agents: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SkillsBatchInstallRequest {
-    #[deser(default)]
+    #[serde(default)]
     pub plugin: Option<String>,
     pub discovery_id: String,
     pub paths: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub agents: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct SkillsBatchInstallResponse {
     pub installed: Vec<String>,
     pub failed: Vec<String>,
@@ -560,19 +560,19 @@ pub struct SkillsBatchInstallResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SkillsWarningsRequest {
     pub discovery_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub skills: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SkillsSummariesRequest {
     pub discovery_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct SkillSafeUpdateItem {
     pub id: String,
     pub repository: String,
@@ -581,7 +581,7 @@ pub struct SkillSafeUpdateItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct SkillSafeUpdateReviewItem {
     pub id: String,
     pub repository: String,
@@ -589,14 +589,14 @@ pub struct SkillSafeUpdateReviewItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct SkillSafeUpdateFailedItem {
     pub id: String,
     pub error: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct SkillsSafeUpdateResponse {
     pub bound: Vec<SkillSafeUpdateItem>,
     pub updated: Vec<SkillSafeUpdateItem>,

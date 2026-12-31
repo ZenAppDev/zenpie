@@ -7,7 +7,7 @@ use crate::gateway::Json;
 use axum::Router;
 use axum::extract::{Path as UrlPath, State};
 use axum::routing::{get, post};
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_api::{
     AddPeerRequest, FederationCatalog, NetworkZone, PeerHealth, PeerInfo, UpdatePeerRequest,
     federation_headers, paths,
@@ -500,13 +500,12 @@ impl Shared {
             }
         }
 
-        self.mutate_config("peer.added", |cfg| {
-            if cfg.peers.iter().any(|p| p.id == id) {
-                return Err(GatewayError::Invalid(format!("远程服务器 `{id}` 已存在")));
-            }
-            cfg.peers.push(record.clone());
-            Ok(())
-        })?;
+        let mut edit = self.begin_config_edit("peer.added");
+        if edit.config.peers.iter().any(|p| p.id == id) {
+            return Err(GatewayError::Invalid(format!("远程服务器 `{id}` 已存在")));
+        }
+        edit.config.peers.push(record.clone());
+        edit.commit()?;
         self.peers.set_runtime(&id, rt.clone());
         self.quota_cache.invalidate_remote(&id);
         let info = to_peer_info(&record, &rt);
@@ -641,8 +640,10 @@ impl Shared {
             probed_rt = Some(rt);
         }
 
-        let updated_rec = self.mutate_config("peer.updated", |cfg| {
-            let rec = cfg
+        let mut edit = self.begin_config_edit("peer.updated");
+        let updated_rec = {
+            let rec = edit
+                .config
                 .peers
                 .iter_mut()
                 .find(|p| p.id == id)
@@ -681,8 +682,9 @@ impl Shared {
             if let Some(en) = req.enabled {
                 rec.enabled = en;
             }
-            Ok(rec.clone())
-        })?;
+            rec.clone()
+        };
+        edit.commit()?;
         self.peers.invalidate_client(id);
         self.quota_cache.invalidate_remote(id);
         let rt = probed_rt.unwrap_or_else(PeerRuntime::disabled);
@@ -698,14 +700,13 @@ impl Shared {
     }
 
     pub(crate) fn remove_peer(&self, id: &str) -> Result<(), GatewayError> {
-        self.mutate_config("peer.removed", |cfg| {
-            let before = cfg.peers.len();
-            cfg.peers.retain(|p| p.id != id);
-            if cfg.peers.len() == before {
-                return Err(GatewayError::NotFound(format!("远程服务器 {id}")));
-            }
-            Ok(())
-        })?;
+        let mut edit = self.begin_config_edit("peer.removed");
+        let before = edit.config.peers.len();
+        edit.config.peers.retain(|p| p.id != id);
+        if edit.config.peers.len() == before {
+            return Err(GatewayError::NotFound(format!("远程服务器 {id}")));
+        }
+        edit.commit()?;
         self.peers.remove(id);
         self.quota_cache.invalidate_remote(id);
         self.emit("peer.state_changed", json!({"id": id, "removed": true}));
@@ -916,7 +917,8 @@ mod tests {
                 let _ = sock.write_all(b"}").await;
             }
         });
-        let tls = zenpie_x::tls::client_config_with_options(false, false, &[], false).expect("tls");
+        let tls =
+            zenpie_x::tls::shared_client_config(zenpie_x::tls::RootPolicy::Empty).expect("tls");
         let client = zenpie_x::http::Client::builder()
             .use_preconfigured_tls(tls)
             .no_proxy()

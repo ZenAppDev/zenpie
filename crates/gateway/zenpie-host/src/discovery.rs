@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::PluginKind;
 use crate::package::PackageError;
@@ -118,11 +118,11 @@ pub(super) fn io(e: impl std::fmt::Display) -> DiscoveryError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub name: String,
     pub repository: String,
     pub index_url: String,
-    #[deser(default = yes())]
+    #[serde(default = "yes")]
     pub enabled: bool,
 }
 
@@ -133,7 +133,7 @@ fn yes() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sources {
     pub schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub sources: Vec<Source>,
 }
 
@@ -239,35 +239,35 @@ fn valid_sha256_hex(s: &str) -> bool {
 pub struct RegistryEntry {
     pub id: String,
     pub name: String,
-    #[deser(default)]
+    #[serde(default)]
     pub description: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
     pub path: String,
     pub version: String,
     pub tag: String,
     pub abi_version: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decl_version: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_host_version: Option<String>,
     pub kind: PluginKind,
-    #[deser(default)]
+    #[serde(default)]
     pub targets: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub slots: Vec<SlotDecl>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     pub detail: String,
-    #[deser(default)]
+    #[serde(default)]
     pub published_at: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changelog_url: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deprecated: Option<zenpie_x::json::Value>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
 }
 
@@ -276,26 +276,26 @@ pub struct PluginReleaseVersion {
     pub version: String,
     pub tag: String,
     pub abi_version: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decl_version: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_host_version: Option<String>,
     pub kind: PluginKind,
-    #[deser(default)]
+    #[serde(default)]
     pub targets: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub slots: Vec<SlotDecl>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
     pub download_url: String,
     pub sha256: String,
-    #[deser(default)]
+    #[serde(default)]
     pub published_at: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changelog_url: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deprecated: Option<zenpie_x::json::Value>,
 }
 
@@ -304,7 +304,7 @@ pub struct PluginDetailIndex {
     pub schema_version: u32,
     pub id: String,
     pub repository: String,
-    #[deser(default)]
+    #[serde(default)]
     pub versions: Vec<PluginReleaseVersion>,
 }
 
@@ -360,7 +360,7 @@ impl PluginDetailIndex {
             .iter()
             .filter_map(|v| Some((v.version.parse::<crate::Version>().ok()?, v)))
             .collect();
-        parsed.sort_by(|(a, _), (b, _)| b.cmp(a));
+        zenpie_x::sort::sort_by(&mut parsed, |(a, _), (b, _)| b.cmp(a));
         parsed
             .into_iter()
             .find(|(_, v)| release_compatibility(v, host_version, policy).is_ok())
@@ -372,11 +372,11 @@ impl PluginDetailIndex {
 pub struct RegistryIndex {
     pub schema_version: u32,
     pub repository: String,
-    #[deser(default)]
+    #[serde(default)]
     pub revision: u64,
-    #[deser(default)]
+    #[serde(default)]
     pub updated_at: String,
-    #[deser(default)]
+    #[serde(default)]
     pub plugins: Vec<RegistryEntry>,
 }
 

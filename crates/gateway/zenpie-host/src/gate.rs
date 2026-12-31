@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::{Capabilities, Cardinality, Manifest, PluginKind, Slot};
 
@@ -26,7 +26,7 @@ pub struct TrustRecord {
     pub source: String,
     pub sha256: String,
     pub kind: PluginKind,
-    #[deser(default)]
+    #[serde(default)]
     pub capabilities: Capabilities,
 }
 
@@ -45,7 +45,7 @@ impl TrustRecord {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustLedger {
-    #[deser(default)]
+    #[serde(default)]
     plugins: BTreeMap<String, TrustRecord>,
 }
 
@@ -114,9 +114,10 @@ impl TrustLedger {
         }
     }
 
-    pub fn mutate_file(
+    #[inline(never)]
+    pub fn mutate_file_dyn(
         path: &std::path::Path,
-        mutate: impl FnOnce(&mut Self) -> bool,
+        mutate: &mut dyn FnMut(&mut Self) -> bool,
     ) -> Result<Self, String> {
         let mut ledger = Self::load_file(path)?;
         if !mutate(&mut ledger) {
@@ -125,6 +126,16 @@ impl TrustLedger {
         let text = ledger.to_toml()?;
         zenpie_x::atomic_write_restricted(path, text.as_bytes()).map_err(|e| e.to_string())?;
         Ok(ledger)
+    }
+
+    pub fn mutate_file(
+        path: &std::path::Path,
+        mutate: impl FnOnce(&mut Self) -> bool,
+    ) -> Result<Self, String> {
+        let mut mutate = Some(mutate);
+        Self::mutate_file_dyn(path, &mut |ledger| {
+            mutate.take().is_some_and(|mutate| mutate(ledger))
+        })
     }
 }
 
@@ -139,7 +150,7 @@ pub enum PendingReason {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct CapabilityDelta {
     pub http_allow_hosts: Vec<String>,
     pub allow_private_network: bool,

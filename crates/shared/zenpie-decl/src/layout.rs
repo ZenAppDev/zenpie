@@ -1,12 +1,12 @@
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PageLayout {
     #[default]
     MasterDetail,
     FormSettings,
-    #[deser(other)]
+    #[serde(other)]
     Unknown,
 }

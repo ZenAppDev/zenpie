@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_decl::{SyncOp, SyncPlan};
 use zenpie_host::Capabilities;
 use zenpie_x::crypto::{Sha256Hasher, hex_lower, random_bytes, sha256_hex};
@@ -453,7 +453,7 @@ fn walk_source_dir(
     }
     let rd = fs::read_dir(dir).map_err(|e| SyncError::Io(e.to_string()))?;
     let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
-    entries.sort_by_key(|e| e.file_name());
+    zenpie_x::sort::sort_by_key(&mut entries, |e| e.file_name());
 
     for entry in entries {
         let name_os = entry.file_name();

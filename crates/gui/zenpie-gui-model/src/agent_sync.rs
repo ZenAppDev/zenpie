@@ -58,7 +58,7 @@ fn sorted_aliases(obj: &Map<String, Value>) -> Vec<(&str, Option<&str>)> {
             (!key.is_empty()).then_some((key, v.as_str().map(str::trim)))
         })
         .collect();
-    pairs.sort_unstable_by_key(|(k, _)| *k);
+    zenpie_x::sort::sort_by_key(&mut pairs, |(k, _)| *k);
     pairs
 }
 

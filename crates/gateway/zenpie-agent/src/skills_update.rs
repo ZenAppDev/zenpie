@@ -364,7 +364,7 @@ fn pick_best_git_match(
             (idx, jaccard(&local_tokens, &remote_tokens))
         })
         .collect();
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    zenpie_x::sort::sort_by(&mut scored, |a, b| b.1.total_cmp(&a.1));
     if candidates.len() == 1 {
         let (idx, score) = scored[0];
         let rev = &candidates[idx].1;

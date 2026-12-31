@@ -183,7 +183,7 @@ impl TraySummary {
 
         let (live_count, is_live_mode, requests, more_live) = if !snap.inflight.is_empty() {
             let mut sorted: Vec<&UiInFlight> = snap.inflight.iter().collect();
-            sorted.sort_by(|a, b| {
+            zenpie_x::sort::sort_by(&mut sorted, |a, b| {
                 phase_priority(a.phase)
                     .cmp(&phase_priority(b.phase))
                     .then_with(|| b.elapsed_secs.cmp(&a.elapsed_secs))
@@ -231,7 +231,7 @@ impl TraySummary {
         }
 
         if has_quota {
-            adapted.sort_by(|a, b| {
+            zenpie_x::sort::sort_by(&mut adapted, |a, b| {
                 a.1.bucket
                     .cmp(&b.1.bucket)
                     .then_with(|| b.2.warn.cmp(&a.2.warn))
@@ -522,6 +522,7 @@ fn lookup_vendor_svg(marks: &BTreeMap<String, String>, v: &UiVendorRow) -> Optio
     lookup_svg_by_terms(marks, &[&v.plugin, &v.id, &v.name, &v.title])
 }
 
+#[cfg(target_os = "macos")]
 fn is_monochrome_svg(svg: &str) -> bool {
     let lower = svg.to_ascii_lowercase();
     if lower.contains("lineargradient") || lower.contains("radialgradient") {
@@ -560,8 +561,7 @@ fn is_monochrome_svg(svg: &str) -> bool {
     lower.contains("currentcolor") || !saw_hex_color || lower.contains("#000")
 }
 
-/// Pure-Rust SVG rasterizer (`resvg` + `tiny-skia`) for Layer-2 plugin brand icons.
-/// Returns `(png_bytes, is_template_monochrome)`.
+#[cfg(target_os = "macos")]
 pub fn rasterize_svg_png(svg: &str, px: u32) -> Option<(Vec<u8>, bool)> {
     let trimmed = svg.trim();
     if trimmed.is_empty() || px == 0 || px > 256 {

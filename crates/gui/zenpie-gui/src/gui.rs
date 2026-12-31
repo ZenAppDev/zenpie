@@ -34,683 +34,648 @@ fn env_flag(name: &str) -> bool {
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
+#[inline(never)]
+fn ok_json<T: Serialize>(value: &T) -> Result<tauri::ipc::InvokeResponseBody, String> {
+    serde_json::to_string(value)
+        .map(tauri::ipc::InvokeResponseBody::Json)
+        .map_err(|e| e.to_string())
+}
+
+#[inline(never)]
+fn ok_snapshot(snap: UiSnapshot) -> Result<tauri::ipc::InvokeResponseBody, String> {
+    ok_json(&snap)
+}
+
+fn ok_unit() -> Result<tauri::ipc::InvokeResponseBody, String> {
+    Ok(tauri::ipc::InvokeResponseBody::Json("null".into()))
+}
+
+fn arg_str<'a>(args: &'a serde_json::Value, key: &str) -> Result<&'a str, String> {
+    args.get(key)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("invalid string argument: {key}"))
+}
+
+fn arg_string(args: &serde_json::Value, key: &str) -> Result<String, String> {
+    arg_str(args, key).map(str::to_owned)
+}
+
+fn arg_opt_string(args: &serde_json::Value, key: &str) -> Result<Option<String>, String> {
+    match args.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("invalid string argument: {key}")),
+    }
+}
+
+fn arg_bool(args: &serde_json::Value, key: &str) -> Result<bool, String> {
+    args.get(key)
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| format!("invalid boolean argument: {key}"))
+}
+
+fn arg_opt_bool(args: &serde_json::Value, key: &str) -> Result<Option<bool>, String> {
+    match args.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(format!("invalid boolean argument: {key}")),
+    }
+}
+
+#[cfg(debug_assertions)]
+fn arg_u64(args: &serde_json::Value, key: &str) -> Result<u64, String> {
+    args.get(key)
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| format!("invalid integer argument: {key}"))
+}
+
+fn arg_opt_u64(args: &serde_json::Value, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("invalid integer argument: {key}")),
+    }
+}
+
+fn arg_json<T: serde::de::DeserializeOwned>(
+    args: &serde_json::Value,
+    key: &str,
+) -> Result<T, String> {
+    let value = args
+        .get(key)
+        .ok_or_else(|| format!("missing argument: {key}"))?;
+    serde_json::from_value(value.clone()).map_err(|e| e.to_string())
+}
+
+fn arg_strings(args: &serde_json::Value, key: &str) -> Result<Vec<String>, String> {
+    arg_json(args, key)
+}
+
+fn arg_opt_strings(args: &serde_json::Value, key: &str) -> Result<Option<Vec<String>>, String> {
+    match args.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(_) => arg_json(args, key).map(Some),
+    }
+}
+
 #[tauri::command]
-fn ui_ready(
+async fn dispatch(
     window: tauri::WebviewWindow,
     actor: State<'_, Arc<AppActor>>,
     initial_page: State<'_, InitialPage>,
-) -> UiSnapshot {
-    let no_focus = env_flag("ZENPIE_NO_FOCUS");
-    let _ = window.show();
-    if !no_focus {
-        let _ = window.set_focus();
+    cmd: String,
+    args: Option<serde_json::Value>,
+) -> Result<tauri::ipc::InvokeResponseBody, String> {
+    let args = args.unwrap_or(serde_json::Value::Null);
+    if let Some(res) = dispatch_sync(&window, &actor, &initial_page, &cmd, &args) {
+        return res;
     }
-    if let Some(page) = initial_page.0.lock().ok().and_then(|mut slot| slot.take()) {
-        let _ = window
-            .app_handle()
-            .emit("zenpie:navigate", serde_json::json!({ "page": page }));
+    dispatch_async(window, Arc::clone(&actor), cmd, args).await
+}
+
+#[inline(never)]
+fn dispatch_sync(
+    window: &tauri::WebviewWindow,
+    actor: &Arc<AppActor>,
+    initial_page: &InitialPage,
+    cmd: &str,
+    args: &serde_json::Value,
+) -> Option<Result<tauri::ipc::InvokeResponseBody, String>> {
+    let outcome = (|| -> Result<Option<tauri::ipc::InvokeResponseBody>, String> {
+        match cmd {
+            "ui_ready" => {
+                let no_focus = env_flag("ZENPIE_NO_FOCUS");
+                let _ = window.show();
+                if !no_focus {
+                    let _ = window.set_focus();
+                }
+                if let Some(page) = initial_page.0.lock().ok().and_then(|mut slot| slot.take()) {
+                    let _ = window
+                        .app_handle()
+                        .emit("zenpie:navigate", serde_json::json!({ "page": page }));
+                }
+                #[cfg(debug_assertions)]
+                if let Ok(script_path) = std::env::var("ZENPIE_VERIFY_SCRIPT")
+                    && !script_path.is_empty()
+                    && let Ok(code) = std::fs::read_to_string(&script_path)
+                {
+                    let w = window.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        let _ = w.eval(&code);
+                    });
+                }
+                ok_snapshot(actor.snapshot()).map(Some)
+            }
+            "get_snapshot" => ok_snapshot(actor.snapshot()).map(Some),
+            "restart_daemon" => {
+                actor.restart_daemon();
+                ok_unit().map(Some)
+            }
+            "agent_turn" => {
+                let plugin_id = arg_string(args, "pluginId")?;
+                let on = arg_bool(args, "on")?;
+                ok_snapshot(actor.agent_turn(&plugin_id, on)).map(Some)
+            }
+            "agent_choose_model" => {
+                let plugin_id = arg_string(args, "pluginId")?;
+                let model_id = arg_string(args, "modelId")?;
+                ok_snapshot(actor.agent_choose_model(&plugin_id, &model_id)).map(Some)
+            }
+            "agent_set_effort" => {
+                let plugin_id = arg_string(args, "pluginId")?;
+                let effort = arg_opt_string(args, "effort")?;
+                ok_snapshot(actor.agent_set_effort(&plugin_id, effort)).map(Some)
+            }
+            "agent_update_policy" => {
+                let plugin_id = arg_string(args, "pluginId")?;
+                let yolo_mode = arg_opt_bool(args, "yoloMode")?;
+                let sync_models = arg_opt_bool(args, "syncModels")?;
+                let sync_mcp = arg_opt_bool(args, "syncMcp")?;
+                let sync_skills = arg_opt_bool(args, "syncSkills")?;
+                let sync_rules = arg_opt_bool(args, "syncRules")?;
+                ok_snapshot(actor.agent_update_policy(
+                    &plugin_id,
+                    yolo_mode,
+                    sync_models,
+                    sync_mcp,
+                    sync_skills,
+                    sync_rules,
+                ))
+                .map(Some)
+            }
+            "vendor_offer_models" => {
+                let plugin = arg_string(args, "plugin")?;
+                let id = arg_string(args, "id")?;
+                let models = arg_strings(args, "models")?;
+                let on = arg_bool(args, "on")?;
+                ok_snapshot(actor.vendor_offer_models(plugin, id, models, on)).map(Some)
+            }
+            "vendor_set_strategy" => {
+                let plugin = arg_string(args, "plugin")?;
+                let pool = arg_string(args, "pool")?;
+                let strategy = arg_string(args, "strategy")?;
+                ok_snapshot(actor.vendor_set_strategy(plugin, pool, strategy)).map(Some)
+            }
+            "vendor_schedule_remove" => {
+                let plugin = arg_string(args, "plugin")?;
+                let id = arg_string(args, "id")?;
+                let key_id = arg_opt_u64(args, "keyId")?;
+                let label = arg_string(args, "label")?;
+                let at = VendorId { plugin, id };
+                let target = match key_id {
+                    Some(key) => Target::Key(at, key),
+                    None => Target::Vendor(at),
+                };
+                ok_snapshot(actor.schedule_remove(target, label)).map(Some)
+            }
+            "vendor_auth_poll_loopback" => {
+                let handle_id = arg_string(args, "handleId")?;
+                let poll: UiLoopbackPoll = actor.vendor_auth_poll_loopback(handle_id);
+                ok_json(&poll).map(Some)
+            }
+            "vendor_auth_cancel_loopback" => {
+                let handle_id = arg_opt_string(args, "handleId")?;
+                actor.vendor_auth_cancel_loopback(handle_id);
+                ok_unit().map(Some)
+            }
+            "ext_schedule_remove" => {
+                let key = arg_string(args, "key")?;
+                let label = arg_string(args, "label")?;
+                let at = ExtId::parse(&key)
+                    .ok_or_else(|| host_t(HostKey::ErrorToolNotFound).to_string())?;
+                ok_snapshot(actor.schedule_remove(Target::Extension(at), label)).map(Some)
+            }
+            "kit_schedule_remove" => {
+                let id = arg_string(args, "id")?;
+                let label = arg_string(args, "label")?;
+                ok_snapshot(actor.schedule_remove(Target::Kit(id), label)).map(Some)
+            }
+            "kit_save" => {
+                let kit: Kit = arg_json(args, "kit")?;
+                ok_snapshot(actor.kit_save(kit)).map(Some)
+            }
+            "ext_give" => {
+                let keys = arg_strings(args, "keys")?;
+                let plugin_id = arg_string(args, "pluginId")?;
+                let on = arg_bool(args, "on")?;
+                ok_snapshot(actor.ext_give(&keys, &plugin_id, on)).map(Some)
+            }
+            "ext_set_lazy" => {
+                let key = arg_string(args, "key")?;
+                let lazy = arg_bool(args, "lazy")?;
+                ok_snapshot(actor.ext_set_lazy(&key, lazy)).map(Some)
+            }
+            "mcp_try" => {
+                let id = arg_string(args, "id")?;
+                ok_snapshot(actor.mcp_try(&id)).map(Some)
+            }
+            "rules_save" => {
+                let content = arg_string(args, "content")?;
+                ok_snapshot(actor.rules_save(content)).map(Some)
+            }
+            "undo_remove" => {
+                let token = arg_string(args, "token")?;
+                ok_snapshot(actor.undo_remove(&token)).map(Some)
+            }
+            "plugin_sync_index" => ok_snapshot(actor.plugin_sync_index()).map(Some),
+            "plugin_look_into" => {
+                let id = arg_string(args, "id")?;
+                ok_snapshot(actor.plugin_look_into(&id)).map(Some)
+            }
+            "plugin_confirm_install" => ok_snapshot(actor.plugin_confirm_install()).map(Some),
+            "plugin_clear_getting" => ok_snapshot(actor.plugin_clear_getting()).map(Some),
+            "clear_error" => ok_snapshot(actor.clear_error()).map(Some),
+            "clear_notice" => ok_snapshot(actor.clear_notice()).map(Some),
+            "usage_load" => {
+                let range = arg_string(args, "range")?;
+                ok_snapshot(actor.usage_load(range)).map(Some)
+            }
+            "usage_clear" => ok_snapshot(actor.usage_clear()).map(Some),
+            "router_save" => {
+                let routes: Vec<UiRoute> = arg_json(args, "routes")?;
+                let default_route = arg_opt_string(args, "defaultRoute")?;
+                ok_snapshot(actor.router_save(routes, default_route)).map(Some)
+            }
+            "router_set_direct_models" => {
+                let models = arg_strings(args, "models")?;
+                let enabled = arg_bool(args, "enabled")?;
+                ok_snapshot(actor.router_set_direct_models(models, enabled)).map(Some)
+            }
+            "plugin_set_enabled" => {
+                let id = arg_string(args, "id")?;
+                let host = arg_string(args, "host")?;
+                let enabled = arg_bool(args, "enabled")?;
+                ok_snapshot(actor.plugin_set_enabled(id, &host, enabled)).map(Some)
+            }
+            "plugin_remove" => {
+                let id = arg_string(args, "id")?;
+                let host = arg_string(args, "host")?;
+                ok_snapshot(actor.plugin_remove(id, &host)).map(Some)
+            }
+            "plugin_apply_updates" => ok_snapshot(actor.plugin_apply_updates()).map(Some),
+            "network_load" => ok_snapshot(actor.network_load()).map(Some),
+            "network_save" => {
+                let default_target = arg_string(args, "defaultTarget")?;
+                let no_proxy = arg_string(args, "noProxy")?;
+                let proxy_url = arg_opt_string(args, "proxyUrl")?;
+                ok_snapshot(actor.network_save(default_target, no_proxy, proxy_url)).map(Some)
+            }
+            "vendor_refresh_models" => {
+                let plugin = arg_string(args, "plugin")?;
+                let id = arg_string(args, "id")?;
+                ok_snapshot(actor.vendor_refresh_models(plugin, id)).map(Some)
+            }
+            "network_test" => {
+                let default_target = arg_opt_string(args, "defaultTarget")?;
+                let no_proxy = arg_opt_string(args, "noProxy")?;
+                let proxy_url = arg_opt_string(args, "proxyUrl")?;
+                ok_snapshot(actor.network_test(default_target, no_proxy, proxy_url)).map(Some)
+            }
+            "prefs_save" => {
+                let appearance_mode = arg_opt_string(args, "appearanceMode")?;
+                let locale = arg_opt_string(args, "locale")?;
+                let close_to_tray = arg_opt_bool(args, "closeToTray")?;
+                let reduce_motion = arg_opt_bool(args, "reduceMotion")?;
+                let hide_accounts = arg_opt_bool(args, "hideAccounts")?;
+                let favorite_models = arg_opt_strings(args, "favoriteModels")?;
+                let hidden_agents = arg_opt_strings(args, "hiddenAgents")?;
+                ok_snapshot(actor.prefs_save(
+                    appearance_mode,
+                    locale,
+                    close_to_tray,
+                    reduce_motion,
+                    hide_accounts,
+                    favorite_models,
+                    hidden_agents,
+                ))
+                .map(Some)
+            }
+            "set_autostart" => {
+                let enabled = arg_bool(args, "enabled")?;
+                ok_snapshot(actor.set_autostart(enabled)).map(Some)
+            }
+            "cli_install" => {
+                let install = arg_bool(args, "install")?;
+                ok_snapshot(actor.cli_install(install)).map(Some)
+            }
+            "workspace_select" => {
+                let target = arg_string(args, "target")?;
+                ok_snapshot(actor.workspace_select(&target)).map(Some)
+            }
+            "workspace_remove" => {
+                let id = arg_string(args, "id")?;
+                ok_snapshot(actor.workspace_remove(id)).map(Some)
+            }
+            "workspace_probe_remote" => {
+                let input = arg_opt_string(args, "input")?;
+                let admin_url = arg_opt_string(args, "adminUrl")?;
+                let admin_key = arg_opt_string(args, "adminKey")?;
+                let snapshot = actor.workspace_probe_remote(input, admin_url, admin_key)?;
+                ok_snapshot(snapshot).map(Some)
+            }
+            "workspace_connect_remote" => {
+                let input = arg_opt_string(args, "input")?;
+                let name = arg_opt_string(args, "name")?;
+                let inference_url = arg_opt_string(args, "inferenceUrl")?;
+                let admin_url = arg_opt_string(args, "adminUrl")?;
+                let admin_key = arg_opt_string(args, "adminKey")?;
+                let api_key = arg_opt_string(args, "apiKey")?;
+                let switch_immediately = arg_bool(args, "switchImmediately")?;
+                let snapshot = actor.workspace_connect_remote(
+                    input,
+                    name,
+                    inference_url,
+                    admin_url,
+                    admin_key,
+                    api_key,
+                    switch_immediately,
+                )?;
+                ok_snapshot(snapshot).map(Some)
+            }
+            "ota_check" => ok_snapshot(actor.ota_check()).map(Some),
+            "ota_set_prefs" => {
+                let channel = arg_opt_string(args, "channel")?;
+                let auto_check = arg_opt_bool(args, "autoCheck")?;
+                let auto_download = arg_opt_bool(args, "autoDownload")?;
+                let auto_apply = arg_opt_bool(args, "autoApply")?;
+                let auto_update_plugins = arg_opt_bool(args, "autoUpdatePlugins")?;
+                let auto_update_skills = arg_opt_bool(args, "autoUpdateSkills")?;
+                ok_snapshot(actor.ota_set_prefs(
+                    channel.as_deref(),
+                    auto_check,
+                    auto_download,
+                    auto_apply,
+                    auto_update_plugins,
+                    auto_update_skills,
+                ))
+                .map(Some)
+            }
+            "ota_download" => {
+                let target = arg_opt_string(args, "target")?;
+                let snapshot = actor.ota_download(target.as_deref())?;
+                ok_snapshot(snapshot).map(Some)
+            }
+            "ota_apply" => {
+                let target = arg_opt_string(args, "target")?;
+                ok_snapshot(actor.ota_apply(target.as_deref())).map(Some)
+            }
+            "install_local_gateway" => ok_snapshot(actor.install_local_gateway()).map(Some),
+            "skills_update_safe" => ok_snapshot(actor.skills_update_safe()).map(Some),
+            "recreate_windows_shortcuts" => {
+                ok_snapshot(actor.recreate_windows_shortcuts()).map(Some)
+            }
+            "sync_action" => {
+                let action = arg_string(args, "action")?;
+                ok_snapshot(actor.sync_action(&action)).map(Some)
+            }
+            "open_logs_dir" => {
+                actor.open_logs_dir();
+                ok_unit().map(Some)
+            }
+            "clear_cache" => ok_snapshot(actor.clear_cache()).map(Some),
+            "close_window" => {
+                let _ = window.close();
+                ok_unit().map(Some)
+            }
+            "open_external_url" => {
+                let url = arg_string(args, "url")?;
+                open_external_url(url).and_then(|_| ok_unit()).map(Some)
+            }
+            #[cfg(debug_assertions)]
+            "verify_write_json" => {
+                let name = arg_string(args, "name")?;
+                let data = arg_json(args, "data")?;
+                verify_write_json(name, data)
+                    .and_then(|_| ok_unit())
+                    .map(Some)
+            }
+            #[cfg(debug_assertions)]
+            "verify_exit" => {
+                let _ = verify_dir()?;
+                actor.flush_pending_removals();
+                window.app_handle().exit(0);
+                ok_unit().map(Some)
+            }
+            _ => Ok(None),
+        }
+    })();
+    match outcome {
+        Ok(body) => body.map(Ok),
+        Err(err) => Some(Err(err)),
     }
-    #[cfg(debug_assertions)]
-    if let Ok(script_path) = std::env::var("ZENPIE_VERIFY_SCRIPT")
-        && !script_path.is_empty()
-        && let Ok(code) = std::fs::read_to_string(&script_path)
-    {
-        let w = window.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            let _ = w.eval(&code);
-        });
+}
+
+#[inline(never)]
+async fn dispatch_async(
+    window: tauri::WebviewWindow,
+    actor: Arc<AppActor>,
+    cmd: String,
+    args: serde_json::Value,
+) -> Result<tauri::ipc::InvokeResponseBody, String> {
+    match cmd.as_str() {
+        "vendor_add_key" => {
+            let plugin = arg_string(&args, "plugin")?;
+            let id = arg_string(&args, "id")?;
+            let key = arg_string(&args, "key")?;
+            actor
+                .vendor_add_key(plugin, id, key)
+                .await
+                .and_then(ok_snapshot)
+        }
+        "vendor_save_address" => {
+            let plugin = arg_string(&args, "plugin")?;
+            let id = arg_string(&args, "id")?;
+            let name = arg_string(&args, "name")?;
+            let address = arg_string(&args, "address")?;
+            let protocol = arg_string(&args, "protocol")?;
+            actor
+                .vendor_save_address(plugin, id, name, address, protocol)
+                .await
+                .and_then(ok_snapshot)
+        }
+        "vendor_add_address" => {
+            let template = arg_string(&args, "template")?;
+            let name = arg_string(&args, "name")?;
+            let address = arg_string(&args, "address")?;
+            let protocol = arg_string(&args, "protocol")?;
+            let key = arg_string(&args, "key")?;
+            let (at, snapshot) = actor
+                .vendor_add_address(template, name, address, protocol, key)
+                .await?;
+            ok_json(&AddAddressResult {
+                plugin: at.plugin,
+                id: at.id,
+                snapshot,
+            })
+        }
+        "vendor_auth_start" => {
+            let plugin = arg_string(&args, "plugin")?;
+            let provider = arg_string(&args, "provider")?;
+            let method = arg_string(&args, "method")?;
+            let start: UiAuthStart = actor.vendor_auth_start(plugin, provider, method).await?;
+            ok_json(&start)
+        }
+        "vendor_auth_finish" => {
+            let plugin = arg_string(&args, "plugin")?;
+            let provider = arg_string(&args, "provider")?;
+            let auth_id = arg_string(&args, "authId")?;
+            let input = arg_string(&args, "input")?;
+            let label = arg_string(&args, "label")?;
+            let host_code_verifier = arg_opt_string(&args, "hostCodeVerifier")?;
+            let redirect_origin = arg_opt_string(&args, "redirectOrigin")?;
+            let result: UiAuthFinishResult = actor
+                .vendor_auth_finish(VendorAuthFinishArgs {
+                    plugin,
+                    provider,
+                    auth_id,
+                    input,
+                    label,
+                    host_code_verifier,
+                    redirect_origin,
+                })
+                .await?;
+            ok_json(&result)
+        }
+        "vendor_auth_finish_local_import" => {
+            let plugin = arg_string(&args, "plugin")?;
+            let provider = arg_string(&args, "provider")?;
+            let auth_id = arg_string(&args, "authId")?;
+            let session_id = arg_string(&args, "sessionId")?;
+            let source_id = arg_string(&args, "sourceId")?;
+            let label = arg_string(&args, "label")?;
+            let result: UiAuthFinishResult = actor
+                .vendor_auth_finish_local_import(
+                    plugin, provider, auth_id, session_id, source_id, label,
+                )
+                .await?;
+            ok_json(&result)
+        }
+        "vendor_auth_grant_and_finish" => {
+            let grant_token = arg_string(&args, "grantToken")?;
+            let result: UiAuthFinishResult =
+                actor.vendor_auth_grant_and_finish(grant_token).await?;
+            ok_json(&result)
+        }
+        "vendor_load_settings" => {
+            let plugin = arg_string(&args, "plugin")?;
+            let settings: UiPluginSettings = actor.vendor_load_settings(plugin).await?;
+            ok_json(&settings)
+        }
+        "vendor_save_settings" => {
+            let plugin = arg_string(&args, "plugin")?;
+            let provider = arg_opt_string(&args, "provider")?;
+            let module = arg_string(&args, "module")?;
+            let values: BTreeMap<String, serde_json::Value> = arg_json(&args, "values")?;
+            let granted_hosts = arg_opt_strings(&args, "grantedHosts")?;
+            actor
+                .vendor_save_settings(plugin, provider, module, values, granted_hosts)
+                .await
+                .and_then(ok_snapshot)
+        }
+        "vendor_test_connection" => {
+            let plugin = arg_string(&args, "plugin")?;
+            let result: UiTestConnectionResult = actor.vendor_test_connection(plugin).await?;
+            ok_json(&result)
+        }
+        "mcp_oauth_start" => {
+            let server_id = arg_string(&args, "serverId")?;
+            let grant_plugin_id = arg_opt_string(&args, "grantPluginId")?;
+            let grant_hosts = arg_opt_strings(&args, "grantHosts")?;
+            let start: UiMcpOAuthStart = actor
+                .mcp_oauth_start(server_id, grant_plugin_id, grant_hosts)
+                .await?;
+            ok_json(&start)
+        }
+        "mcp_oauth_finish" => {
+            let server_id = arg_string(&args, "serverId")?;
+            let auth_id = arg_string(&args, "authId")?;
+            let callback_url = arg_string(&args, "callbackUrl")?;
+            let grant_plugin_id = arg_opt_string(&args, "grantPluginId")?;
+            let grant_hosts = arg_opt_strings(&args, "grantHosts")?;
+            let finish: UiMcpOAuthFinish = actor
+                .mcp_oauth_finish(
+                    server_id,
+                    auth_id,
+                    callback_url,
+                    grant_plugin_id,
+                    grant_hosts,
+                )
+                .await?;
+            ok_json(&finish)
+        }
+        "mcp_oauth_logout" => {
+            let server_id = arg_string(&args, "serverId")?;
+            actor
+                .mcp_oauth_logout(server_id)
+                .await
+                .and_then(ok_snapshot)
+        }
+        "ext_look" => {
+            let text = arg_string(&args, "text")?;
+            let paths: Vec<PathBuf> = arg_json(&args, "paths")?;
+            let look: UiLook = actor.ext_look(&text, paths).await?;
+            ok_json(&look)
+        }
+        "ext_warnings" => {
+            let warnings = actor.ext_warnings().await;
+            ok_json(&warnings)
+        }
+        "ext_notes" => {
+            let notes = actor.ext_notes().await;
+            ok_json(&notes)
+        }
+        "skill_text" => {
+            let id = arg_string(&args, "id")?;
+            let text = actor.skill_text(&id).await;
+            ok_json(&text)
+        }
+        "agent_changes" => {
+            let plugin_id = arg_string(&args, "pluginId")?;
+            let changes: Vec<UiFileChange> = actor.agent_changes(&plugin_id).await?;
+            ok_json(&changes)
+        }
+        "pick" => {
+            let folders = arg_bool(&args, "folders")?;
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            let dialog = window.dialog().file().set_parent(&window);
+            let done = move |chosen: Option<Vec<tauri_plugin_dialog::FilePath>>| {
+                let _ = reply.send(chosen);
+            };
+            if folders {
+                dialog.pick_folders(done);
+            } else {
+                dialog.pick_files(done);
+            }
+            let chosen = answer.await.ok().flatten().unwrap_or_default();
+            let paths: Vec<PathBuf> = chosen
+                .into_iter()
+                .filter_map(|p| p.into_path().ok())
+                .collect();
+            ok_json(&paths)
+        }
+        "ext_add" => {
+            let wanted: Vec<Wanted> = arg_json(&args, "wanted")?;
+            let sure = arg_bool(&args, "sure")?;
+            let added: UiAdded = actor.ext_add(wanted, sure).await?;
+            ok_json(&added)
+        }
+        #[cfg(debug_assertions)]
+        "verify_next" => {
+            let after = arg_u64(&args, "after")?;
+            let command = verify_next(after).await?;
+            ok_json(&command)
+        }
+        #[cfg(debug_assertions)]
+        "verify_capture_png" => {
+            let name = arg_string(&args, "name")?;
+            let path = verify_capture_png(window, name).await?;
+            ok_json(&path)
+        }
+        _ => Err(format!("unknown command: {cmd}")),
     }
-    actor.snapshot()
-}
-
-#[tauri::command]
-fn get_snapshot(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.snapshot()
-}
-
-#[tauri::command]
-fn restart_daemon(actor: State<'_, Arc<AppActor>>) {
-    actor.restart_daemon();
-}
-
-#[tauri::command]
-fn agent_turn(actor: State<'_, Arc<AppActor>>, plugin_id: String, on: bool) -> UiSnapshot {
-    actor.agent_turn(&plugin_id, on)
-}
-
-#[tauri::command]
-fn agent_choose_model(
-    actor: State<'_, Arc<AppActor>>,
-    plugin_id: String,
-    model_id: String,
-) -> UiSnapshot {
-    actor.agent_choose_model(&plugin_id, &model_id)
-}
-
-#[tauri::command]
-fn agent_set_effort(
-    actor: State<'_, Arc<AppActor>>,
-    plugin_id: String,
-    effort: Option<String>,
-) -> UiSnapshot {
-    actor.agent_set_effort(&plugin_id, effort)
-}
-
-#[tauri::command]
-fn agent_update_policy(
-    actor: State<'_, Arc<AppActor>>,
-    plugin_id: String,
-    yolo_mode: Option<bool>,
-    sync_models: Option<bool>,
-    sync_mcp: Option<bool>,
-    sync_skills: Option<bool>,
-    sync_rules: Option<bool>,
-) -> UiSnapshot {
-    actor.agent_update_policy(
-        &plugin_id,
-        yolo_mode,
-        sync_models,
-        sync_mcp,
-        sync_skills,
-        sync_rules,
-    )
-}
-
-#[tauri::command]
-fn vendor_offer_models(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-    id: String,
-    models: Vec<String>,
-    on: bool,
-) -> UiSnapshot {
-    actor.vendor_offer_models(plugin, id, models, on)
-}
-
-#[tauri::command]
-async fn vendor_add_key(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-    id: String,
-    key: String,
-) -> Result<UiSnapshot, String> {
-    actor.vendor_add_key(plugin, id, key).await
-}
-
-#[tauri::command]
-fn vendor_set_strategy(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-    pool: String,
-    strategy: String,
-) -> UiSnapshot {
-    actor.vendor_set_strategy(plugin, pool, strategy)
-}
-
-#[tauri::command]
-async fn vendor_save_address(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-    id: String,
-    name: String,
-    address: String,
-    protocol: String,
-) -> Result<UiSnapshot, String> {
-    actor
-        .vendor_save_address(plugin, id, name, address, protocol)
-        .await
-}
-
-#[tauri::command]
-async fn vendor_add_address(
-    actor: State<'_, Arc<AppActor>>,
-    template: String,
-    name: String,
-    address: String,
-    protocol: String,
-    key: String,
-) -> Result<AddAddressResult, String> {
-    let (at, snapshot) = actor
-        .vendor_add_address(template, name, address, protocol, key)
-        .await?;
-    Ok(AddAddressResult {
-        plugin: at.plugin,
-        id: at.id,
-        snapshot,
-    })
-}
-
-#[tauri::command]
-fn vendor_schedule_remove(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-    id: String,
-    key_id: Option<u64>,
-    label: String,
-) -> UiSnapshot {
-    let at = VendorId { plugin, id };
-    let target = match key_id {
-        Some(key) => Target::Key(at, key),
-        None => Target::Vendor(at),
-    };
-    actor.schedule_remove(target, label)
-}
-
-#[tauri::command]
-async fn vendor_auth_start(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-    provider: String,
-    method: String,
-) -> Result<UiAuthStart, String> {
-    actor.vendor_auth_start(plugin, provider, method).await
-}
-
-#[tauri::command]
-fn vendor_auth_poll_loopback(actor: State<'_, Arc<AppActor>>, handle_id: String) -> UiLoopbackPoll {
-    actor.vendor_auth_poll_loopback(handle_id)
-}
-
-#[tauri::command]
-fn vendor_auth_cancel_loopback(actor: State<'_, Arc<AppActor>>, handle_id: Option<String>) {
-    actor.vendor_auth_cancel_loopback(handle_id);
-}
-
-#[tauri::command]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri IPC 命令参数由前端平铺字段直接反序列化"
-)]
-async fn vendor_auth_finish(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-    provider: String,
-    auth_id: String,
-    input: String,
-    label: String,
-    host_code_verifier: Option<String>,
-    redirect_origin: Option<String>,
-) -> Result<UiAuthFinishResult, String> {
-    actor
-        .vendor_auth_finish(VendorAuthFinishArgs {
-            plugin,
-            provider,
-            auth_id,
-            input,
-            label,
-            host_code_verifier,
-            redirect_origin,
-        })
-        .await
-}
-
-#[tauri::command]
-async fn vendor_auth_finish_local_import(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-    provider: String,
-    auth_id: String,
-    session_id: String,
-    source_id: String,
-    label: String,
-) -> Result<UiAuthFinishResult, String> {
-    actor
-        .vendor_auth_finish_local_import(plugin, provider, auth_id, session_id, source_id, label)
-        .await
-}
-
-#[tauri::command]
-async fn vendor_auth_grant_and_finish(
-    actor: State<'_, Arc<AppActor>>,
-    grant_token: String,
-) -> Result<UiAuthFinishResult, String> {
-    actor.vendor_auth_grant_and_finish(grant_token).await
-}
-
-#[tauri::command]
-async fn vendor_load_settings(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-) -> Result<UiPluginSettings, String> {
-    actor.vendor_load_settings(plugin).await
-}
-
-#[tauri::command]
-async fn vendor_save_settings(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-    provider: Option<String>,
-    module: String,
-    values: BTreeMap<String, serde_json::Value>,
-    granted_hosts: Option<Vec<String>>,
-) -> Result<UiSnapshot, String> {
-    actor
-        .vendor_save_settings(plugin, provider, module, values, granted_hosts)
-        .await
-}
-
-#[tauri::command]
-async fn vendor_test_connection(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-) -> Result<UiTestConnectionResult, String> {
-    actor.vendor_test_connection(plugin).await
-}
-
-#[tauri::command]
-fn ext_schedule_remove(
-    actor: State<'_, Arc<AppActor>>,
-    key: String,
-    label: String,
-) -> Result<UiSnapshot, String> {
-    let at = ExtId::parse(&key).ok_or_else(|| host_t(HostKey::ErrorToolNotFound).to_string())?;
-    Ok(actor.schedule_remove(Target::Extension(at), label))
-}
-
-#[tauri::command]
-fn kit_schedule_remove(actor: State<'_, Arc<AppActor>>, id: String, label: String) -> UiSnapshot {
-    actor.schedule_remove(Target::Kit(id), label)
-}
-
-#[tauri::command]
-fn kit_save(actor: State<'_, Arc<AppActor>>, kit: Kit) -> UiSnapshot {
-    actor.kit_save(kit)
-}
-
-#[tauri::command]
-fn ext_give(
-    actor: State<'_, Arc<AppActor>>,
-    keys: Vec<String>,
-    plugin_id: String,
-    on: bool,
-) -> UiSnapshot {
-    actor.ext_give(&keys, &plugin_id, on)
-}
-
-#[tauri::command]
-fn ext_set_lazy(actor: State<'_, Arc<AppActor>>, key: String, lazy: bool) -> UiSnapshot {
-    actor.ext_set_lazy(&key, lazy)
-}
-
-#[tauri::command]
-fn mcp_try(actor: State<'_, Arc<AppActor>>, id: String) -> UiSnapshot {
-    actor.mcp_try(&id)
-}
-
-#[tauri::command]
-async fn mcp_oauth_start(
-    actor: State<'_, Arc<AppActor>>,
-    server_id: String,
-    grant_plugin_id: Option<String>,
-    grant_hosts: Option<Vec<String>>,
-) -> Result<UiMcpOAuthStart, String> {
-    actor
-        .mcp_oauth_start(server_id, grant_plugin_id, grant_hosts)
-        .await
-}
-
-#[tauri::command]
-async fn mcp_oauth_finish(
-    actor: State<'_, Arc<AppActor>>,
-    server_id: String,
-    auth_id: String,
-    callback_url: String,
-    grant_plugin_id: Option<String>,
-    grant_hosts: Option<Vec<String>>,
-) -> Result<UiMcpOAuthFinish, String> {
-    actor
-        .mcp_oauth_finish(
-            server_id,
-            auth_id,
-            callback_url,
-            grant_plugin_id,
-            grant_hosts,
-        )
-        .await
-}
-
-#[tauri::command]
-async fn mcp_oauth_logout(
-    actor: State<'_, Arc<AppActor>>,
-    server_id: String,
-) -> Result<UiSnapshot, String> {
-    actor.mcp_oauth_logout(server_id).await
-}
-
-#[tauri::command]
-fn rules_save(actor: State<'_, Arc<AppActor>>, content: String) -> UiSnapshot {
-    actor.rules_save(content)
-}
-
-#[tauri::command]
-async fn ext_look(
-    actor: State<'_, Arc<AppActor>>,
-    text: String,
-    paths: Vec<PathBuf>,
-) -> Result<UiLook, String> {
-    actor.ext_look(&text, paths).await
-}
-
-#[tauri::command]
-async fn ext_warnings(
-    actor: State<'_, Arc<AppActor>>,
-) -> Result<BTreeMap<usize, Vec<String>>, String> {
-    Ok(actor.ext_warnings().await)
-}
-
-#[tauri::command]
-async fn ext_notes(actor: State<'_, Arc<AppActor>>) -> Result<BTreeMap<usize, String>, String> {
-    Ok(actor.ext_notes().await)
-}
-
-#[tauri::command]
-async fn skill_text(actor: State<'_, Arc<AppActor>>, id: String) -> Result<Option<String>, String> {
-    Ok(actor.skill_text(&id).await)
-}
-
-#[tauri::command]
-async fn agent_changes(
-    actor: State<'_, Arc<AppActor>>,
-    plugin_id: String,
-) -> Result<Vec<UiFileChange>, String> {
-    actor.agent_changes(&plugin_id).await
-}
-
-/// Let the operator choose files or folders. Empty when they chose none.
-#[tauri::command]
-async fn pick(window: tauri::WebviewWindow, folders: bool) -> Vec<PathBuf> {
-    let (reply, answer) = tokio::sync::oneshot::channel();
-    let dialog = window.dialog().file().set_parent(&window);
-    let done = move |chosen: Option<Vec<tauri_plugin_dialog::FilePath>>| {
-        let _ = reply.send(chosen);
-    };
-    if folders {
-        dialog.pick_folders(done);
-    } else {
-        dialog.pick_files(done);
-    }
-    let chosen = answer.await.ok().flatten().unwrap_or_default();
-    chosen
-        .into_iter()
-        .filter_map(|p| p.into_path().ok())
-        .collect()
-}
-
-#[tauri::command]
-async fn ext_add(
-    actor: State<'_, Arc<AppActor>>,
-    wanted: Vec<Wanted>,
-    sure: bool,
-) -> Result<UiAdded, String> {
-    actor.ext_add(wanted, sure).await
-}
-
-#[tauri::command]
-fn undo_remove(actor: State<'_, Arc<AppActor>>, token: String) -> UiSnapshot {
-    actor.undo_remove(&token)
-}
-
-#[tauri::command]
-fn plugin_sync_index(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.plugin_sync_index()
-}
-
-#[tauri::command]
-fn plugin_look_into(actor: State<'_, Arc<AppActor>>, id: String) -> UiSnapshot {
-    actor.plugin_look_into(&id)
-}
-
-#[tauri::command]
-fn plugin_confirm_install(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.plugin_confirm_install()
-}
-
-#[tauri::command]
-fn plugin_clear_getting(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.plugin_clear_getting()
-}
-
-#[tauri::command]
-fn clear_error(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.clear_error()
-}
-
-#[tauri::command]
-fn clear_notice(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.clear_notice()
-}
-
-#[tauri::command]
-fn usage_load(actor: State<'_, Arc<AppActor>>, range: String) -> UiSnapshot {
-    actor.usage_load(range)
-}
-
-#[tauri::command]
-fn usage_clear(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.usage_clear()
-}
-
-#[tauri::command]
-fn router_save(
-    actor: State<'_, Arc<AppActor>>,
-    routes: Vec<UiRoute>,
-    default_route: Option<String>,
-) -> UiSnapshot {
-    actor.router_save(routes, default_route)
-}
-
-#[tauri::command]
-fn router_set_direct_models(
-    actor: State<'_, Arc<AppActor>>,
-    models: Vec<String>,
-    enabled: bool,
-) -> UiSnapshot {
-    actor.router_set_direct_models(models, enabled)
-}
-
-#[tauri::command]
-fn plugin_set_enabled(
-    actor: State<'_, Arc<AppActor>>,
-    id: String,
-    host: String,
-    enabled: bool,
-) -> UiSnapshot {
-    actor.plugin_set_enabled(id, &host, enabled)
-}
-
-#[tauri::command]
-fn plugin_remove(actor: State<'_, Arc<AppActor>>, id: String, host: String) -> UiSnapshot {
-    actor.plugin_remove(id, &host)
-}
-
-#[tauri::command]
-fn plugin_apply_updates(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.plugin_apply_updates()
-}
-
-#[tauri::command]
-fn network_load(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.network_load()
-}
-
-#[tauri::command]
-fn network_save(
-    actor: State<'_, Arc<AppActor>>,
-    default_target: String,
-    no_proxy: String,
-    proxy_url: Option<String>,
-) -> UiSnapshot {
-    actor.network_save(default_target, no_proxy, proxy_url)
-}
-
-#[tauri::command]
-fn vendor_refresh_models(
-    actor: State<'_, Arc<AppActor>>,
-    plugin: String,
-    id: String,
-) -> UiSnapshot {
-    actor.vendor_refresh_models(plugin, id)
-}
-
-#[tauri::command]
-fn network_test(
-    actor: State<'_, Arc<AppActor>>,
-    default_target: Option<String>,
-    no_proxy: Option<String>,
-    proxy_url: Option<String>,
-) -> UiSnapshot {
-    actor.network_test(default_target, no_proxy, proxy_url)
-}
-
-#[tauri::command]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri command parameter names map directly to frontend IPC payload keys"
-)]
-fn prefs_save(
-    actor: State<'_, Arc<AppActor>>,
-    appearance_mode: Option<String>,
-    locale: Option<String>,
-    close_to_tray: Option<bool>,
-    reduce_motion: Option<bool>,
-    hide_accounts: Option<bool>,
-    favorite_models: Option<Vec<String>>,
-    hidden_agents: Option<Vec<String>>,
-) -> UiSnapshot {
-    actor.prefs_save(
-        appearance_mode,
-        locale,
-        close_to_tray,
-        reduce_motion,
-        hide_accounts,
-        favorite_models,
-        hidden_agents,
-    )
-}
-
-#[tauri::command]
-fn set_autostart(actor: State<'_, Arc<AppActor>>, enabled: bool) -> UiSnapshot {
-    actor.set_autostart(enabled)
-}
-
-#[tauri::command]
-fn cli_install(actor: State<'_, Arc<AppActor>>, install: bool) -> UiSnapshot {
-    actor.cli_install(install)
-}
-
-#[tauri::command]
-fn workspace_select(actor: State<'_, Arc<AppActor>>, target: String) -> UiSnapshot {
-    actor.workspace_select(&target)
-}
-
-#[tauri::command]
-fn workspace_remove(actor: State<'_, Arc<AppActor>>, id: String) -> UiSnapshot {
-    actor.workspace_remove(id)
-}
-
-#[tauri::command]
-fn workspace_probe_remote(
-    actor: State<'_, Arc<AppActor>>,
-    input: Option<String>,
-    admin_url: Option<String>,
-    admin_key: Option<String>,
-) -> Result<UiSnapshot, String> {
-    actor.workspace_probe_remote(input, admin_url, admin_key)
-}
-
-#[tauri::command]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri IPC 命令参数由前端平铺字段直接反序列化"
-)]
-fn workspace_connect_remote(
-    actor: State<'_, Arc<AppActor>>,
-    input: Option<String>,
-    name: Option<String>,
-    inference_url: Option<String>,
-    admin_url: Option<String>,
-    admin_key: Option<String>,
-    api_key: Option<String>,
-    switch_immediately: bool,
-) -> Result<UiSnapshot, String> {
-    actor.workspace_connect_remote(
-        input,
-        name,
-        inference_url,
-        admin_url,
-        admin_key,
-        api_key,
-        switch_immediately,
-    )
-}
-
-#[tauri::command]
-fn ota_check(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.ota_check()
-}
-
-#[tauri::command]
-fn ota_set_prefs(
-    actor: State<'_, Arc<AppActor>>,
-    channel: Option<String>,
-    auto_check: Option<bool>,
-    auto_download: Option<bool>,
-    auto_apply: Option<bool>,
-    auto_update_plugins: Option<bool>,
-    auto_update_skills: Option<bool>,
-) -> UiSnapshot {
-    actor.ota_set_prefs(
-        channel.as_deref(),
-        auto_check,
-        auto_download,
-        auto_apply,
-        auto_update_plugins,
-        auto_update_skills,
-    )
-}
-
-#[tauri::command]
-fn ota_download(
-    actor: State<'_, Arc<AppActor>>,
-    target: Option<String>,
-) -> Result<UiSnapshot, String> {
-    actor.ota_download(target.as_deref())
-}
-
-#[tauri::command]
-fn ota_apply(actor: State<'_, Arc<AppActor>>, target: Option<String>) -> UiSnapshot {
-    actor.ota_apply(target.as_deref())
-}
-
-#[tauri::command]
-fn install_local_gateway(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.install_local_gateway()
-}
-
-#[tauri::command]
-fn skills_update_safe(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.skills_update_safe()
-}
-
-#[tauri::command]
-fn recreate_windows_shortcuts(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.recreate_windows_shortcuts()
-}
-
-#[tauri::command]
-fn sync_action(actor: State<'_, Arc<AppActor>>, action: String) -> UiSnapshot {
-    actor.sync_action(&action)
-}
-
-#[tauri::command]
-fn open_logs_dir(actor: State<'_, Arc<AppActor>>) {
-    actor.open_logs_dir();
-}
-
-#[tauri::command]
-fn clear_cache(actor: State<'_, Arc<AppActor>>) -> UiSnapshot {
-    actor.clear_cache()
 }
 
 fn validate_external_url(url: &str) -> Result<String, String> {
@@ -771,12 +736,6 @@ fn open_url_windows(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn close_window(window: tauri::WebviewWindow) {
-    let _ = window.close();
-}
-
-#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let validated = validate_external_url(&url)?;
     #[cfg(target_os = "macos")]
@@ -852,7 +811,6 @@ fn safe_verify_file(name: &str) -> Result<std::path::PathBuf, String> {
 }
 
 #[cfg(debug_assertions)]
-#[tauri::command]
 fn verify_write_json(name: String, data: serde_json::Value) -> Result<(), String> {
     let path = safe_verify_file(&name)?;
     let bytes = serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?;
@@ -861,7 +819,6 @@ fn verify_write_json(name: String, data: serde_json::Value) -> Result<(), String
 
 /// The next instruction of a scenario script: the first `drive-cmd.json` numbered above `after`.
 #[cfg(debug_assertions)]
-#[tauri::command]
 async fn verify_next(after: u64) -> Result<serde_json::Value, String> {
     let path = safe_verify_file("drive-cmd.json")?;
     loop {
@@ -877,20 +834,11 @@ async fn verify_next(after: u64) -> Result<serde_json::Value, String> {
 }
 
 #[cfg(debug_assertions)]
-#[tauri::command]
-fn verify_exit(app: tauri::AppHandle, actor: State<'_, Arc<AppActor>>) -> Result<(), String> {
-    let _ = verify_dir()?;
-    actor.flush_pending_removals();
-    app.exit(0);
-    Ok(())
-}
-
 #[cfg(all(debug_assertions, target_os = "macos"))]
 #[expect(
     unsafe_code,
     reason = "macOS 验证截图调用 WKWebView::takeSnapshotWithConfiguration 获取 GPU 合成后的真实 PNG，无需录屏权限"
 )]
-#[tauri::command]
 async fn verify_capture_png(window: tauri::WebviewWindow, name: String) -> Result<String, String> {
     use block2::RcBlock;
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
@@ -948,7 +896,6 @@ async fn verify_capture_png(window: tauri::WebviewWindow, name: String) -> Resul
 }
 
 #[cfg(all(debug_assertions, not(target_os = "macos")))]
-#[tauri::command]
 async fn verify_capture_png(
     _window: tauri::WebviewWindow,
     _name: String,
@@ -1028,104 +975,12 @@ pub fn run_window(options: crate::GuiStartOptions) {
         crate::host::process_link::ensure_tray_running(&dirs.runtime, options.home.as_deref());
     }
 
-    macro_rules! register_handlers {
-        ($($extra:path),* $(,)?) => {
-            tauri::generate_handler![
-                ui_ready,
-                get_snapshot,
-                restart_daemon,
-                agent_turn,
-                agent_choose_model,
-                agent_set_effort,
-                agent_update_policy,
-                vendor_offer_models,
-                vendor_add_key,
-                vendor_set_strategy,
-                vendor_save_address,
-                vendor_add_address,
-                vendor_schedule_remove,
-                vendor_auth_start,
-                vendor_auth_poll_loopback,
-                vendor_auth_cancel_loopback,
-                vendor_auth_finish,
-                vendor_auth_finish_local_import,
-                vendor_auth_grant_and_finish,
-                vendor_load_settings,
-                vendor_save_settings,
-                vendor_test_connection,
-                vendor_refresh_models,
-                undo_remove,
-                ext_give,
-                ext_set_lazy,
-                ext_look,
-                ext_warnings,
-                ext_notes,
-                ext_add,
-                skill_text,
-                agent_changes,
-                pick,
-                ext_schedule_remove,
-                mcp_try,
-                mcp_oauth_start,
-                mcp_oauth_finish,
-                mcp_oauth_logout,
-                rules_save,
-                kit_save,
-                kit_schedule_remove,
-                plugin_sync_index,
-                plugin_look_into,
-                plugin_confirm_install,
-                plugin_clear_getting,
-                clear_error,
-                clear_notice,
-                usage_load,
-                usage_clear,
-                router_save,
-                router_set_direct_models,
-                plugin_set_enabled,
-                plugin_remove,
-                plugin_apply_updates,
-                network_load,
-                network_save,
-                network_test,
-                prefs_save,
-                set_autostart,
-                cli_install,
-                workspace_select,
-                workspace_remove,
-                workspace_probe_remote,
-                workspace_connect_remote,
-                ota_check,
-                ota_set_prefs,
-                ota_download,
-                ota_apply,
-                install_local_gateway,
-                skills_update_safe,
-                recreate_windows_shortcuts,
-                sync_action,
-                open_logs_dir,
-                clear_cache,
-                close_window,
-                open_external_url,
-                $($extra),*
-            ]
-        };
-    }
-
-    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![dispatch]);
 
     #[cfg(target_os = "macos")]
     let builder = builder.menu(crate::native_menu::build_current);
-
-    #[cfg(debug_assertions)]
-    let builder = builder.invoke_handler(register_handlers!(
-        verify_capture_png,
-        verify_write_json,
-        verify_next,
-        verify_exit,
-    ));
-    #[cfg(not(debug_assertions))]
-    let builder = builder.invoke_handler(register_handlers!());
 
     let home_opt = options.home.clone();
     let session_opts = options.session.clone();

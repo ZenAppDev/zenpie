@@ -1,8 +1,9 @@
 mod snapshot;
 mod worker;
 
+use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use zenpie_api::RequestTrace;
@@ -535,24 +536,54 @@ impl TrayStore {
         self.revision.load(Ordering::Acquire)
     }
 
-    pub fn read<R>(&self, inspect: impl FnOnce(&TraySnapshot) -> R) -> R {
-        match self.inner.read() {
-            Ok(guard) => inspect(&guard),
-            Err(poisoned) => inspect(&poisoned.into_inner()),
-        }
+    pub fn read(&self) -> TrayRead<'_> {
+        TrayRead(self.inner.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub fn snapshot(&self) -> TraySnapshot {
-        self.read(Clone::clone)
+        TraySnapshot::clone(&self.read())
     }
 
-    pub fn update(&self, mutate: impl FnOnce(&mut TraySnapshot)) -> u64 {
-        if let Ok(mut guard) = self.inner.write() {
-            mutate(&mut guard);
+    pub fn edit(&self) -> TrayEdit<'_> {
+        TrayEdit {
+            guard: self.inner.write().unwrap_or_else(PoisonError::into_inner),
+            revision: &self.revision,
         }
-        self.revision
-            .fetch_add(1, Ordering::AcqRel)
-            .saturating_add(1)
+    }
+}
+
+pub struct TrayRead<'a>(RwLockReadGuard<'a, TraySnapshot>);
+
+impl Deref for TrayRead<'_> {
+    type Target = TraySnapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+pub struct TrayEdit<'a> {
+    guard: RwLockWriteGuard<'a, TraySnapshot>,
+    revision: &'a AtomicU64,
+}
+
+impl Deref for TrayEdit<'_> {
+    type Target = TraySnapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl DerefMut for TrayEdit<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+impl Drop for TrayEdit<'_> {
+    fn drop(&mut self) {
+        self.revision.fetch_add(1, Ordering::AcqRel);
     }
 }
 

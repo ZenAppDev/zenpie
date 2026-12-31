@@ -1,6 +1,6 @@
 use std::fmt;
 
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_x::json::Value;
 
 use super::Capability;
@@ -8,13 +8,13 @@ use crate::i18n::{HostKey, host_f, host_t};
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct ParsedMcpSecret {
-    #[deser(default = default_secret_kind())]
+    #[serde(default = "default_secret_kind")]
     pub kind: String,
-    #[deser(default)]
+    #[serde(default)]
     pub name: String,
-    #[deser(default)]
+    #[serde(default)]
     pub bearer: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub value: String,
 }
 
@@ -40,19 +40,19 @@ fn trimmed_opt(s: &str) -> Option<&str> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ParsedMcpServerItem {
-    #[deser(default)]
+    #[serde(default)]
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub transport: String,
-    #[deser(default)]
+    #[serde(default)]
     pub url: String,
-    #[deser(default)]
+    #[serde(default)]
     pub command: String,
-    #[deser(default)]
+    #[serde(default)]
     pub args: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub secrets: Vec<ParsedMcpSecret>,
 }
 
@@ -78,18 +78,18 @@ impl ParsedMcpServerItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ParsedMcpImportResponse {
-    #[deser(default)]
+    #[serde(default)]
     pub scrubbed_text: String,
-    #[deser(default)]
+    #[serde(default)]
     pub had_inline_secrets: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub servers: Vec<ParsedMcpServerItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ParsedSkillImportResponse {
     pub repository: String,
-    #[deser(default)]
+    #[serde(default)]
     pub skill: Option<String>,
 }
 

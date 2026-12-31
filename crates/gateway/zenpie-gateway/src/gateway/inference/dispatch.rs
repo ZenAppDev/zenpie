@@ -78,9 +78,9 @@ pub(super) async fn proxy(
     .await
 }
 
-#[derive(deser::Deserialize)]
+#[derive(serde::Deserialize)]
 struct InboundEnvelope<'a> {
-    #[deser(default, as = Option<deser::adapters::Borrowed>)]
+    #[serde(default, borrow)]
     model: Option<std::borrow::Cow<'a, str>>,
 }
 

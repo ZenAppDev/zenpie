@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod auto;
 pub mod driver;
+mod http;
 pub mod locks;
 mod reconcile;
 pub mod replace;
@@ -13,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 pub use auto::{
     DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, MAX_AUTO_APPLY_FAILURES, UPDATE_PREFS_FILE,
@@ -225,7 +226,7 @@ impl fmt::Display for SemVer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[deser(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 pub enum UpdateChannel {
     #[default]
     Stable,
@@ -239,7 +240,7 @@ impl UpdateChannel {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 pub enum AssetFamily {
     Gateway,
     Gui,
@@ -450,10 +451,10 @@ pub struct ReleaseOffer {
     pub download_url: String,
     pub checksum_url: String,
     pub notes_url: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
     pub is_zip: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub is_prerelease: bool,
 }
 
@@ -476,15 +477,15 @@ pub struct PendingManifest {
     pub version: String,
     pub family: AssetFamily,
     pub entries: Vec<PendingBinary>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_bundle: Option<PendingAppBundle>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relaunch_target: Option<PathBuf>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relaunch_args: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_url: Option<String>,
 }
 
@@ -519,7 +520,7 @@ pub enum PendingUpdate {
     None,
 }
 
-pub type HttpClient = crate::http::Client;
+pub type HttpClient = self::http::OtaHttpClient;
 
 pub fn http_client() -> Result<HttpClient, OtaError> {
     http_client_with_extra_roots(&[])
@@ -541,20 +542,17 @@ pub fn http_client_with_network_config(
         .map(|p| fs::read(p).map_err(|e| io_path(p, e)))
         .collect::<Result<Vec<_>, _>>()?;
     let slices: Vec<&[u8]> = extra_pems.iter().map(Vec::as_slice).collect();
-    let tls = crate::tls::client_config_with_options(true, true, &slices, false)
+    let tls = crate::tls::client_config(crate::tls::RootPolicy::System, &slices, false)
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    let builder = crate::http::Client::builder()
-        .use_preconfigured_tls(tls)
-        .connect_timeout(Duration::from_secs(10))
-        .pool_idle_timeout(Duration::from_secs(30))
-        .pool_max_idle_per_host(2)
-        .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")));
     let resolved = network_cfg.resolve_for_scope(crate::proxy::ProxyScope::OtaUpdate);
-    let (builder, _) = crate::proxy::try_apply_proxy_to_http(builder, &resolved)
+    crate::proxy::validate_resolved_proxy(&resolved)
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    builder
-        .build()
-        .map_err(|e| OtaError::Http(brief(&e.to_string())))
+    Ok(HttpClient::new(
+        tls,
+        Some(resolved),
+        Duration::from_secs(10),
+        format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")),
+    ))
 }
 
 pub(crate) fn brief(msg: &str) -> String {
@@ -571,15 +569,15 @@ pub(crate) fn brief(msg: &str) -> String {
 #[derive(Debug, Clone, Deserialize)]
 struct GithubRelease {
     tag_name: String,
-    #[deser(default)]
+    #[serde(default)]
     draft: bool,
-    #[deser(default)]
+    #[serde(default)]
     prerelease: bool,
-    #[deser(default)]
+    #[serde(default)]
     html_url: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     body: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     assets: Vec<GithubAsset>,
 }
 
@@ -623,17 +621,17 @@ pub fn validate_download_url(
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct OtaLatestCache {
-    #[deser(default)]
+    #[serde(default)]
     schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     channel: UpdateChannel,
-    #[deser(default)]
+    #[serde(default)]
     etag: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     fetched_at: u64,
-    #[deser(default)]
+    #[serde(default)]
     body: String,
-    #[deser(default)]
+    #[serde(default)]
     not_found: bool,
 }
 
@@ -731,50 +729,53 @@ fn parse_current_semver(cfg: &OtaConfig) -> Result<SemVer, OtaError> {
         .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))
 }
 
-fn releases_request(client: &crate::http::Client, cfg: &OtaConfig) -> crate::http::RequestBuilder {
-    let url = format!(
+fn releases_url(cfg: &OtaConfig) -> String {
+    format!(
         "{}/releases?per_page=20",
         cfg.api_base.trim_end_matches('/')
-    );
-    client
-        .get(&url)
-        .header("accept", "application/vnd.github+json")
-        .timeout(DOWNLOAD_IDLE_TIMEOUT)
+    )
 }
 
 const MAX_RELEASES_API_BYTES: usize = 4 * 1024 * 1024;
 const MAX_HTTP_ERROR_BYTES: usize = 16 * 1024;
 
-async fn read_http_error(resp: crate::http::Response, status: u16) -> OtaError {
-    let bytes = crate::http::read_bounded_prefix(resp, MAX_HTTP_ERROR_BYTES).await;
+async fn read_http_error(resp: self::http::OtaResponse, status: u16) -> OtaError {
+    let bytes = resp
+        .read_bounded_prefix(MAX_HTTP_ERROR_BYTES, DOWNLOAD_IDLE_TIMEOUT)
+        .await;
     let body = String::from_utf8_lossy(&bytes);
     OtaError::Http(brief(&format!("HTTP {status} {body}")))
 }
 
 pub async fn check_latest(
-    client: &crate::http::Client,
+    client: &HttpClient,
     cfg: &OtaConfig,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
     let current = parse_current_semver(cfg)?;
-    let resp = releases_request(client, cfg)
-        .send()
+    let resp = client
+        .get(
+            &releases_url(cfg),
+            &[("accept", "application/vnd.github+json")],
+            Some(DOWNLOAD_IDLE_TIMEOUT),
+        )
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    let status = resp.status().as_u16();
+    let status = resp.status();
     if status == 404 {
         return Ok(None);
     }
     if !(200..300).contains(&status) {
         return Err(read_http_error(resp, status).await);
     }
-    let body = crate::http::read_bounded_bytes(resp, MAX_RELEASES_API_BYTES)
+    let body = resp
+        .read_bounded_bytes(MAX_RELEASES_API_BYTES, DOWNLOAD_IDLE_TIMEOUT)
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
     parse_release_list_offer(&body, cfg, &current)
 }
 
 pub async fn check_latest_cached(
-    client: &crate::http::Client,
+    client: &HttpClient,
     cfg: &OtaConfig,
     cache_path: &Path,
     force: bool,
@@ -791,19 +792,26 @@ pub async fn check_latest_cached(
     if !force && has_cached && now.saturating_sub(cache.fetched_at) < OTA_CACHE_FRESH_TTL_SECS {
         return parse_cached_offer(&cache, cfg, &current);
     }
-    let mut req = releases_request(client, cfg);
+    let mut request_headers: Vec<(&str, &str)> = vec![("accept", "application/vnd.github+json")];
     if has_cached
         && !cache.body.is_empty()
         && let Some(etag) = cache.etag.as_deref()
     {
-        req = req.header("if-none-match", etag);
+        request_headers.push(("if-none-match", etag));
     }
-    let resp = match req.send().await {
+    let resp = match client
+        .get(
+            &releases_url(cfg),
+            &request_headers,
+            Some(DOWNLOAD_IDLE_TIMEOUT),
+        )
+        .await
+    {
         Ok(r) => r,
         Err(_) if !force && has_cached => return parse_cached_offer(&cache, cfg, &current),
         Err(e) => return Err(OtaError::Http(brief(&e.to_string()))),
     };
-    let status = resp.status().as_u16();
+    let status = resp.status();
     cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
     cache.channel = cfg.channel;
     cache.fetched_at = now;
@@ -825,12 +833,9 @@ pub async fn check_latest_cached(
             Err(read_http_error(resp, status).await)
         };
     }
-    let etag = resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let body = crate::http::read_bounded_bytes(resp, MAX_RELEASES_API_BYTES)
+    let etag = resp.header("etag").map(str::to_string);
+    let body = resp
+        .read_bounded_bytes(MAX_RELEASES_API_BYTES, DOWNLOAD_IDLE_TIMEOUT)
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
     let offer = parse_release_list_offer(&body, cfg, &current)?;
@@ -863,12 +868,13 @@ mod bounded_ota_tests {
                 let _ = sock.write_all(hdr.as_bytes()).await;
             }
         });
-        let tls = crate::tls::client_config_with_options(false, false, &[], false).expect("tls");
-        let client = crate::http::Client::builder()
-            .use_preconfigured_tls(tls)
-            .no_proxy()
-            .build()
-            .expect("client");
+        let tls = crate::tls::shared_client_config(crate::tls::RootPolicy::Empty).expect("tls");
+        let client = HttpClient::new(
+            tls,
+            Some(crate::proxy::ResolvedProxy::direct()),
+            Duration::from_secs(10),
+            "zenpie-ota-test".into(),
+        );
         let mut cfg = OtaConfig::official(AssetFamily::Gateway, "0.3.0");
         cfg.api_base = format!("http://{addr}");
         cfg.download_base = format!("http://{addr}");

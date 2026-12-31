@@ -1,40 +1,40 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_x::json::Value;
 
 use super::normalize_protocol;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct JsonMatchRule {
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) when: Vec<(String, Vec<String>)>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) each_at: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) item_when: Vec<(String, Vec<String>)>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) any_non_empty_str: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) any_non_null: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) any_non_empty_array: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) any_bool_true: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) any_bool_not_true: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) always: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct PhaseRulesSpec {
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) thinking_rules: Vec<JsonMatchRule>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) tool_calling_rules: Vec<JsonMatchRule>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) answering_rules: Vec<JsonMatchRule>,
 }
 
@@ -48,35 +48,35 @@ impl PhaseRulesSpec {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct FinishReasonRule {
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) when: Vec<(String, Vec<String>)>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) each_at: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) paths: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) only_if_unset: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct ErrorMessageRule {
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) when: Vec<(String, Vec<String>)>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) require_pointer: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[deser(untagged)]
+#[serde(untagged)]
 pub(crate) enum TokenExpr {
     Pointer(String),
     Sum { sum: Vec<String> },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum MergeMode {
     #[default]
     Max,
@@ -85,7 +85,7 @@ pub(crate) enum MergeMode {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum InputNormalization {
     #[default]
     Direct,
@@ -95,57 +95,57 @@ pub(crate) enum InputNormalization {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct UsageSpec {
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) roots: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) merge: MergeMode,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) input_tokens: Vec<TokenExpr>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) output_tokens: Vec<TokenExpr>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) reasoning_tokens: Vec<TokenExpr>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) cache_read_tokens: Vec<TokenExpr>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) cache_write_tokens: Vec<TokenExpr>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) cache_write_1h_tokens: Vec<TokenExpr>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) total_tokens: Vec<TokenExpr>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) input_normalization: InputNormalization,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) total_tokens_fallback: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct ToolCallRule {
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) when: Vec<(String, Vec<String>)>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) each_at: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) object_paths: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) type_pointer: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) allowed_types: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) kind_map: BTreeMap<String, String>,
-    #[deser(default = default_function_kind())]
+    #[serde(default = "default_function_kind")]
     pub(crate) default_kind: String,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) name_paths: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) dedup_group: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) dedup_paths: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) root_dedup_paths: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) include_outer_pos: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) dedup_fallback_pos: bool,
 }
 
@@ -154,74 +154,74 @@ fn default_function_kind() -> String {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[deser(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum WebSearchRule {
     UsageU64 {
         usage_pointer: String,
     },
     DistinctItems {
-        #[deser(default)]
+        #[serde(default)]
         when: Vec<(String, Vec<String>)>,
-        #[deser(default)]
+        #[serde(default)]
         each_at: Vec<String>,
-        #[deser(default)]
+        #[serde(default)]
         object_path: Option<String>,
-        #[deser(default)]
+        #[serde(default)]
         item_when: Vec<(String, Vec<String>)>,
-        #[deser(default)]
+        #[serde(default)]
         id_path: Option<String>,
-        #[deser(default)]
+        #[serde(default)]
         fallback_prefix: String,
     },
     GroundingOnce {
-        #[deser(default)]
+        #[serde(default)]
         each_at: Vec<String>,
-        #[deser(default)]
+        #[serde(default)]
         object_paths: Vec<String>,
-        #[deser(default)]
+        #[serde(default)]
         query_array_paths: Vec<String>,
-        #[deser(default)]
+        #[serde(default)]
         chunk_array_paths: Vec<String>,
     },
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct ToolsOfferedSpec {
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) array_path: String,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) nested_array_paths: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) count_non_empty_object_fallback: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct TelemetrySpec {
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) force_json: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) json_chunk_ttft_markers: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) tools_offered: Option<ToolsOfferedSpec>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) ttft_rules: Vec<JsonMatchRule>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) phase_rules: PhaseRulesSpec,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) reasoning_observed_rules: Vec<JsonMatchRule>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) model_paths: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) finish_reason_rules: Vec<FinishReasonRule>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) error_message_rules: Vec<ErrorMessageRule>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) usage: UsageSpec,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) tool_call_rules: Vec<ToolCallRule>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) web_search_rules: Vec<WebSearchRule>,
-    #[deser(skip)]
+    #[serde(skip)]
     pub(crate) post_ttft_signal_keys: Vec<String>,
 }
 

@@ -168,7 +168,7 @@ fn synthesize_auto_group_routes(
         {
             continue;
         }
-        candidates.sort_by(|a, b| {
+        zenpie_x::sort::sort_by(&mut candidates, |a, b| {
             a.plugin
                 .cmp(&b.plugin)
                 .then_with(|| a.provider.cmp(&b.provider))

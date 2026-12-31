@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use zenpie_x::SingleFlight;
 
@@ -20,7 +20,7 @@ use super::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FetchOutcome {
     Fetched,
@@ -32,19 +32,19 @@ pub enum FetchOutcome {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct IndexCache {
     etag: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     index: Option<RegistryIndex>,
-    #[deser(default)]
+    #[serde(default)]
     revision: u64,
     fetched_at: u64,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     rate_limit_until: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct DetailCache {
     etag: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     detail: Option<PluginDetailIndex>,
     fetched_at: u64,
 }
@@ -355,9 +355,9 @@ async fn fetch_index_inner(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoverySeen {
-    #[deser(default = seen_schema())]
+    #[serde(default = "seen_schema")]
     pub schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub sources: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -416,11 +416,11 @@ pub fn mark_seen_state(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSummaryCache {
-    #[deser(default = seen_schema())]
+    #[serde(default = "seen_schema")]
     pub schema_version: u32,
     pub fingerprint: String,
     pub computed_at: u64,
-    #[deser(default)]
+    #[serde(default)]
     pub updates: Vec<UpdateStatus>,
 }
 
@@ -445,7 +445,9 @@ impl UpdateSummaryCache {
             u8::from(policy.allow_dylib_plugins)
         );
         let mut sorted = installed.to_vec();
-        sorted.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id).then(a.version.cmp(&b.version)));
+        zenpie_x::sort::sort_by(&mut sorted, |(a, _), (b, _)| {
+            a.id.cmp(&b.id).then(a.version.cmp(&b.version))
+        });
         for (m, state) in sorted {
             let slots: BTreeSet<_> = m
                 .modules
@@ -491,7 +493,7 @@ impl UpdateSummaryCache {
                 idx.revision
             );
             let mut entries: Vec<&RegistryEntry> = idx.plugins.iter().collect();
-            entries.sort_by(|a, b| a.id.cmp(&b.id));
+            zenpie_x::sort::sort_by(&mut entries, |a, b| a.id.cmp(&b.id));
             for e in entries {
                 let mut targets: Vec<&str> = e.targets.iter().map(String::as_str).collect();
                 targets.sort_unstable();
@@ -542,7 +544,7 @@ impl UpdateSummaryCache {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PackageLruIndex {
-    #[deser(default)]
+    #[serde(default)]
     entries: BTreeMap<String, (u64, u64)>,
 }
 
@@ -629,7 +631,7 @@ pub fn package_cache_put(
         .filter(|(k, _)| *k != &sha)
         .map(|(k, (ts, len))| (*ts, k.clone(), *len))
         .collect();
-    victims.sort_by_key(|(ts, _, _)| *ts);
+    zenpie_x::sort::sort_by_key(&mut victims, |(ts, _, _)| *ts);
     for (ts, k, len) in victims {
         if now.saturating_sub(ts) <= DEFAULT_PACKAGE_CACHE_STALE_SECS && total <= max_bytes {
             break;

@@ -6,7 +6,7 @@ use crate::gateway::Json;
 use crate::gateway::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{
     KeyPoolSpec, NetworkZone, PeerHealth, ProviderAuthMethod, ProviderCapabilityInfo,
     ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus,
@@ -88,77 +88,77 @@ fn opt_str_field(v: &Value, key: &str) -> Option<String> {
 
 #[derive(Deserialize)]
 struct RawKeyPoolSpec {
-    #[deser(default)]
+    #[serde(default)]
     pool: String,
-    #[deser(default)]
+    #[serde(default)]
     label: String,
-    #[deser(default)]
+    #[serde(default)]
     description: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     purpose: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     optional: bool,
-    #[deser(default)]
+    #[serde(default)]
     prefixes: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     console_url: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RawProviderAuthMethod {
-    #[deser(default)]
+    #[serde(default)]
     id: String,
-    #[deser(default)]
+    #[serde(default)]
     label: String,
-    #[deser(default)]
+    #[serde(default)]
     flow: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RawProviderDescriptor {
-    #[deser(default)]
+    #[serde(default)]
     id: String,
-    #[deser(default, alias = "label")]
+    #[serde(default, alias = "label")]
     name: String,
-    #[deser(default)]
+    #[serde(default)]
     pool: String,
-    #[deser(default)]
+    #[serde(default)]
     auth: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     quota_supported: Option<bool>,
-    #[deser(default)]
+    #[serde(default)]
     quota_pool: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     protocols: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     supports_custom_instances: Option<bool>,
-    #[deser(default)]
+    #[serde(default)]
     supports_custom_endpoints: bool,
-    #[deser(default)]
+    #[serde(default)]
     default_base_url: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     kind: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     brand_label: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     short_label: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     aliases: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     region: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     plan: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     plan_label: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     key_prefixes: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     console_url: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     auth_methods: Vec<RawProviderAuthMethod>,
-    #[deser(default)]
+    #[serde(default)]
     extra_pools: Vec<RawKeyPoolSpec>,
-    #[deser(default)]
+    #[serde(default)]
     quota_exhausted_markers: Vec<String>,
 }
 
@@ -428,7 +428,7 @@ pub(super) fn interpret_quota_value(
 
 fn active_provider_plugins(s: &Shared) -> Vec<(String, String)> {
     let mut list = s.active_slot_plugin_id_names(zenpie_host::Slot::Provider);
-    list.sort_by(|a, b| a.0.cmp(&b.0));
+    zenpie_x::sort::sort_by(&mut list, |a, b| a.0.cmp(&b.0));
     list
 }
 
@@ -496,7 +496,7 @@ pub(super) async fn list_providers(
         .into_iter()
         .flatten()
         .collect();
-    out.sort_by(|a, b| {
+    zenpie_x::sort::sort_by(&mut out, |a, b| {
         a.plugin_id
             .cmp(&b.plugin_id)
             .then_with(|| a.provider_id.cmp(&b.provider_id))
@@ -533,10 +533,10 @@ pub(super) async fn put_provider_protocol(
             ));
         }
     }
-    s.mutate_config("providers.protocol_updated", |cfg| {
-        cfg.set_provider_preferred_protocol(plugin_id, provider_id, normalized.as_deref());
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("providers.protocol_updated");
+    edit.config
+        .set_provider_preferred_protocol(plugin_id, provider_id, normalized.as_deref());
+    edit.commit()?;
     let _ = provider_models::sync_cached_routes(&s);
     Ok(Json(json!({
         "ok": true,
@@ -548,11 +548,11 @@ pub(super) async fn put_provider_protocol(
 
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct ProvidersQuotaQuery {
-    #[deser(default)]
+    #[serde(default)]
     configured_only: bool,
-    #[deser(default)]
+    #[serde(default)]
     force: bool,
-    #[deser(default)]
+    #[serde(default)]
     include_remotes: bool,
 }
 
@@ -975,13 +975,13 @@ pub(super) async fn providers_quota(
         remote_entries.extend(entries);
         remote_nodes.push(status);
     }
-    remote_entries.sort_by(|a, b| {
+    zenpie_x::sort::sort_by(&mut remote_entries, |a, b| {
         a.node_id
             .cmp(&b.node_id)
             .then_with(|| a.plugin_id.cmp(&b.plugin_id))
             .then_with(|| a.provider_id.cmp(&b.provider_id))
     });
-    remote_nodes.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    zenpie_x::sort::sort_by(&mut remote_nodes, |a, b| a.node_id.cmp(&b.node_id));
     resp.entries.extend(remote_entries);
     resp.remote_nodes = remote_nodes;
     resp.fetched_at = max_fetched_at;
@@ -1482,7 +1482,7 @@ pub(crate) async fn fetch_providers_quota(
     if configured_only {
         entries.retain(|e| retain_configured_quota_entry(&cfg, e));
     }
-    entries.sort_by(|a, b| {
+    zenpie_x::sort::sort_by(&mut entries, |a, b| {
         a.plugin_id
             .cmp(&b.plugin_id)
             .then_with(|| a.provider_id.cmp(&b.provider_id))

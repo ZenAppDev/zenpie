@@ -12,6 +12,9 @@ on:
       sha:
         required: true
         type: string
+      windows_in_desktop:
+        required: true
+        type: boolean
 
 permissions:
   contents: write
@@ -34,14 +37,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: zenappdev-macos-m4, platform: macos, target: aarch64-apple-darwin}
-          - {os: windows-latest, platform: windows-x64, target: x86_64-pc-windows-msvc}
-          - {os: windows-11-arm, platform: windows-arm64, target: aarch64-pc-windows-msvc}
-          - {os: ubuntu-24.04, platform: linux-x64, target: x86_64-unknown-linux-musl}
-          - {os: ubuntu-24.04-arm, platform: linux-arm64, target: aarch64-unknown-linux-musl}
+        # Standalone Windows archives come from the Desktop build when both ship.
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]',
+            '{"os":"zenappdev-macos-m4","platform":"macos","target":"aarch64-apple-darwin"},
+            {"os":"ubuntu-24.04","platform":"linux-x64","target":"x86_64-unknown-linux-musl"},
+            {"os":"ubuntu-24.04-arm","platform":"linux-arm64","target":"aarch64-unknown-linux-musl"}',
+            !inputs.windows_in_desktop && ',{"os":"windows-latest","platform":"windows-x64","target":"x86_64-pc-windows-msvc"},
+              {"os":"windows-11-arm","platform":"windows-arm64","target":"aarch64-pc-windows-msvc"}' || '')) }}
     env:
       PLATFORM: ${{ matrix.platform }}
+      RUSTC_WRAPPER: sccache
+      SCCACHE_CACHE_PROC_MACROS: "1"
       TARGET: ${{ matrix.target }}
       VERSION: ${{ inputs.version }}
       TAG: ${{ inputs.tag }}
@@ -62,16 +69,26 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        if: matrix.os != 'zenappdev-macos-m4'
+      - name: Enable GitHub Actions cache on hosted runners
+        if: runner.os != 'macOS'
+        run: |
+          echo 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
+          echo 'SCCACHE_GHA_VERSION=v1' >> "$GITHUB_ENV"
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        if: runner.os != 'macOS'
         with:
-          shared-key: gateway-release-${{ matrix.platform }}
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-          cache-on-failure: true
+          version: v0.23.0
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
+      - name: Use local sccache on macOS
+        if: runner.os == 'macOS'
+        run: |
+          export SCCACHE_DIR="${SCCACHE_DIR:-$HOME/Library/Caches/Mozilla.sccache}"
+          echo "SCCACHE_DIR=$SCCACHE_DIR" >> "$GITHUB_ENV"
+          sccache --version
+          sccache --show-stats | grep -i 'Cache location' || echo '::warning::Could not report sccache location'
       - name: Setup macOS code signing
         if: runner.os == 'macOS'
         env:
@@ -87,7 +104,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
       - name: Build gateway
-        run: cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gateway --bin zenpie
+        run: cargo build --timings --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gateway --bin zenpie
+      - name: Upload Cargo timings
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: timings-gateway-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: target/cargo-timings/cargo-timing.html
+          retention-days: 14
+          if-no-files-found: warn
       - name: Verify Linux gateway binary
         if: runner.os == 'Linux'
         run: |

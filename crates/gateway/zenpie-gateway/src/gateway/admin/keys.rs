@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use crate::gateway::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{
     AddPoolKeyRequest, KeySummary, NetworkZone, NewKeyRequest, NewKeyResponse, PoolKeyStatus,
     PoolStatus, UpdatePoolKeyRequest, mask_secret,
@@ -50,10 +50,9 @@ pub(crate) fn create_admin_key(s: &Shared, label: &str) -> Result<NewKeyResponse
         sha256: hash_secret(&secret),
         created_at: zenpie_x::now_unix_secs(),
     };
-    s.mutate_config("admin_key.added", |cfg| {
-        cfg.admin_keys.push(record);
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("admin_key.added");
+    edit.config.admin_keys.push(record);
+    edit.commit()?;
     Ok(NewKeyResponse { id, secret })
 }
 
@@ -69,22 +68,22 @@ pub(crate) fn rotate_admin_key(s: &Shared, id: &str) -> Result<NewKeyResponse, G
     let new_id_val = new_id("adm")?;
     let hash = hash_secret(&secret);
     let now = zenpie_x::now_unix_secs();
-    s.mutate_config("admin_key.rotated", |cfg| {
-        let idx = cfg
-            .admin_keys
-            .iter()
-            .position(|k| k.id == id)
-            .ok_or_else(|| GatewayError::NotFound(format!("管理密钥 {id}")))?;
-        let label = cfg.admin_keys[idx].label.clone();
-        cfg.admin_keys.remove(idx);
-        cfg.admin_keys.push(AdminKeyRecord {
-            id: new_id_val.clone(),
-            label,
-            sha256: hash,
-            created_at: now,
-        });
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("admin_key.rotated");
+    let idx = edit
+        .config
+        .admin_keys
+        .iter()
+        .position(|k| k.id == id)
+        .ok_or_else(|| GatewayError::NotFound(format!("管理密钥 {id}")))?;
+    let label = edit.config.admin_keys[idx].label.clone();
+    edit.config.admin_keys.remove(idx);
+    edit.config.admin_keys.push(AdminKeyRecord {
+        id: new_id_val.clone(),
+        label,
+        sha256: hash,
+        created_at: now,
+    });
+    edit.commit()?;
     Ok(NewKeyResponse {
         id: new_id_val,
         secret,
@@ -92,19 +91,18 @@ pub(crate) fn rotate_admin_key(s: &Shared, id: &str) -> Result<NewKeyResponse, G
 }
 
 pub(crate) fn delete_admin_key(s: &Shared, id: &str, allow_last: bool) -> Result<(), GatewayError> {
-    s.mutate_config("admin_key.removed", |cfg| {
-        let before = cfg.admin_keys.len();
-        cfg.admin_keys.retain(|k| k.id != id);
-        if cfg.admin_keys.len() == before {
-            return Err(GatewayError::NotFound(format!("管理密钥 {id}")));
-        }
-        if cfg.admin_keys.is_empty() && !allow_last {
-            return Err(GatewayError::Invalid(
-                "不能删除最后一把管理密钥（否则将无法管理服务），请先创建新密钥".into(),
-            ));
-        }
-        Ok(())
-    })
+    let mut edit = s.begin_config_edit("admin_key.removed");
+    let before = edit.config.admin_keys.len();
+    edit.config.admin_keys.retain(|k| k.id != id);
+    if edit.config.admin_keys.len() == before {
+        return Err(GatewayError::NotFound(format!("管理密钥 {id}")));
+    }
+    if edit.config.admin_keys.is_empty() && !allow_last {
+        return Err(GatewayError::Invalid(
+            "不能删除最后一把管理密钥（否则将无法管理服务），请先创建新密钥".into(),
+        ));
+    }
+    edit.commit()
 }
 
 pub(super) async fn remove_admin_key(
@@ -170,15 +168,14 @@ pub(crate) fn create_api_key(s: &Shared, spec: ApiKeySpec) -> Result<NewKeyRespo
         profile,
         created_at: zenpie_x::now_unix_secs(),
     };
-    s.mutate_config("api_key.added", |cfg| {
-        if let Some(pid) = &record.profile
-            && !cfg.zone_profiles.iter().any(|p| &p.id == pid)
-        {
-            return Err(GatewayError::NotFound(format!("访问范围规则 {pid}")));
-        }
-        cfg.api_keys.push(record);
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("api_key.added");
+    if let Some(pid) = &record.profile
+        && !edit.config.zone_profiles.iter().any(|p| &p.id == pid)
+    {
+        return Err(GatewayError::NotFound(format!("访问范围规则 {pid}")));
+    }
+    edit.config.api_keys.push(record);
+    edit.commit()?;
     Ok(NewKeyResponse { id, secret })
 }
 
@@ -187,27 +184,27 @@ pub(crate) fn rotate_api_key(s: &Shared, id: &str) -> Result<NewKeyResponse, Gat
     let new_id_val = new_id("key")?;
     let hash = hash_secret(&secret);
     let now = zenpie_x::now_unix_secs();
-    s.mutate_config("api_key.rotated", |cfg| {
-        let idx = cfg
-            .api_keys
-            .iter()
-            .position(|k| k.id == id)
-            .ok_or_else(|| GatewayError::NotFound(format!("AI 调用密钥 {id}")))?;
-        let old = cfg.api_keys.remove(idx);
-        cfg.api_keys.push(ApiKeyRecord {
-            id: new_id_val.clone(),
-            label: old.label,
-            sha256: hash,
-            agent: old.agent,
-            purpose: old.purpose,
-            models: old.models,
-            allowed_zones: old.allowed_zones,
-            allowed_envs: old.allowed_envs,
-            profile: old.profile,
-            created_at: now,
-        });
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("api_key.rotated");
+    let idx = edit
+        .config
+        .api_keys
+        .iter()
+        .position(|k| k.id == id)
+        .ok_or_else(|| GatewayError::NotFound(format!("AI 调用密钥 {id}")))?;
+    let old = edit.config.api_keys.remove(idx);
+    edit.config.api_keys.push(ApiKeyRecord {
+        id: new_id_val.clone(),
+        label: old.label,
+        sha256: hash,
+        agent: old.agent,
+        purpose: old.purpose,
+        models: old.models,
+        allowed_zones: old.allowed_zones,
+        allowed_envs: old.allowed_envs,
+        profile: old.profile,
+        created_at: now,
+    });
+    edit.commit()?;
     Ok(NewKeyResponse {
         id: new_id_val,
         secret,
@@ -229,52 +226,52 @@ pub(crate) fn bootstrap_initial_key_records(
     let adm_hash = hash_secret(&adm_secret);
     let api_hash = hash_secret(&api_secret);
     let now = zenpie_x::now_unix_secs();
-    s.try_mutate_config("keys.bootstrap", |cfg| {
-        if !cfg.admin_keys.is_empty() || !cfg.api_keys.is_empty() {
-            return Ok(None);
-        }
-        cfg.admin_keys.push(AdminKeyRecord {
-            id: adm_id.clone(),
-            label: "initial-admin".to_string(),
-            sha256: adm_hash,
-            created_at: now,
-        });
-        cfg.api_keys.push(ApiKeyRecord {
-            id: api_id.clone(),
-            label: "initial-api".to_string(),
-            sha256: api_hash,
-            agent: None,
-            purpose: None,
-            models: Vec::new(),
-            allowed_zones: Vec::new(),
-            allowed_envs: Vec::new(),
-            profile: None,
-            created_at: now,
-        });
-        Ok(Some((
-            NewKeyResponse {
-                id: adm_id,
-                secret: adm_secret,
-            },
-            NewKeyResponse {
-                id: api_id,
-                secret: api_secret,
-            },
-            cfg.zone.clone(),
-            cfg.env.clone(),
-        )))
-    })
+    let mut edit = s.begin_config_edit("keys.bootstrap");
+    if !edit.config.admin_keys.is_empty() || !edit.config.api_keys.is_empty() {
+        return Ok(None);
+    }
+    edit.config.admin_keys.push(AdminKeyRecord {
+        id: adm_id.clone(),
+        label: "initial-admin".to_string(),
+        sha256: adm_hash,
+        created_at: now,
+    });
+    edit.config.api_keys.push(ApiKeyRecord {
+        id: api_id.clone(),
+        label: "initial-api".to_string(),
+        sha256: api_hash,
+        agent: None,
+        purpose: None,
+        models: Vec::new(),
+        allowed_zones: Vec::new(),
+        allowed_envs: Vec::new(),
+        profile: None,
+        created_at: now,
+    });
+    let bundle = (
+        NewKeyResponse {
+            id: adm_id,
+            secret: adm_secret,
+        },
+        NewKeyResponse {
+            id: api_id,
+            secret: api_secret,
+        },
+        edit.config.zone.clone(),
+        edit.config.env.clone(),
+    );
+    edit.commit()?;
+    Ok(Some(bundle))
 }
 
 pub(crate) fn delete_api_key(s: &Shared, id: &str) -> Result<(), GatewayError> {
-    s.mutate_config("api_key.removed", |cfg| {
-        let before = cfg.api_keys.len();
-        cfg.api_keys.retain(|k| k.id != id);
-        if cfg.api_keys.len() == before {
-            return Err(GatewayError::NotFound(format!("AI 调用密钥 {id}")));
-        }
-        Ok(())
-    })
+    let mut edit = s.begin_config_edit("api_key.removed");
+    let before = edit.config.api_keys.len();
+    edit.config.api_keys.retain(|k| k.id != id);
+    if edit.config.api_keys.len() == before {
+        return Err(GatewayError::NotFound(format!("AI 调用密钥 {id}")));
+    }
+    edit.commit()
 }
 
 pub(super) async fn add_api_key(
@@ -380,23 +377,24 @@ pub(super) async fn update_pool_key(
         ));
     }
     let master_key = s.key.clone();
-    let rotated = s.mutate_config("keypool.changed", |cfg| {
-        let updated = cfg
-            .update_pool_key(
-                &master_key,
-                &plugin,
-                &pool,
-                key_id,
-                UpdatePoolKey {
-                    label: req.label.as_deref(),
-                    secret: req.secret.as_deref().map(str::trim),
-                    weight: req.weight,
-                    priority: req.priority,
-                },
-            )
-            .map_err(|e| GatewayError::Config(e.to_string()))?;
-        updated.ok_or_else(|| GatewayError::NotFound(format!("密钥 {plugin}/{pool}#{key_id}")))
-    })?;
+    let mut edit = s.begin_config_edit("keypool.changed");
+    let rotated = edit
+        .config
+        .update_pool_key(
+            &master_key,
+            &plugin,
+            &pool,
+            key_id,
+            UpdatePoolKey {
+                label: req.label.as_deref(),
+                secret: req.secret.as_deref().map(str::trim),
+                weight: req.weight,
+                priority: req.priority,
+            },
+        )
+        .map_err(|e| GatewayError::Config(e.to_string()))?
+        .ok_or_else(|| GatewayError::NotFound(format!("密钥 {plugin}/{pool}#{key_id}")))?;
+    edit.commit()?;
     s.rebuild_keypools_resetting(if rotated {
         Some((&plugin, &pool, key_id))
     } else {
@@ -412,8 +410,10 @@ pub(super) async fn add_pool_key(
     Json(req): Json<AddPoolKeyRequest>,
 ) -> AdminResult<Value> {
     let key = s.key.clone();
-    let id = s.mutate_config("keypool.changed", |cfg| {
-        cfg.add_pool_key(
+    let mut edit = s.begin_config_edit("keypool.changed");
+    let id = edit
+        .config
+        .add_pool_key(
             &key,
             &plugin,
             &pool,
@@ -424,8 +424,8 @@ pub(super) async fn add_pool_key(
                 priority: req.priority,
             },
         )
-        .map_err(|e| GatewayError::Config(e.to_string()))
-    })?;
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+    edit.commit()?;
     s.rebuild_keypools()?;
     s.emit("keypool.changed", json!({"plugin": plugin, "pool": pool}));
     Ok(Json(json!({"id": id})))
@@ -435,32 +435,32 @@ pub(super) async fn remove_pool_key(
     State(s): State<Arc<Shared>>,
     Path((plugin, pool, key)): Path<(String, String, u64)>,
 ) -> AdminResult<Value> {
-    let pool_emptied = s.mutate_config("keypool.changed", |cfg| {
-        let is_empty = {
-            let keys = &mut cfg
-                .keypools
-                .get_mut(&plugin)
-                .and_then(|p| p.get_mut(&pool))
-                .ok_or_else(|| GatewayError::NotFound(format!("密钥 {plugin}/{pool}")))?
-                .keys;
-            let before = keys.len();
-            keys.retain(|k| k.id != key);
-            if keys.len() == before {
-                return Err(GatewayError::NotFound(format!("Key {key}")));
-            }
-            keys.is_empty()
-        };
-        if is_empty {
-            let router_id = s.bus.active(zenpie_host::Slot::Router);
-            provider_models::prune_unconfigured_pool_routes(
-                cfg,
-                router_id.as_ref().map(|r| r.plugin_id.as_str()),
-                &plugin,
-                &pool,
-            );
+    let mut edit = s.begin_config_edit("keypool.changed");
+    let pool_emptied = {
+        let keys = &mut edit
+            .config
+            .keypools
+            .get_mut(&plugin)
+            .and_then(|p| p.get_mut(&pool))
+            .ok_or_else(|| GatewayError::NotFound(format!("密钥 {plugin}/{pool}")))?
+            .keys;
+        let before = keys.len();
+        keys.retain(|k| k.id != key);
+        if keys.len() == before {
+            return Err(GatewayError::NotFound(format!("Key {key}")).into());
         }
-        Ok(is_empty)
-    })?;
+        keys.is_empty()
+    };
+    if pool_emptied {
+        let router_id = s.bus.active(zenpie_host::Slot::Router);
+        provider_models::prune_unconfigured_pool_routes(
+            &mut edit.config,
+            router_id.as_ref().map(|r| r.plugin_id.as_str()),
+            &plugin,
+            &pool,
+        );
+    }
+    edit.commit()?;
     s.rebuild_keypools()?;
     if pool_emptied {
         let evicted = s.provider_models.remove_pool(&plugin, &pool);
@@ -485,15 +485,15 @@ pub(super) async fn set_strategy(
     Path((plugin, pool)): Path<(String, String)>,
     Json(req): Json<StrategyReq>,
 ) -> AdminResult<Value> {
-    s.mutate_config("keypool.changed", |cfg| {
-        cfg.keypools
-            .entry(plugin.clone())
-            .or_default()
-            .entry(pool.clone())
-            .or_default()
-            .strategy = req.strategy;
-        Ok(())
-    })?;
+    let mut edit = s.begin_config_edit("keypool.changed");
+    edit.config
+        .keypools
+        .entry(plugin.clone())
+        .or_default()
+        .entry(pool.clone())
+        .or_default()
+        .strategy = req.strategy;
+    edit.commit()?;
     s.rebuild_keypools()?;
     s.emit("keypool.changed", json!({"plugin": plugin, "pool": pool}));
     Ok(Json(json!({"ok": true})))
@@ -592,7 +592,7 @@ fn apply_host_pkce(value: &mut Value) -> Result<(), AdminError> {
 
 #[derive(Deserialize)]
 pub(super) struct AuthorizeReq {
-    #[deser(default)]
+    #[serde(default)]
     method: String,
 }
 
@@ -616,9 +616,9 @@ pub(super) async fn authorize(
 #[derive(Deserialize)]
 pub(super) struct FinishReq {
     auth_id: String,
-    #[deser(default)]
+    #[serde(default)]
     input: String,
-    #[deser(default)]
+    #[serde(default)]
     label: String,
 }
 
@@ -661,8 +661,10 @@ pub(crate) async fn finish_provider_inner(
     };
     let plugin_s = plugin.to_string();
     let provider_s = provider.to_string();
-    let id = s.mutate_config("keypool.changed", |cfg| {
-        cfg.add_pool_key(
+    let mut edit = s.begin_config_edit("keypool.changed");
+    let id = edit
+        .config
+        .add_pool_key(
             &key,
             &plugin_s,
             &provider_s,
@@ -673,8 +675,8 @@ pub(crate) async fn finish_provider_inner(
                 priority: 0,
             },
         )
-        .map_err(|e| GatewayError::Config(e.to_string()))
-    })?;
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+    edit.commit()?;
     s.rebuild_keypools()?;
     s.emit(
         "keypool.changed",

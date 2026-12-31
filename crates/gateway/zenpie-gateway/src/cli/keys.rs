@@ -2,7 +2,7 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use deser::Serialize;
+use serde::Serialize;
 use zenpie_api::NewKeyResponse;
 use zenpie_api::pairing::PairingUri;
 use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord, GatewayConfig};

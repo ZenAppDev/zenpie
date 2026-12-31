@@ -126,7 +126,9 @@ fn resolve_nvm_node_bin(home: &Path) -> Option<PathBuf> {
     if candidates.is_empty() {
         return None;
     }
-    candidates.sort_by(|a, b| b.semver.cmp(&a.semver).then_with(|| b.name.cmp(&a.name)));
+    crate::sort::sort_by(&mut candidates, |a, b| {
+        b.semver.cmp(&a.semver).then_with(|| b.name.cmp(&a.name))
+    });
 
     let default_alias = std::fs::read_to_string(home.join(".nvm").join("alias").join("default"))
         .ok()

@@ -1,6 +1,5 @@
 use std::fmt;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -17,22 +16,16 @@ use hyper::body::Incoming;
 use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::client::legacy::connect::{Connected, Connection};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use rustls::pki_types::ServerName;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
-use tokio_rustls::client::TlsStream;
 
+pub use crate::transport::{DnsPolicy, MaybeTlsStream};
 pub use crate::url::Url;
 pub use http::Method as HttpMethod;
 
 use crate::proxy::ResolvedProxy;
+use crate::transport::{ConnectTarget, TransportError, basic_proxy_auth_header};
 
-const MAX_CONNECT_HEADER_BYTES: usize = 16 * 1024;
 const DEFAULT_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const DEFAULT_POOL_MAX_IDLE_PER_HOST: usize = 32;
-
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[derive(Debug)]
 pub enum HttpError {
@@ -84,51 +77,13 @@ impl fmt::Display for HttpError {
 
 impl std::error::Error for HttpError {}
 
-pub trait DnsResolver: fmt::Debug + Send + Sync + 'static {
-    fn resolve(&self, host: &str) -> BoxFuture<'static, Result<Vec<SocketAddr>, String>>;
-}
-
-pub enum MaybeTlsStream {
-    Plain(TcpStream),
-    Tls(Box<TlsStream<TcpStream>>),
-}
-
-impl AsyncRead for MaybeTlsStream {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        match self.get_mut() {
-            Self::Plain(s) => Pin::new(s).poll_read(cx, buf),
-            Self::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
-        }
-    }
-}
-
-impl AsyncWrite for MaybeTlsStream {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        match self.get_mut() {
-            Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
-            Self::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
-        }
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        match self.get_mut() {
-            Self::Plain(s) => Pin::new(s).poll_flush(cx),
-            Self::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
-        }
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        match self.get_mut() {
-            Self::Plain(s) => Pin::new(s).poll_shutdown(cx),
-            Self::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+impl From<TransportError> for HttpError {
+    fn from(err: TransportError) -> Self {
+        match err {
+            TransportError::Timeout(msg) => Self::Timeout(msg),
+            TransportError::Connect(msg) => Self::Connect(msg),
+            TransportError::InvalidUrl(msg) => Self::InvalidUrl(msg),
+            TransportError::Proxy(msg) => Self::Proxy(msg),
         }
     }
 }
@@ -136,7 +91,6 @@ impl AsyncWrite for MaybeTlsStream {
 pub struct HttpStream {
     io: TokioIo<MaybeTlsStream>,
     is_proxied_http: bool,
-    negotiated_h2: bool,
 }
 
 impl hyper::rt::Read for HttpStream {
@@ -169,12 +123,7 @@ impl hyper::rt::Write for HttpStream {
 
 impl Connection for HttpStream {
     fn connected(&self) -> Connected {
-        let conn = Connected::new().proxy(self.is_proxied_http);
-        if self.negotiated_h2 {
-            conn.negotiated_h2()
-        } else {
-            conn
-        }
+        Connected::new().proxy(self.is_proxied_http)
     }
 }
 
@@ -183,7 +132,7 @@ struct HttpConnector {
     tls: Arc<rustls::ClientConfig>,
     connect_timeout: Duration,
     resolved_proxy: Option<ResolvedProxy>,
-    dns: Option<Arc<dyn DnsResolver>>,
+    dns: DnsPolicy,
 }
 
 impl fmt::Debug for HttpConnector {
@@ -197,428 +146,16 @@ impl fmt::Debug for HttpConnector {
                     .as_ref()
                     .is_some_and(ResolvedProxy::has_proxy),
             )
-            .field("has_dns", &self.dns.is_some())
+            .field("dns", &self.dns)
             .finish()
     }
-}
-
-async fn connect_tcp_direct(
-    host: &str,
-    port: u16,
-    dns: Option<&Arc<dyn DnsResolver>>,
-    deadline: tokio::time::Instant,
-) -> Result<TcpStream, HttpError> {
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    let addrs: Vec<SocketAddr> = if let Ok(ip) = bare.parse::<IpAddr>() {
-        if let Some(resolver) = dns {
-            let resolved = tokio::time::timeout_at(deadline, resolver.resolve(bare))
-                .await
-                .map_err(|_| HttpError::Timeout(format!("DNS resolve {bare}:{port}")))?
-                .map_err(HttpError::Connect)?;
-            resolved
-                .into_iter()
-                .map(|a| SocketAddr::new(a.ip(), port))
-                .collect()
-        } else {
-            vec![SocketAddr::new(ip, port)]
-        }
-    } else if let Some(resolver) = dns {
-        let resolved = tokio::time::timeout_at(deadline, resolver.resolve(bare))
-            .await
-            .map_err(|_| HttpError::Timeout(format!("DNS resolve {bare}:{port}")))?
-            .map_err(HttpError::Connect)?;
-        resolved
-            .into_iter()
-            .map(|a| SocketAddr::new(a.ip(), port))
-            .collect()
-    } else {
-        tokio::time::timeout_at(deadline, tokio::net::lookup_host((bare, port)))
-            .await
-            .map_err(|_| HttpError::Timeout(format!("DNS resolve {bare}:{port}")))?
-            .map_err(|e| HttpError::Connect(e.to_string()))?
-            .collect()
-    };
-    if addrs.is_empty() {
-        return Err(HttpError::Connect(format!(
-            "no addresses resolved for {bare}"
-        )));
-    }
-    let mut last_err = None;
-    for addr in addrs {
-        match tokio::time::timeout_at(deadline, TcpStream::connect(addr)).await {
-            Ok(Ok(stream)) => {
-                let _ = stream.set_nodelay(true);
-                return Ok(stream);
-            }
-            Ok(Err(e)) => last_err = Some(HttpError::Connect(e.to_string())),
-            Err(_) => return Err(HttpError::Timeout(format!("connect {addr}"))),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| HttpError::Connect(format!("failed to connect {bare}:{port}"))))
-}
-
-async fn connect_via_http_tunnel(
-    proxy: &Url,
-    target_host: &str,
-    target_port: u16,
-    tls: &Arc<rustls::ClientConfig>,
-    deadline: tokio::time::Instant,
-) -> Result<MaybeTlsStream, HttpError> {
-    let proxy_host = proxy
-        .host_str()
-        .ok_or_else(|| HttpError::Proxy("proxy url missing host".into()))?;
-    let proxy_port = proxy
-        .port_or_known_default()
-        .ok_or_else(|| HttpError::Proxy("proxy url missing port".into()))?;
-    let tcp = connect_tcp_direct(proxy_host, proxy_port, None, deadline).await?;
-    let mut stream = if proxy.scheme() == "https" {
-        wrap_tls(tcp, proxy_host, tls, deadline).await?.0
-    } else {
-        MaybeTlsStream::Plain(tcp)
-    };
-    let authority = format_authority(target_host, target_port);
-    let mut req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
-    if let Some(auth) = basic_proxy_auth_header(proxy) {
-        req.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
-    }
-    req.push_str("\r\n");
-    tokio::time::timeout_at(deadline, stream.write_all(req.as_bytes()))
-        .await
-        .map_err(|_| HttpError::Timeout("proxy CONNECT write".into()))?
-        .map_err(|e| HttpError::Proxy(e.to_string()))?;
-    let mut header_buf = Vec::with_capacity(256);
-    let mut byte = [0u8; 1];
-    loop {
-        let n = tokio::time::timeout_at(deadline, stream.read(&mut byte))
-            .await
-            .map_err(|_| HttpError::Timeout("proxy CONNECT read".into()))?
-            .map_err(|e| HttpError::Proxy(e.to_string()))?;
-        if n == 0 {
-            return Err(HttpError::Proxy(
-                "proxy closed connection during CONNECT".into(),
-            ));
-        }
-        header_buf.push(byte[0]);
-        if header_buf.ends_with(b"\r\n\r\n") {
-            break;
-        }
-        if header_buf.len() >= MAX_CONNECT_HEADER_BYTES {
-            return Err(HttpError::Proxy(
-                "proxy CONNECT response headers too large".into(),
-            ));
-        }
-    }
-    let text = String::from_utf8_lossy(&header_buf);
-    let status_code = text
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .unwrap_or("");
-    if status_code != "200" {
-        let first = text
-            .lines()
-            .next()
-            .unwrap_or("proxy rejected CONNECT")
-            .trim();
-        return Err(HttpError::Proxy(format!("CONNECT failed: {first}")));
-    }
-    Ok(stream)
-}
-
-async fn connect_via_socks5(
-    proxy: &Url,
-    target_host: &str,
-    target_port: u16,
-    resolve_locally: bool,
-    dns: Option<&Arc<dyn DnsResolver>>,
-    deadline: tokio::time::Instant,
-) -> Result<TcpStream, HttpError> {
-    let proxy_host = proxy
-        .host_str()
-        .ok_or_else(|| HttpError::Proxy("socks5 proxy missing host".into()))?;
-    let proxy_port = proxy.port_or_known_default().unwrap_or(1080);
-    let mut stream = connect_tcp_direct(proxy_host, proxy_port, None, deadline).await?;
-    let has_auth = !proxy.username().is_empty() || proxy.password().is_some();
-    let greeting: &[u8] = if has_auth {
-        &[0x05, 0x02, 0x00, 0x02]
-    } else {
-        &[0x05, 0x01, 0x00]
-    };
-    tokio::time::timeout_at(deadline, stream.write_all(greeting))
-        .await
-        .map_err(|_| HttpError::Timeout("socks5 greeting write".into()))?
-        .map_err(|e| HttpError::Proxy(e.to_string()))?;
-    let mut choice = [0u8; 2];
-    tokio::time::timeout_at(deadline, stream.read_exact(&mut choice))
-        .await
-        .map_err(|_| HttpError::Timeout("socks5 greeting read".into()))?
-        .map_err(|e| HttpError::Proxy(e.to_string()))?;
-    if choice[0] != 0x05 {
-        return Err(HttpError::Proxy("invalid socks5 version".into()));
-    }
-    match choice[1] {
-        0x00 => {}
-        0x02 if has_auth => {
-            let user = percent_encoding::percent_decode_str(proxy.username()).decode_utf8_lossy();
-            let pass = percent_encoding::percent_decode_str(proxy.password().unwrap_or_default())
-                .decode_utf8_lossy();
-            let ub = user.as_bytes();
-            let pb = pass.as_bytes();
-            if ub.len() > 255 || pb.len() > 255 {
-                return Err(HttpError::Proxy("socks5 credentials too long".into()));
-            }
-            let mut auth_req = Vec::with_capacity(3 + ub.len() + pb.len());
-            auth_req.push(0x01);
-            auth_req.push(ub.len() as u8);
-            auth_req.extend_from_slice(ub);
-            auth_req.push(pb.len() as u8);
-            auth_req.extend_from_slice(pb);
-            tokio::time::timeout_at(deadline, stream.write_all(&auth_req))
-                .await
-                .map_err(|_| HttpError::Timeout("socks5 auth write".into()))?
-                .map_err(|e| HttpError::Proxy(e.to_string()))?;
-            let mut auth_resp = [0u8; 2];
-            tokio::time::timeout_at(deadline, stream.read_exact(&mut auth_resp))
-                .await
-                .map_err(|_| HttpError::Timeout("socks5 auth read".into()))?
-                .map_err(|e| HttpError::Proxy(e.to_string()))?;
-            if auth_resp[1] != 0x00 {
-                return Err(HttpError::Proxy("socks5 authentication failed".into()));
-            }
-        }
-        _ => return Err(HttpError::Proxy("socks5 no acceptable auth method".into())),
-    }
-
-    let bare_host = target_host.trim_start_matches('[').trim_end_matches(']');
-    let mut req = Vec::with_capacity(32);
-    req.extend_from_slice(&[0x05, 0x01, 0x00]);
-    if let Ok(ip) = bare_host.parse::<IpAddr>() {
-        if let Some(resolver) = dns {
-            let _ = tokio::time::timeout_at(deadline, resolver.resolve(bare_host))
-                .await
-                .map_err(|_| HttpError::Timeout(format!("DNS resolve {bare_host}")))?
-                .map_err(HttpError::Connect)?;
-        }
-        push_socks_ip(&mut req, ip);
-    } else if resolve_locally || dns.is_some() {
-        let ip = if let Some(resolver) = dns {
-            let addrs = tokio::time::timeout_at(deadline, resolver.resolve(bare_host))
-                .await
-                .map_err(|_| HttpError::Timeout(format!("DNS resolve {bare_host}")))?
-                .map_err(HttpError::Connect)?;
-            addrs.first().map(SocketAddr::ip).ok_or_else(|| {
-                HttpError::Connect(format!("no addresses resolved for {bare_host}"))
-            })?
-        } else {
-            tokio::time::timeout_at(deadline, tokio::net::lookup_host((bare_host, target_port)))
-                .await
-                .map_err(|_| HttpError::Timeout(format!("DNS resolve {bare_host}")))?
-                .map_err(|e| HttpError::Connect(e.to_string()))?
-                .next()
-                .map(|a| a.ip())
-                .ok_or_else(|| {
-                    HttpError::Connect(format!("no addresses resolved for {bare_host}"))
-                })?
-        };
-        push_socks_ip(&mut req, ip);
-    } else {
-        let hb = bare_host.as_bytes();
-        if hb.len() > 255 {
-            return Err(HttpError::Proxy("socks5 domain too long".into()));
-        }
-        req.push(0x03);
-        req.push(hb.len() as u8);
-        req.extend_from_slice(hb);
-    }
-    req.extend_from_slice(&target_port.to_be_bytes());
-    tokio::time::timeout_at(deadline, stream.write_all(&req))
-        .await
-        .map_err(|_| HttpError::Timeout("socks5 connect write".into()))?
-        .map_err(|e| HttpError::Proxy(e.to_string()))?;
-    let mut hdr = [0u8; 4];
-    tokio::time::timeout_at(deadline, stream.read_exact(&mut hdr))
-        .await
-        .map_err(|_| HttpError::Timeout("socks5 connect read".into()))?
-        .map_err(|e| HttpError::Proxy(e.to_string()))?;
-    if hdr[0] != 0x05 || hdr[1] != 0x00 {
-        return Err(HttpError::Proxy(format!(
-            "socks5 connect failed (code {})",
-            hdr[1]
-        )));
-    }
-    let discard_len = match hdr[3] {
-        0x01 => 4 + 2,
-        0x04 => 16 + 2,
-        0x03 => {
-            let mut len = [0u8; 1];
-            tokio::time::timeout_at(deadline, stream.read_exact(&mut len))
-                .await
-                .map_err(|_| HttpError::Timeout("socks5 addr len read".into()))?
-                .map_err(|e| HttpError::Proxy(e.to_string()))?;
-            usize::from(len[0]) + 2
-        }
-        _ => return Err(HttpError::Proxy("invalid socks5 atyp".into())),
-    };
-    let mut discard = vec![0u8; discard_len];
-    tokio::time::timeout_at(deadline, stream.read_exact(&mut discard))
-        .await
-        .map_err(|_| HttpError::Timeout("socks5 bound addr read".into()))?
-        .map_err(|e| HttpError::Proxy(e.to_string()))?;
-    Ok(stream)
-}
-
-fn push_socks_ip(buf: &mut Vec<u8>, ip: IpAddr) {
-    match ip {
-        IpAddr::V4(v4) => {
-            buf.push(0x01);
-            buf.extend_from_slice(&v4.octets());
-        }
-        IpAddr::V6(v6) => {
-            buf.push(0x04);
-            buf.extend_from_slice(&v6.octets());
-        }
-    }
-}
-
-async fn wrap_tls(
-    tcp: TcpStream,
-    host: &str,
-    tls: &Arc<rustls::ClientConfig>,
-    deadline: tokio::time::Instant,
-) -> Result<(MaybeTlsStream, bool), HttpError> {
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    let server_name = ServerName::try_from(bare.to_string())
-        .map_err(|_| HttpError::InvalidUrl(format!("invalid TLS server name: {bare}")))?;
-    let connector = TlsConnector::from(Arc::clone(tls));
-    let tls_stream = tokio::time::timeout_at(deadline, connector.connect(server_name, tcp))
-        .await
-        .map_err(|_| HttpError::Timeout(format!("TLS handshake {bare}")))?
-        .map_err(|e| HttpError::Connect(format!("TLS handshake failed: {e}")))?;
-    let h2 = tls_stream.get_ref().1.alpn_protocol() == Some(b"h2");
-    Ok((MaybeTlsStream::Tls(Box::new(tls_stream)), h2))
-}
-
-async fn wrap_tls_over_stream(
-    stream: MaybeTlsStream,
-    host: &str,
-    tls: &Arc<rustls::ClientConfig>,
-    deadline: tokio::time::Instant,
-) -> Result<(MaybeTlsStream, bool), HttpError> {
-    match stream {
-        MaybeTlsStream::Plain(tcp) => wrap_tls(tcp, host, tls, deadline).await,
-        MaybeTlsStream::Tls(_) => Err(HttpError::Proxy(
-            "nested TLS over HTTPS proxy not supported".into(),
-        )),
-    }
-}
-
-struct ConnectTarget<'a> {
-    host: &'a str,
-    port: u16,
-    is_tls: bool,
-    tunnel_plain_http: bool,
-}
-
-async fn connect_stream_inner(
-    target: ConnectTarget<'_>,
-    resolved_proxy: Option<&ResolvedProxy>,
-    dns: Option<&Arc<dyn DnsResolver>>,
-    tls: &Arc<rustls::ClientConfig>,
-    connect_timeout: Duration,
-) -> Result<(MaybeTlsStream, bool, bool), HttpError> {
-    let ConnectTarget {
-        host,
-        port,
-        is_tls,
-        tunnel_plain_http,
-    } = target;
-    let deadline = tokio::time::Instant::now() + connect_timeout;
-    let target_url = format!(
-        "{}://{}/",
-        if is_tls { "https" } else { "http" },
-        format_authority(host, port)
-    );
-    let raw_proxy = resolved_proxy.and_then(|p| p.raw_proxy_for_url(&target_url));
-    if let Some(proxy_str) = raw_proxy {
-        let proxy = Url::parse(proxy_str).map_err(|e| HttpError::Proxy(e.to_string()))?;
-        match proxy.scheme() {
-            "http" | "https" if !is_tls && !tunnel_plain_http => {
-                let proxy_host = proxy
-                    .host_str()
-                    .ok_or_else(|| HttpError::Proxy("proxy url missing host".into()))?;
-                let proxy_port = proxy.port_or_known_default().unwrap_or(80);
-                let tcp = connect_tcp_direct(proxy_host, proxy_port, None, deadline).await?;
-                let (stream, h2) = if proxy.scheme() == "https" {
-                    wrap_tls(tcp, proxy_host, tls, deadline).await?
-                } else {
-                    (MaybeTlsStream::Plain(tcp), false)
-                };
-                return Ok((stream, true, h2));
-            }
-            "http" | "https" => {
-                let tunneled = connect_via_http_tunnel(&proxy, host, port, tls, deadline).await?;
-                let (stream, h2) = if is_tls {
-                    wrap_tls_over_stream(tunneled, host, tls, deadline).await?
-                } else {
-                    (tunneled, false)
-                };
-                return Ok((stream, false, h2));
-            }
-            "socks5" | "socks5h" => {
-                let resolve_locally = proxy.scheme() == "socks5";
-                let tcp =
-                    connect_via_socks5(&proxy, host, port, resolve_locally, dns, deadline).await?;
-                let (stream, h2) = if is_tls {
-                    wrap_tls(tcp, host, tls, deadline).await?
-                } else {
-                    (MaybeTlsStream::Plain(tcp), false)
-                };
-                return Ok((stream, false, h2));
-            }
-            other => {
-                return Err(HttpError::Proxy(format!(
-                    "unsupported proxy scheme: {other}"
-                )));
-            }
-        }
-    }
-    let tcp = connect_tcp_direct(host, port, dns, deadline).await?;
-    let (stream, h2) = if is_tls {
-        wrap_tls(tcp, host, tls, deadline).await?
-    } else {
-        (MaybeTlsStream::Plain(tcp), false)
-    };
-    Ok((stream, false, h2))
-}
-
-pub(crate) async fn connect_tunnel_stream(
-    host: &str,
-    port: u16,
-    is_tls: bool,
-    resolved_proxy: Option<&ResolvedProxy>,
-    tls: &Arc<rustls::ClientConfig>,
-    connect_timeout: Duration,
-) -> Result<MaybeTlsStream, HttpError> {
-    let (stream, _, _) = connect_stream_inner(
-        ConnectTarget {
-            host,
-            port,
-            is_tls,
-            tunnel_plain_http: true,
-        },
-        resolved_proxy,
-        None,
-        tls,
-        connect_timeout,
-    )
-    .await?;
-    Ok(stream)
 }
 
 impl tower::Service<Uri> for HttpConnector {
     type Response = HttpStream;
     type Error = HttpError;
-    type Future = BoxFuture<'static, Result<Self::Response, Self::Error>>;
+    type Future =
+        Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
 
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
@@ -628,7 +165,7 @@ impl tower::Service<Uri> for HttpConnector {
         let tls = Arc::clone(&self.tls);
         let connect_timeout = self.connect_timeout;
         let resolved_proxy = self.resolved_proxy.clone();
-        let dns = self.dns.clone();
+        let dns = self.dns;
         Box::pin(async move {
             let scheme = dst.scheme_str().unwrap_or("http");
             let is_tls = match scheme {
@@ -644,7 +181,7 @@ impl tower::Service<Uri> for HttpConnector {
                 .host()
                 .ok_or_else(|| HttpError::InvalidUrl("missing host".into()))?;
             let port = dst.port_u16().unwrap_or(if is_tls { 443 } else { 80 });
-            let (stream, is_proxied_http, negotiated_h2) = connect_stream_inner(
+            let (stream, is_proxied_http) = crate::transport::connect_stream(
                 ConnectTarget {
                     host,
                     port,
@@ -652,7 +189,7 @@ impl tower::Service<Uri> for HttpConnector {
                     tunnel_plain_http: false,
                 },
                 resolved_proxy.as_ref(),
-                dns.as_ref(),
+                dns,
                 &tls,
                 connect_timeout,
             )
@@ -660,36 +197,13 @@ impl tower::Service<Uri> for HttpConnector {
             Ok(HttpStream {
                 io: TokioIo::new(stream),
                 is_proxied_http,
-                negotiated_h2,
             })
         })
     }
 }
 
-fn format_authority(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
-
-fn basic_proxy_auth_header(proxy: &Url) -> Option<String> {
-    if proxy.username().is_empty() && proxy.password().is_none() {
-        return None;
-    }
-    let user = percent_encoding::percent_decode_str(proxy.username()).decode_utf8_lossy();
-    let pass = percent_encoding::percent_decode_str(proxy.password().unwrap_or_default())
-        .decode_utf8_lossy();
-    let creds = format!("{user}:{pass}");
-    Some(format!(
-        "Basic {}",
-        crate::base64::encode_standard(creds.as_bytes())
-    ))
-}
-
 pub struct ClientBuilder {
-    tls: Option<rustls::ClientConfig>,
+    tls: Option<Arc<rustls::ClientConfig>>,
     connect_timeout: Duration,
     timeout: Option<Duration>,
     pool_idle_timeout: Duration,
@@ -697,7 +211,7 @@ pub struct ClientBuilder {
     user_agent: Option<String>,
     redirect_limit: usize,
     resolved_proxy: Option<ResolvedProxy>,
-    dns: Option<Arc<dyn DnsResolver>>,
+    dns: DnsPolicy,
 }
 
 impl Default for ClientBuilder {
@@ -717,11 +231,11 @@ impl ClientBuilder {
             user_agent: None,
             redirect_limit: 10,
             resolved_proxy: None,
-            dns: None,
+            dns: DnsPolicy::Unrestricted,
         }
     }
 
-    pub fn use_preconfigured_tls(mut self, tls: rustls::ClientConfig) -> Self {
+    pub fn use_preconfigured_tls(mut self, tls: Arc<rustls::ClientConfig>) -> Self {
         self.tls = Some(tls);
         self
     }
@@ -766,16 +280,17 @@ impl ClientBuilder {
         self
     }
 
-    pub fn dns_resolver(mut self, resolver: Arc<dyn DnsResolver>) -> Self {
-        self.dns = Some(resolver);
+    pub fn dns_policy(mut self, policy: DnsPolicy) -> Self {
+        self.dns = policy;
         self
     }
 
     pub fn build(self) -> Result<Client, HttpError> {
         let tls = match self.tls {
-            Some(cfg) => Arc::new(cfg),
-            None => crate::tls::shared_client_config(true, true)
-                .map_err(|e| HttpError::Other(e.to_string()))?,
+            Some(cfg) => cfg,
+            None => {
+                crate::tls::default_client_config().map_err(|e| HttpError::Other(e.to_string()))?
+            }
         };
         let connector = HttpConnector {
             tls,
@@ -1181,7 +696,7 @@ mod bounded_tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn test_client() -> Client {
-        let tls = crate::tls::client_config_with_options(false, false, &[], false).expect("tls");
+        let tls = crate::tls::shared_client_config(crate::tls::RootPolicy::Empty).expect("tls");
         Client::builder()
             .use_preconfigured_tls(tls)
             .no_proxy()

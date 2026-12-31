@@ -269,12 +269,12 @@ pub fn import(module: &str, name: &str) -> Option<&'static CoreFn> {
     table.iter().find(|f| f.name == name)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, deser::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct AbiSection {
     pub abi: String,
     pub wit: String,
     pub worlds: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub sdk: String,
 }
 

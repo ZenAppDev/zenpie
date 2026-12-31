@@ -3,7 +3,7 @@
 
 ## System
 ZenPie is a split-binary local/remote AI gateway, plugin host, and desktop workspace operated by a single developer or small team on macOS, Windows, or Linux/Docker:
-- `zenpie` (`crates/gateway/zenpie-gateway`): headless gateway and CLI (`zenpie serve` on `:3625` inference / `:3626` admin WS), built with pure `deser` and native `zenpie-x::http` (`hyper` + `tokio-rustls`), with zero GUI/WebView dependencies.
+- `zenpie` (`crates/gateway/zenpie-gateway`): headless gateway and CLI (`zenpie serve` on `:3625` inference / `:3626` admin WS), built with `serde`/`serde_json` and native `zenpie-x::http` (`hyper` + `tokio-rustls`), with zero GUI/WebView dependencies.
 - `zenpie-gui` (`crates/gui/zenpie-gui` + `crates/gui/zenpie-gui-model` + `apps/desktop-ui`): C2 desktop host with a resident platform-native system tray (`zenpie-gui --tray`) and an on-demand Tauri 2 + React 19 main window (`zenpie-gui`, closing exits the process to reclaim WebKit/WebView helper processes), communicating with the gateway over `:3626` WS RPC (`crates/shared/zenpie-client`) and local IPC.
 
 Desktop mode binds loopback (`127.0.0.1`) by default; remote Docker/Linux deployments expose `:3625` and `:3626` over LAN or HTTPS reverse proxy (assumed). Core Wasm plugins run inside `wasmi` (`crates/gateway/zenpie-host`), and local AI tool config takeover (`crates/gateway/zenpie-agent`) edits host coding-tool files and macOS Keychain. `tests/`, `scripts/` (except `scripts/release.py` in CI), `docs/`, and `assets/brand/` do not ship in end-user binaries.

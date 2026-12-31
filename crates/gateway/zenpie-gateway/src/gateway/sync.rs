@@ -36,7 +36,7 @@ const TOMBSTONE_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 const MAX_MANIFEST_TOMBSTONES: usize = 256;
 const SECRETS_FILE: &str = "secrets/secrets.enc.json";
 
-#[derive(Debug, Clone, Default, deser::Serialize, deser::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct ResolutionPin {
     local_hash: Option<String>,
     remote_hash: Option<String>,
@@ -414,7 +414,9 @@ fn build_manifest_timestamps(
                 .map(|(p, &ts)| (p.clone(), ts)),
         )
         .collect();
-    tombstones.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    zenpie_x::sort::sort_by(&mut tombstones, |a, b| {
+        b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+    });
     tombstones.truncate(MAX_MANIFEST_TOMBSTONES);
     out.extend(tombstones);
     out

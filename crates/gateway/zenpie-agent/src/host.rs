@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_host::bus::{CallContext, SlotBus};
 use zenpie_host::discovery::{self, Staged};
 use zenpie_host::loader::Loader;
@@ -74,7 +74,7 @@ pub(super) fn io(e: impl fmt::Display) -> HostError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[deser(tag = "state", rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LocalState {
     Active,
@@ -117,23 +117,23 @@ pub struct LocalApplyOutcome {
 pub struct AgentSyncRecord {
     pub last_snapshot_id: String,
     pub last_synced_at: u64,
-    #[deser(default)]
+    #[serde(default)]
     pub managed_files_sha256: BTreeMap<String, String>,
-    #[deser(default)]
+    #[serde(default)]
     pub drift_detected: bool,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain: Vec<KeychainRecord>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_rollback: Option<LauncherRollbackRecord>,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub applied_fields: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct AgentSyncStateFile {
-    #[deser(default = sync_state_schema())]
+    #[serde(default = "sync_state_schema")]
     pub(super) schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub(super) agents: BTreeMap<String, AgentSyncRecord>,
 }
 
@@ -189,7 +189,7 @@ pub struct LocalHost {
     pub(super) saved_settings: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
     pub(super) settings_io_lock: Mutex<()>,
     pub(super) sync_state: Mutex<AgentSyncStateFile>,
-    pub(super) http: RwLock<zenpie_x::ota::HttpClient>,
+    pub(super) http: RwLock<zenpie_x::http::Client>,
     pub(super) staged: Mutex<BTreeMap<String, Staged>>,
     pub(super) host_policy: HostPolicy,
 }
@@ -285,10 +285,7 @@ impl LocalHost {
         };
         let loader = Loader::new(WasmRuntime::default(), Arc::new(SlotBus::new()), services)
             .with_metadata_cache(dirs.cache.join("agent-plugin-metadata.json"));
-        let http = net_cfg
-            .as_ref()
-            .and_then(|cfg| zenpie_x::ota::http_client_with_network_config(&[], cfg).ok())
-            .map_or_else(|| zenpie_x::ota::http_client().map_err(io), Ok)?;
+        let http = build_agent_http_client(net_cfg.as_ref())?;
         let host = Self {
             plugin_transport,
             http_policy,
@@ -316,7 +313,7 @@ impl LocalHost {
         Ok(host)
     }
 
-    pub(super) fn http_client(&self) -> zenpie_x::ota::HttpClient {
+    pub(super) fn http_client(&self) -> zenpie_x::http::Client {
         self.http
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -325,11 +322,7 @@ impl LocalHost {
 
     pub fn reload_http_client(&self) {
         let net_cfg = zenpie_x::proxy::load_network_config(&self.dirs).ok();
-        let next = net_cfg
-            .as_ref()
-            .and_then(|cfg| zenpie_x::ota::http_client_with_network_config(&[], cfg).ok())
-            .or_else(|| zenpie_x::ota::http_client().ok());
-        if let Some(client) = next {
+        if let Ok(client) = build_agent_http_client(net_cfg.as_ref()) {
             *self.http.write().unwrap_or_else(PoisonError::into_inner) = client;
         }
         let plugin_net = zenpie_core::net::NetConfig {
@@ -950,7 +943,7 @@ impl LocalHost {
 
     pub(super) fn persist_ledger(
         &self,
-        mutate: impl FnOnce(&mut TrustLedger) -> bool,
+        mutate: &mut dyn FnMut(&mut TrustLedger) -> bool,
     ) -> Result<(), HostError> {
         let mut ledger = lock(&self.ledger);
         let updated =
@@ -987,4 +980,23 @@ impl LocalHost {
     pub fn dirs(&self) -> &Dirs {
         &self.dirs
     }
+}
+
+fn build_agent_http_client(
+    net_cfg: Option<&zenpie_x::proxy::NetworkConfig>,
+) -> Result<zenpie_x::http::Client, HostError> {
+    if let Some(cfg) = net_cfg
+        && let Ok(client) = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+            network: Some(cfg.clone()),
+            max_redirects: 10,
+            ..zenpie_core::net::NetConfig::default()
+        })
+    {
+        return Ok(client);
+    }
+    zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+        max_redirects: 10,
+        ..zenpie_core::net::NetConfig::default()
+    })
+    .map_err(io)
 }

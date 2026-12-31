@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{
     AgentModelSupport, AgentRowDto, InFlightRequest, McpServerInfo, ModelPolicyDto, OtaSnapshotDto,
     PeerInfo, ProviderQuotaResponse, ProviderQuotaStatus, ReflectedToolInfo, RequestPhase,
@@ -279,7 +279,9 @@ fn build_agent_items(
         ));
     }
 
-    rows.sort_by(|a, b| b.synced.cmp(&a.synced).then_with(|| a.name.cmp(&b.name)));
+    zenpie_x::sort::sort_by(&mut rows, |a, b| {
+        b.synced.cmp(&a.synced).then_with(|| a.name.cmp(&b.name))
+    });
     rows
 }
 
@@ -554,17 +556,13 @@ pub(super) fn apply_inflight_phase_event(
         return false;
     }
     let mut changed = false;
-    store.update(|snap| {
-        if req.phase.is_terminal() {
-            let before = snap.in_flight.len();
-            snap.in_flight
-                .retain(|item| item.request_id != req.request_id);
-            changed = snap.in_flight.len() != before;
-            return;
-        }
-        if is_mcp_noise_inflight(&req) {
-            return;
-        }
+    let mut snap = store.edit();
+    if req.phase.is_terminal() {
+        let before = snap.in_flight.len();
+        snap.in_flight
+            .retain(|item| item.request_id != req.request_id);
+        changed = snap.in_flight.len() != before;
+    } else if !is_mcp_noise_inflight(&req) {
         let next = inflight_to_tray_item(&req, locale);
         if let Some(existing) = snap
             .in_flight
@@ -600,7 +598,7 @@ pub(super) fn apply_inflight_phase_event(
                 changed = true;
             }
         }
-    });
+    }
     changed
 }
 
@@ -708,14 +706,15 @@ fn apply_status_summary(
 
 fn mark_gateway_offline(store: &TrayStore, notify: &dyn Fn()) {
     let mut changed = false;
-    store.update(|snap| {
+    {
+        let mut snap = store.edit();
         if snap.summary.gateway_running || snap.uptime_secs != 0 || !snap.in_flight.is_empty() {
             snap.summary.gateway_running = false;
             snap.uptime_secs = 0;
             snap.in_flight.clear();
             changed = true;
         }
-    });
+    }
     if changed {
         notify();
     }
@@ -737,7 +736,7 @@ pub(super) async fn pull_live_snapshot(
         let (today_requests, today_tokens, avg_latency_ms, _) =
             resolve_usage_totals(&mon.traces, mon.usage_summary, mon.usage_status);
         let traffic_agents = collect_traffic_agents(&mon.traces, &mon.inflight);
-        let idle_agents = if store.read(|s| s.agents.is_empty())
+        let idle_agents = if store.read().agents.is_empty()
             && (!mon.agents.is_empty() || !traffic_agents.is_empty())
         {
             Some(build_agent_items(
@@ -751,10 +750,11 @@ pub(super) async fn pull_live_snapshot(
             None
         };
         let mut changed = false;
-        store.update(|snap| {
+        {
+            let mut snap = store.edit();
             let prev = snap.summary.clone();
             apply_status_summary(
-                snap,
+                &mut snap,
                 &mon.status,
                 fallback_addr,
                 today_requests,
@@ -763,7 +763,7 @@ pub(super) async fn pull_live_snapshot(
             );
             snap.skills_count = mon.skills_count;
             if let Some(ota) = mon.ota.as_ref() {
-                apply_ota_dto(snap, ota, locale);
+                apply_ota_dto(&mut snap, ota, locale);
             }
             if let Some(agents) = idle_agents {
                 snap.summary.active_agents = agents.len();
@@ -771,7 +771,7 @@ pub(super) async fn pull_live_snapshot(
                 changed = true;
             }
             changed |= snap.summary != prev;
-        });
+        }
         if changed {
             notify();
         }
@@ -825,9 +825,10 @@ pub(super) async fn pull_live_snapshot(
     let skills_enabled = boot.status.skills_enabled;
     let skills_count = boot.skills_count;
 
-    store.update(|snap| {
+    {
+        let mut snap = store.edit();
         apply_status_summary(
-            snap,
+            &mut snap,
             &boot.status,
             fallback_addr,
             today_requests,
@@ -845,9 +846,9 @@ pub(super) async fn pull_live_snapshot(
         snap.recent_requests = recent_requests;
         snap.skills_count = skills_count;
         if let Some(ota) = boot.ota.as_ref() {
-            apply_ota_dto(snap, ota, locale);
+            apply_ota_dto(&mut snap, ota, locale);
         }
-    });
+    }
     notify();
     true
 }

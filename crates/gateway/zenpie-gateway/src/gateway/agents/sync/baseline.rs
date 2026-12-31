@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_agent::{ChangeGroup, ChangeKind, FileChange, Preview, SKILL_MANIFEST};
 use zenpie_x::json::{Map, Number, Value};
 
@@ -15,7 +15,7 @@ const BASELINE_SCHEMA_VERSION: u32 = 1;
 pub struct BaselineFileEntry {
     pub path: String,
     pub real: PathBuf,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<String>,
 }
 
@@ -27,66 +27,32 @@ pub struct BaselineMcpEntry {
     pub value: Value,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[deser(deserialize_as = deser::adapters::FromInto<Value>)]
-enum PresentValue {
-    #[default]
-    Absent,
-    Present(Value),
-}
-
-impl From<Value> for PresentValue {
-    fn from(value: Value) -> Self {
-        Self::Present(value)
-    }
-}
-
-#[derive(Deserialize)]
-struct BaselineStructuredEntryWire {
-    path: String,
-    real: PathBuf,
-    keys: Vec<String>,
-    #[deser(default)]
-    original: PresentValue,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(deserialize_as = deser::adapters::FromInto<BaselineStructuredEntryWire>)]
 pub struct BaselineStructuredEntry {
     pub path: String,
     pub real: PathBuf,
     pub keys: Vec<String>,
-    #[deser(skip_serializing_if = Option::is_none)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "zenpie_x::json::some_value"
+    )]
     pub original: Option<Value>,
-}
-
-impl From<BaselineStructuredEntryWire> for BaselineStructuredEntry {
-    fn from(wire: BaselineStructuredEntryWire) -> Self {
-        Self {
-            path: wire.path,
-            real: wire.real,
-            keys: wire.keys,
-            original: match wire.original {
-                PresentValue::Absent => None,
-                PresentValue::Present(v) => Some(v),
-            },
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TakeoverBaseline {
     pub schema_version: u32,
     pub plugin_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub captured_at: u64,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, BaselineFileEntry>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_mcp_entries: Vec<BaselineMcpEntry>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_model_entries: Vec<BaselineMcpEntry>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structured_entries: Vec<BaselineStructuredEntry>,
 }
 
@@ -982,7 +948,7 @@ fn apply_structured_entry_list(
         .copied()
         .filter(|e| e.original.is_none())
         .collect();
-    deletions.sort_by_key(|a| std::cmp::Reverse(a.keys.len()));
+    zenpie_x::sort::sort_by_key(&mut deletions, |a| std::cmp::Reverse(a.keys.len()));
     for entry in deletions {
         apply(&entry.keys, None);
     }
@@ -1024,7 +990,7 @@ fn apply_untracked_plugin_unsync_edits(
             None => plugin_deletions.push(keys),
         }
     }
-    plugin_deletions.sort_by_key(|a| std::cmp::Reverse(a.len()));
+    zenpie_x::sort::sort_by_key(&mut plugin_deletions, |a| std::cmp::Reverse(a.len()));
     for keys in plugin_deletions {
         if let Some(updated) = apply_structured_edit(virt_path, &text, &keys, None) {
             text = updated;

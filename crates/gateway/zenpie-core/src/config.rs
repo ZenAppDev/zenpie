@@ -5,7 +5,7 @@ mod policy;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_x::json::Value;
 
 use crate::crypto::CryptoError;
@@ -76,28 +76,28 @@ pub struct ApiKeyRecord {
     pub id: String,
     pub label: String,
     pub sha256: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_zones: Vec<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_envs: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     pub created_at: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PricingOverridesConfig {
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_multipliers: BTreeMap<String, f64>,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_billing_modes: BTreeMap<String, zenpie_api::BillingMode>,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_overrides: BTreeMap<String, zenpie_api::ModelPricing>,
 }
 
@@ -235,23 +235,23 @@ impl PricingOverridesConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZoneProfileRecord {
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_zones: Vec<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_envs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredKey {
     pub id: u64,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
     pub secret: String,
-    #[deser(default = one())]
+    #[serde(default = "one")]
     pub weight: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub priority: u32,
 }
 
@@ -261,41 +261,41 @@ fn one() -> u32 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PoolSpec {
-    #[deser(default)]
+    #[serde(default)]
     pub strategy: Strategy,
-    #[deser(default)]
+    #[serde(default)]
     pub keys: Vec<StoredKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct NetSettings {
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_roots: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerRecord {
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub name: String,
     pub zone: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
     pub inference_url: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_url: Option<String>,
     pub api_key: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_key: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_roots: Vec<PathBuf>,
-    #[deser(default)]
+    #[serde(default)]
     pub allow_insecure_http: bool,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub enabled: bool,
 }
 
@@ -310,49 +310,49 @@ fn default_local_zone() -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayConfig {
     pub schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub instance_id: String,
-    #[deser(default = default_local_zone())]
+    #[serde(default = "default_local_zone")]
     pub zone: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub admin_keys: Vec<AdminKeyRecord>,
-    #[deser(default)]
+    #[serde(default)]
     pub api_keys: Vec<ApiKeyRecord>,
-    #[deser(default)]
+    #[serde(default)]
     pub active_plugins: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub plugin_settings: BTreeMap<String, BTreeMap<String, Value>>,
-    #[deser(default)]
+    #[serde(default)]
     pub keypools: BTreeMap<String, BTreeMap<String, PoolSpec>>,
-    #[deser(default)]
+    #[serde(default)]
     pub granted_hosts: BTreeMap<String, Vec<String>>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<PeerRecord>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zone_profiles: Vec<ZoneProfileRecord>,
-    #[deser(default, skip_serializing_if = PipelineConfigRecord::is_empty)]
+    #[serde(default, skip_serializing_if = "PipelineConfigRecord::is_empty")]
     pub pipeline: PipelineConfigRecord,
-    #[deser(default, skip_serializing_if = ProtocolConfigRecord::is_default)]
+    #[serde(default, skip_serializing_if = "ProtocolConfigRecord::is_default")]
     pub protocol: ProtocolConfigRecord,
-    #[deser(default, skip_serializing_if = RouterConfig::is_empty)]
+    #[serde(default, skip_serializing_if = "RouterConfig::is_empty")]
     pub router: RouterConfig,
-    #[deser(default, skip_serializing_if = WebSearchMode::is_default)]
+    #[serde(default, skip_serializing_if = "WebSearchMode::is_default")]
     pub web_search_mode: WebSearchMode,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_web_search_modes: BTreeMap<String, WebSearchMode>,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_protocols: BTreeMap<String, String>,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_visibility: BTreeMap<String, ProviderModelSelection>,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_custom_models: BTreeMap<String, Vec<String>>,
-    #[deser(default, skip_serializing_if = ModelPolicyConfig::is_empty)]
+    #[serde(default, skip_serializing_if = "ModelPolicyConfig::is_empty")]
     pub model_policy: ModelPolicyConfig,
-    #[deser(default, skip_serializing_if = PricingOverridesConfig::is_empty)]
+    #[serde(default, skip_serializing_if = "PricingOverridesConfig::is_empty")]
     pub pricing_overrides: PricingOverridesConfig,
-    #[deser(default)]
+    #[serde(default)]
     pub net: NetSettings,
 }
 

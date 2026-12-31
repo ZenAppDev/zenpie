@@ -18,7 +18,7 @@ use crate::protocol_meta::{
     parse_protocol_snippets_meta,
 };
 
-fn parse_action_meta<T: for<'de> deser::Deserialize<'de> + Default>(
+fn parse_action_meta<T: for<'de> serde::Deserialize<'de> + Default>(
     mut value: zenpie_x::json::Value,
 ) -> T {
     if value.get("ok").and_then(zenpie_x::json::Value::as_bool) == Some(false) {

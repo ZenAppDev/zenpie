@@ -1,7 +1,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_abi::json::{Map, Value};
 
 use crate::{ProviderFinishRequest, redacted};
@@ -38,7 +38,7 @@ impl ProbedLocalSource {
 pub struct ProbedLocalImport {
     pub session_id: String,
     pub sources: Vec<ProbedLocalSource>,
-    #[deser(default)]
+    #[serde(default)]
     pub allow_manual_paste: bool,
 }
 
@@ -65,13 +65,13 @@ pub struct ProviderFinishLocalImportRequest {
 pub struct PreparedMcpSecretDto {
     pub kind: String,
     pub name: String,
-    #[deser(default)]
+    #[serde(default)]
     pub bearer: bool,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub existing_pool: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub has_existing_secret: bool,
 }
 
@@ -92,9 +92,9 @@ impl fmt::Debug for PreparedMcpSecretDto {
 pub struct HubMcpPrepareAddRequest {
     pub plugin_id: String,
     pub values: Map<String, Value>,
-    #[deser(default)]
+    #[serde(default)]
     pub secrets: Vec<PreparedMcpSecretDto>,
-    #[deser(default)]
+    #[serde(default)]
     pub agents: Vec<String>,
 }
 
@@ -103,7 +103,7 @@ pub struct HubMcpPrepareUpdateRequest {
     pub plugin_id: String,
     pub server_id: String,
     pub values: Map<String, Value>,
-    #[deser(default)]
+    #[serde(default)]
     pub secrets: Vec<PreparedMcpSecretDto>,
 }
 
@@ -130,7 +130,7 @@ pub struct HubRouterSaveRequest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum CliInstallStatusDto {
     Installed,
     NeedsUpdate,
@@ -140,7 +140,7 @@ pub enum CliInstallStatusDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct CliInstallInfoDto {
     pub status: CliInstallStatusDto,
     pub executable_path: Option<PathBuf>,
@@ -152,7 +152,7 @@ pub struct CliInstallInfoDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct SystemInfoDto {
     pub os: String,
     pub arch: String,

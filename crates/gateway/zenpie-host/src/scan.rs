@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_x::crypto::Sha256Hasher;
 
 use crate::{HostPolicy, Manifest, ManifestError, ScanError};
@@ -246,11 +246,11 @@ pub struct FileStat {
     pub size: u64,
     pub mtime_secs: u64,
     pub mtime_nanos: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub ctime_secs: i64,
-    #[deser(default)]
+    #[serde(default)]
     pub ctime_nanos: i64,
-    #[deser(default)]
+    #[serde(default)]
     pub ino: u64,
 }
 
@@ -263,9 +263,9 @@ pub struct ScanIndexEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanIndex {
-    #[deser(default = scan_index_schema())]
+    #[serde(default = "scan_index_schema")]
     pub schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub entries: BTreeMap<String, ScanIndexEntry>,
 }
 
@@ -369,7 +369,7 @@ fn collect_plugin_stats(path: &Path, manifest: &Manifest) -> Result<Vec<FileStat
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_error(&assets, &e)),
     }
-    stats.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    zenpie_x::sort::sort_by(&mut stats, |a, b| a.rel_path.cmp(&b.rel_path));
     Ok(stats)
 }
 

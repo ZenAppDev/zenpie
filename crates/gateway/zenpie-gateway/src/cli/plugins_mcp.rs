@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use deser::Serialize;
+use serde::Serialize;
 use zenpie_host::probe::CrashGuard;
 use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, TrustLedger, Version, digest_dir, gate, scan_root,
@@ -102,7 +102,7 @@ pub(super) fn plugins_list(
             outcome: format!("scan failed: {err}"),
         });
     }
-    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    zenpie_x::sort::sort_by(&mut rows, |a, b| a.id.cmp(&b.id));
     if json {
         return print_json(&rows);
     }

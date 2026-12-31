@@ -6,8 +6,8 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use zenpie_api::DiscoveredPlugin;
 use zenpie_host::discovery::Source;
+use zenpie_x::http::Client as HttpClient;
 use zenpie_x::icon::{MAX_PLUGIN_ICON_BYTES, validate_icon_svg};
-use zenpie_x::ota::HttpClient;
 
 const ICON_FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 const ICON_FETCH_CONCURRENCY: usize = 6;

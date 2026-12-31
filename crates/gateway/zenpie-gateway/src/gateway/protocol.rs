@@ -286,7 +286,7 @@ impl ProtocolManager {
                 if let Some(arr) = item.get("endpoints").and_then(Value::as_array) {
                     for ep in arr {
                         if let Ok(parsed) =
-                            zenpie_x::json::from_value_direct::<ProtocolEndpointSpec>(ep.clone())
+                            zenpie_x::json::from_value::<ProtocolEndpointSpec>(ep.clone())
                         {
                             endpoints.push(normalize_endpoint_spec(parsed));
                         }
@@ -405,7 +405,7 @@ impl ProtocolManager {
             (lease.plugin_id().to_string(), lease.generation(), v)
         };
         let telemetry_specs = parse_telemetry_specs(&value);
-        let caps = zenpie_x::json::from_value_direct::<ProtocolCapabilities>(value)
+        let caps = zenpie_x::json::from_value::<ProtocolCapabilities>(value)
             .map(normalize_capabilities)
             .map_err(|e| tracing::warn!(plugin = %plugin_id, error = %e, "解析 protocol.capabilities JSON 失败"))
             .ok()?;

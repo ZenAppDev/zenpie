@@ -264,9 +264,7 @@ async fn start_inner(
 ) -> Result<RunningGateway, GatewayError> {
     let trace_boot = std::env::var_os("ZENPIE_TRACE_BOOT").is_some();
     let t_boot = std::time::Instant::now();
-    // Pre-warm full TLS root store (webpki + native roots) concurrently with local boot.
-    // First outbound HTTPS call awaits this OnceLock, preserving identical first-request trust.
-    zenpie_x::tls::prewarm_client_config(true, true);
+    zenpie_x::tls::prewarm_default_client_config();
     let cfg_err = |e: std::io::Error| GatewayError::Config(e.to_string());
     opts.dirs.ensure().map_err(cfg_err)?;
     let t_dirs = t_boot.elapsed().as_secs_f64() * 1000.0;
@@ -679,16 +677,10 @@ fn json_bytes_into_response(
 }
 
 fn json_err_is_data(err: &zenpie_x::json::JsonError) -> bool {
-    matches!(
-        err.kind(),
-        deser::ErrorKind::InvalidType
-            | deser::ErrorKind::InvalidValue
-            | deser::ErrorKind::MissingField
-            | deser::ErrorKind::UnknownField
-            | deser::ErrorKind::UnknownVariant
-    )
+    err.is_data()
 }
 
+#[inline(never)]
 async fn extract_json_bytes(
     req: axum::extract::Request,
 ) -> Result<axum::body::Bytes, axum::response::Response> {
@@ -709,6 +701,7 @@ async fn extract_json_bytes(
         .map_err(IntoResponse::into_response)
 }
 
+#[inline(never)]
 fn json_decode_rejection(err: zenpie_x::json::JsonError) -> axum::response::Response {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
@@ -721,102 +714,359 @@ fn json_decode_rejection(err: zenpie_x::json::JsonError) -> axum::response::Resp
     (status, err.to_string()).into_response()
 }
 
+type JsonBytesFuture = std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = Result<axum::body::Bytes, axum::response::Response>>
+            + Send,
+    >,
+>;
+
+pub(crate) struct JsonExtractFuture<T>(JsonBytesFuture, std::marker::PhantomData<fn() -> T>);
+
+impl<T: serde::de::DeserializeOwned> std::future::Future for JsonExtractFuture<T> {
+    type Output = Result<Json<T>, axum::response::Response>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        self.0.as_mut().poll(cx).map(|res| {
+            let bytes = res?;
+            zenpie_x::json::from_slice(&bytes)
+                .map(Json)
+                .map_err(json_decode_rejection)
+        })
+    }
+}
+
+pub(crate) struct OptionalJsonExtractFuture<T>(
+    Option<JsonBytesFuture>,
+    std::marker::PhantomData<fn() -> T>,
+);
+
+impl<T: serde::de::DeserializeOwned> std::future::Future for OptionalJsonExtractFuture<T> {
+    type Output = Result<Option<Json<T>>, axum::response::Response>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let Some(fut) = self.0.as_mut() else {
+            return std::task::Poll::Ready(Ok(None));
+        };
+        fut.as_mut().poll(cx).map(|res| {
+            let bytes = res?;
+            zenpie_x::json::from_slice(&bytes)
+                .map(|v| Some(Json(v)))
+                .map_err(json_decode_rejection)
+        })
+    }
+}
+
 impl<T, S> axum::extract::FromRequest<S> for Json<T>
 where
-    T: for<'de> deser::Deserialize<'de>,
+    T: serde::de::DeserializeOwned,
     S: Send + Sync,
 {
     type Rejection = axum::response::Response;
 
-    async fn from_request(
+    fn from_request(
         req: axum::extract::Request,
         _state: &S,
-    ) -> Result<Self, Self::Rejection> {
-        let bytes = extract_json_bytes(req).await?;
-        zenpie_x::json::from_slice(&bytes)
-            .map(Self)
-            .map_err(json_decode_rejection)
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+        JsonExtractFuture(Box::pin(extract_json_bytes(req)), std::marker::PhantomData)
     }
 }
 
 impl<T, S> axum::extract::OptionalFromRequest<S> for Json<T>
 where
-    T: for<'de> deser::Deserialize<'de>,
+    T: serde::de::DeserializeOwned,
     S: Send + Sync,
 {
     type Rejection = axum::response::Response;
 
-    async fn from_request(
+    fn from_request(
         req: axum::extract::Request,
-        state: &S,
-    ) -> Result<Option<Self>, Self::Rejection> {
-        if req
+        _state: &S,
+    ) -> impl std::future::Future<Output = Result<Option<Self>, Self::Rejection>> + Send {
+        let fut = req
             .headers()
             .get(axum::http::header::CONTENT_TYPE)
-            .is_none()
-        {
-            return Ok(None);
-        }
-        <Self as axum::extract::FromRequest<S>>::from_request(req, state)
-            .await
-            .map(Some)
+            .is_some()
+            .then(|| Box::pin(extract_json_bytes(req)) as JsonBytesFuture);
+        OptionalJsonExtractFuture(fut, std::marker::PhantomData)
     }
 }
 
 pub(crate) struct Query<T>(pub(crate) T);
 
+#[inline(never)]
 fn parse_query_pairs(raw: &str) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
     if raw.is_empty() {
-        return Vec::new();
+        return pairs;
     }
-    form_urlencoded::parse(raw.as_bytes())
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect()
+    for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
+        let key = k.into_owned();
+        let val = v.into_owned();
+        if let Some(slot) = pairs.iter_mut().find(|(ek, _)| *ek == key) {
+            slot.1 = val;
+        } else {
+            pairs.push((key, val));
+        }
+    }
+    pairs
 }
 
-fn query_rejection(msg: String) -> axum::response::Response {
+#[inline(never)]
+fn query_rejection(err: QueryError) -> axum::response::Response {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
 
-    (StatusCode::BAD_REQUEST, msg).into_response()
+    (StatusCode::BAD_REQUEST, err.0).into_response()
 }
 
-impl<T, S> axum::extract::FromRequestParts<S> for Query<T>
-where
-    T: for<'de> deser::Deserialize<'de>,
-    S: Send + Sync,
-{
-    type Rejection = axum::response::Response;
+#[derive(Debug)]
+struct QueryError(String);
 
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _state: &S,
-    ) -> Result<Self, Self::Rejection> {
-        let pairs = parse_query_pairs(parts.uri.query().unwrap_or(""));
-        let mut out: Option<T> = None;
-        let result = (|| -> Result<(), deser::Error> {
-            let mut driver = deser::de::DeserializeDriver::new(&mut out);
-            driver.set_default_context(deser::Context::with(deser::de::DuplicateKeys::Last));
-            let mut shape = deser::ContainerShape::new();
-            shape.set_multimap(true);
-            driver.emit(deser::Event::MapStart(shape))?;
-            for (k, v) in pairs {
-                driver.emit(deser::Event::Atom(deser::Atom::Str(deser::Text::owned(k))))?;
-                driver.emit(deser::Event::Atom(deser::Atom::Lexical(
-                    deser::Text::owned(v),
-                )))?;
-            }
-            driver.emit(deser::Event::MapEnd)
-        })();
-        match (result, out) {
-            (Ok(()), Some(value)) => Ok(Self(value)),
-            (Err(err), _) => Err(query_rejection(err.to_string())),
-            (Ok(()), None) => Err(query_rejection("invalid query string".into())),
+impl std::fmt::Display for QueryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for QueryError {}
+
+impl serde::de::Error for QueryError {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
+        Self(msg.to_string())
+    }
+}
+
+struct QueryDeserializer {
+    pairs: std::vec::IntoIter<(String, String)>,
+    value: Option<String>,
+}
+
+impl QueryDeserializer {
+    fn new(pairs: Vec<(String, String)>) -> Self {
+        Self {
+            pairs: pairs.into_iter(),
+            value: None,
         }
     }
 }
 
-impl<T: deser::Serialize> axum::response::IntoResponse for Json<T> {
+impl<'de> serde::Deserializer<'de> for QueryDeserializer {
+    type Error = QueryError;
+
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_map(self)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+impl<'de> serde::de::MapAccess<'de> for QueryDeserializer {
+    type Error = QueryError;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        let Some((k, v)) = self.pairs.next() else {
+            return Ok(None);
+        };
+        self.value = Some(v);
+        seed.deserialize(serde::de::value::StringDeserializer::new(k))
+            .map(Some)
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        let val = self.value.take().unwrap_or_default();
+        seed.deserialize(QueryValueDeserializer(val))
+    }
+}
+
+struct QueryValueDeserializer(String);
+
+impl QueryValueDeserializer {
+    fn parse_num<T: std::str::FromStr>(&self) -> Result<T, QueryError>
+    where
+        T::Err: std::fmt::Display,
+    {
+        self.0
+            .parse::<T>()
+            .map_err(|e| QueryError(format!("invalid query value `{}`: {e}", self.0)))
+    }
+}
+
+impl<'de> serde::Deserializer<'de> for QueryValueDeserializer {
+    type Error = QueryError;
+
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_string(self.0)
+    }
+
+    fn deserialize_bool<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        match self.0.as_str() {
+            "true" | "1" => visitor.visit_bool(true),
+            "false" | "0" => visitor.visit_bool(false),
+            _ => Err(QueryError(format!(
+                "invalid boolean query value `{}`",
+                self.0
+            ))),
+        }
+    }
+
+    fn deserialize_i8<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_i8(self.parse_num()?)
+    }
+
+    fn deserialize_i16<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_i16(self.parse_num()?)
+    }
+
+    fn deserialize_i32<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_i32(self.parse_num()?)
+    }
+
+    fn deserialize_i64<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_i64(self.parse_num()?)
+    }
+
+    fn deserialize_u8<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_u8(self.parse_num()?)
+    }
+
+    fn deserialize_u16<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_u16(self.parse_num()?)
+    }
+
+    fn deserialize_u32<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_u32(self.parse_num()?)
+    }
+
+    fn deserialize_u64<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_u64(self.parse_num()?)
+    }
+
+    fn deserialize_f32<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_f32(self.parse_num()?)
+    }
+
+    fn deserialize_f64<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_f64(self.parse_num()?)
+    }
+
+    fn deserialize_option<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        if self.0.is_empty() {
+            visitor.visit_none()
+        } else {
+            visitor.visit_some(self)
+        }
+    }
+
+    fn deserialize_newtype_struct<V: serde::de::Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_enum<V: serde::de::Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_enum(serde::de::IntoDeserializer::into_deserializer(self.0))
+    }
+
+    fn deserialize_ignored_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_unit()
+    }
+
+    serde::forward_to_deserialize_any! {
+        i128 u128 char str string bytes byte_buf unit unit_struct seq tuple
+        tuple_struct map struct identifier
+    }
+}
+
+impl<T, S> axum::extract::FromRequestParts<S> for Query<T>
+where
+    T: serde::de::DeserializeOwned + Send,
+    S: Send + Sync,
+{
+    type Rejection = axum::response::Response;
+
+    fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+        let pairs = parse_query_pairs(parts.uri.query().unwrap_or(""));
+        std::future::ready(
+            T::deserialize(QueryDeserializer::new(pairs))
+                .map(Self)
+                .map_err(query_rejection),
+        )
+    }
+}
+
+impl<T: serde::Serialize> axum::response::IntoResponse for Json<T> {
     fn into_response(self) -> axum::response::Response {
         json_bytes_into_response(zenpie_x::json::to_vec(&self.0))
     }
