@@ -151,8 +151,21 @@ jobs:
     if: needs.release-plan.outputs.release == 'true' && needs.release-plan.outputs.build_desktop == 'true'
     permissions:
       contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: zenappdev-macos-m4, platform: macos, target: aarch64-apple-darwin}
+          - {os: windows-latest, platform: windows-x64, target: x86_64-pc-windows-msvc}
+          - {os: windows-11-arm, platform: windows-arm64, target: aarch64-pc-windows-msvc}
+          - {os: ubuntu-24.04, platform: linux-x64, target: x86_64-unknown-linux-gnu}
+          - {os: ubuntu-24.04-arm, platform: linux-arm64, target: aarch64-unknown-linux-gnu}
     uses: ./.github/workflows/desktop.yml
     with:
+      os: ${{ matrix.os }}
+      platform: ${{ matrix.platform }}
+      target: ${{ matrix.target }}
+      publish_gateway: ${{ needs.release-plan.outputs.build_gateway == 'true' }}
       version: ${{ needs.release-plan.outputs.version }}
       tag: ${{ needs.release-plan.outputs.tag }}
       sha: ${{ needs.release-plan.outputs.sha }}
@@ -165,6 +178,7 @@ jobs:
       contents: write
     uses: ./.github/workflows/gateway.yml
     with:
+      windows_in_desktop: ${{ needs.release-plan.outputs.build_desktop == 'true' }}
       version: ${{ needs.release-plan.outputs.version }}
       tag: ${{ needs.release-plan.outputs.tag }}
       sha: ${{ needs.release-plan.outputs.sha }}
