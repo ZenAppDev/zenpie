@@ -1990,6 +1990,69 @@ fn batch_plugin_updates_mark_updatable_plugins_as_updating() {
     assert!(snap.plugins.iter().all(|p| !p.updating));
 }
 
+#[test]
+fn turning_on_reconciles_effort_even_when_default_model_already_set() {
+    use zenpie_gui::snapshot::UiSnapshot;
+    let mut live = Live::default();
+    live.receive(Update::DetailedModels(vec![
+        model(OPUS, &["low", "medium", "high", "max"]),
+        model(HAIKU, &["low", "medium"]),
+    ]));
+    live.receive(Update::Agents(vec![row(AgentSyncPolicy {
+        mode: AgentOwnershipMode::Private,
+        default_model: Some(OPUS.into()),
+        reasoning_effort: None,
+        ..AgentSyncPolicy::default()
+    })]));
+    let mut limits = zenpie_api::ModelPolicyDto::default();
+    limits
+        .per_agent_reasoning_effort
+        .insert("claude".into(), "medium".into());
+    live.receive(Update::ModelPolicy(limits));
+
+    // Before turning on, snapshot exposes the effective gateway effort ("medium") rather than None.
+    let before = UiSnapshot::from_live(&live, None, Vec::new());
+    assert_eq!(
+        before
+            .agents
+            .iter()
+            .find(|a| a.id == CLAUDE)
+            .and_then(|a| a.effort.as_deref()),
+        Some("medium")
+    );
+
+    // Turning on settles policy.reasoning_effort even though default_model was already present.
+    let sent = saved(&live.turn(CLAUDE, true));
+    assert_eq!(sent.mode, AgentOwnershipMode::Merge);
+    assert_eq!(sent.default_model.as_deref(), Some(OPUS));
+    assert_eq!(sent.reasoning_effort.as_deref(), Some("medium"));
+}
+
+#[test]
+fn snapshot_effort_stays_none_when_neither_policy_nor_model_policy_set_it() {
+    use zenpie_gui::snapshot::UiSnapshot;
+    let mut live = Live::default();
+    live.receive(Update::DetailedModels(vec![model(
+        OPUS,
+        &["low", "medium", "high", "xhigh", "max"],
+    )]));
+    live.receive(Update::Agents(vec![row(AgentSyncPolicy {
+        mode: AgentOwnershipMode::Merge,
+        default_model: Some(OPUS.into()),
+        reasoning_effort: None,
+        ..AgentSyncPolicy::default()
+    })]));
+
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    assert_eq!(
+        snap.agents
+            .iter()
+            .find(|a| a.id == CLAUDE)
+            .and_then(|a| a.effort.as_deref()),
+        None
+    );
+}
+
 /// What a reset more than a day away reads, on the clock of the machine that runs the test.
 fn reset_date(at: u64) -> String {
     let (_, month, day, hour, minute, ..) = zenpie_x::local_time::civil_local_from_unix_secs(at);

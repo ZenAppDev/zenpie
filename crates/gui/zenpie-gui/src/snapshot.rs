@@ -598,7 +598,7 @@ fn project_agent(
         vendor_id: choice.map(|c| c.vendor.id.clone()),
         vendor_name,
         context_text: choice.and_then(|c| c.context).map(context_text),
-        effort: policy.reasoning_effort.clone(),
+        effort: live.effective_effort(agent),
         efforts: choice
             .map(|c| {
                 c.efforts

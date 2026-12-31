@@ -18,8 +18,8 @@ use zenpie_api::{
 use zenpie_decl::Assignment;
 use zenpie_gui_model::agent_sync::{
     AgentOwnershipMode, AgentSyncPolicy, GlobalRulesSnapshot, cap_images,
-    collect_known_pure_passthrough_ids, is_inference_model_pure_passthrough, merge_gateway_models,
-    reconcile_effort_for_model,
+    collect_known_pure_passthrough_ids, explicit_agent_effort, is_inference_model_pure_passthrough,
+    merge_gateway_models, resolve_effective_agent_effort,
 };
 use zenpie_gui_model::cli_install::CliInstallInfo;
 use zenpie_gui_model::federation::TraceRow;
@@ -497,19 +497,42 @@ impl Live {
         let on = self.is_on(agent);
         let mut policy = self.policy(agent).clone();
         if !on {
-            self.settle_on(&mut policy, self.model(agent));
+            self.settle_on(&mut policy, &agent.plugin_id, self.model(agent));
         }
         Some((policy, on))
     }
 
-    fn settle_on(&self, policy: &mut AgentSyncPolicy, model: Option<String>) {
+    fn settle_on(&self, policy: &mut AgentSyncPolicy, plugin_id: &str, model: Option<String>) {
         policy.mode = AgentOwnershipMode::Merge;
-        if policy.default_model.is_none() && model.is_some() {
-            let efforts = self.efforts_of(model.as_deref());
-            policy.reasoning_effort =
-                reconcile_effort_for_model(policy.reasoning_effort.as_deref(), &efforts);
-            policy.default_model = model;
+        let active_model = policy.default_model.clone().or(model);
+        if policy.default_model.is_none() {
+            policy.default_model = active_model.clone();
         }
+        if let Some(m) = active_model.as_deref() {
+            let efforts = self.efforts_of(Some(m));
+            let key = canonical_agent_id(plugin_id);
+            let gateway_effort = self.limits.reasoning_effort_for_agent(Some(&key));
+            policy.reasoning_effort = resolve_effective_agent_effort(
+                policy.reasoning_effort.as_deref(),
+                gateway_effort,
+                &efforts,
+            );
+        }
+    }
+
+    /// The reasoning effort that will actually take effect for this agent on the backend.
+    pub fn effective_effort(&self, agent: &LiveAgentRow) -> Option<String> {
+        let policy = self.policy(agent);
+        let efforts = self.efforts_of(self.model(agent).as_deref());
+        let key = canonical_agent_id(&agent.plugin_id);
+        let gateway_effort = self.limits.reasoning_effort_for_agent(Some(&key));
+        if efforts.is_empty() {
+            return policy
+                .reasoning_effort
+                .clone()
+                .or_else(|| gateway_effort.map(str::to_string));
+        }
+        explicit_agent_effort(policy.reasoning_effort.as_deref(), gateway_effort, &efforts)
     }
 
     pub fn is_on(&self, agent: &LiveAgentRow) -> bool {
@@ -718,8 +741,13 @@ impl Live {
         };
         policy.sync_models = true;
         policy.default_model = Some(model.to_string());
-        policy.reasoning_effort =
-            reconcile_effort_for_model(policy.reasoning_effort.as_deref(), &efforts);
+        let key = canonical_agent_id(plugin_id);
+        let gateway_effort = self.limits.reasoning_effort_for_agent(Some(&key));
+        policy.reasoning_effort = resolve_effective_agent_effort(
+            policy.reasoning_effort.as_deref(),
+            gateway_effort,
+            &efforts,
+        );
         self.apply_policy(plugin_id, policy)
     }
 

@@ -182,13 +182,18 @@ async fn save_policy(plugin_id: &str, req: &RpcRequest) -> RpcResult {
         if policy.mode == AgentOwnershipMode::Private {
             if let Ok(preview) =
                 plan_agent_stop_takeover(&host, &s.dirs.data, plugin_id, None, None).await
-                && !preview.is_empty()
             {
-                let digest = preview.digest.clone();
-                if let Ok(snap) = host.apply(&preview, &digest) {
-                    snapshot = Some(snap);
+                if !preview.is_empty() {
+                    let digest = preview.digest.clone();
+                    if let Ok(snap) = host.apply(&preview, &digest) {
+                        snapshot = Some(snap);
+                        let _ = host.clear_applied_fields(plugin_id);
+                        clear_takeover_baseline(&s.dirs.data, plugin_id);
+                        notice = "已停止接管并恢复原有配置".into();
+                    }
+                } else {
+                    let _ = host.clear_applied_fields(plugin_id);
                     clear_takeover_baseline(&s.dirs.data, plugin_id);
-                    notice = "已停止接管并恢复原有配置".into();
                 }
             }
         } else {
@@ -218,7 +223,8 @@ async fn save_policy(plugin_id: &str, req: &RpcRequest) -> RpcResult {
                         }
                     }
                 }
-                Ok(_) => {
+                Ok(preview) => {
+                    let _ = host.record_applied_fields(plugin_id, &preview.applied_fields);
                     notice = "策略已保存，当前配置已是最新".into();
                 }
                 Err(e) => {
