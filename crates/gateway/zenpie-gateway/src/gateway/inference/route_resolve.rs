@@ -435,6 +435,8 @@ const STRIP_FORWARD_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
     "x-api-key",
+    "x-goog-api-key",
+    "api-key",
     "x-zenpie-admin-key",
     "cookie",
     "host",
@@ -448,11 +450,26 @@ const STRIP_FORWARD_HEADERS: &[&str] = &[
     "proxy-connection",
     "expect",
     "accept-encoding",
+    // 反代 / CDN 入站追踪与防环路头：不得透传给上游供应商或对等节点
+    "forwarded",
+    "via",
+    "cdn-loop",
+    "x-real-ip",
+    "true-client-ip",
+    "x-original-forwarded-for",
+    "x-client-ip",
+    "fastly-client-ip",
+    "fly-client-ip",
+    "x-envoy-external-address",
+    "x-amzn-trace-id",
+    "x-cloud-trace-context",
 ];
 
 fn should_forward_client_header(name: &str, extra_auth_headers: &[String]) -> bool {
     let lower = name.to_ascii_lowercase();
     !lower.starts_with("x-zenpie-")
+        && !lower.starts_with("x-forwarded-")
+        && !lower.starts_with("cf-")
         && !STRIP_FORWARD_HEADERS.contains(&lower.as_str())
         && !extra_auth_headers
             .iter()
@@ -756,4 +773,82 @@ pub(super) fn extract_multipart_model(headers: &HeaderMap, body: &[u8]) -> Optio
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forward_headers_strip_reverse_proxy_and_cdn_headers() {
+        let mut headers = HeaderMap::new();
+        for (name, val) in [
+            ("cdn-loop", "cloudflare"),
+            ("cf-connecting-ip", "203.0.113.10"),
+            ("cf-ipcountry", "CN"),
+            ("cf-ray", "a72b8b283bd42271-SJC"),
+            ("cf-visitor", r#"{"scheme":"https"}"#),
+            ("x-forwarded-for", "203.0.113.10"),
+            ("x-forwarded-host", "zenpie.example.com"),
+            ("x-forwarded-proto", "https"),
+            ("x-real-ip", "203.0.113.10"),
+            ("true-client-ip", "203.0.113.10"),
+            ("forwarded", "for=203.0.113.10;proto=https"),
+            ("via", "1.1 Caddy"),
+            ("authorization", "Bearer zpk_secret"),
+            ("x-zenpie-agent", "pi"),
+            ("user-agent", "pi-client/1.0"),
+            ("openai-beta", "responses=experimental"),
+            ("anthropic-version", "2023-06-01"),
+            ("x-codex-turn-state", "turn_abc"),
+        ] {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).expect("valid test header name"),
+                HeaderValue::from_str(val).expect("valid test header value"),
+            );
+        }
+
+        let wire = collect_forward_headers_with_extra(&headers, &[]);
+        let kept: Vec<&str> = wire
+            .iter()
+            .filter_map(|h| h.get("name").and_then(Value::as_str))
+            .collect();
+        for forbidden in [
+            "cdn-loop",
+            "cf-connecting-ip",
+            "cf-ipcountry",
+            "cf-ray",
+            "cf-visitor",
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "x-real-ip",
+            "true-client-ip",
+            "forwarded",
+            "via",
+            "authorization",
+            "x-zenpie-agent",
+        ] {
+            assert!(
+                !kept.contains(&forbidden),
+                "反代/CDN 或鉴权头 `{forbidden}` 不得透传给上游"
+            );
+        }
+        for allowed in [
+            "user-agent",
+            "openai-beta",
+            "anthropic-version",
+            "x-codex-turn-state",
+        ] {
+            assert!(kept.contains(&allowed), "业务头 `{allowed}` 应保留透传");
+        }
+
+        let peer_hdrs = resolve_peer_forward_headers(&headers, None, &[]);
+        let peer_names: Vec<&str> = peer_hdrs.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(!peer_names.contains(&"cdn-loop"));
+        assert!(!peer_names.contains(&"cf-ray"));
+        assert!(!peer_names.contains(&"x-forwarded-for"));
+        assert!(!peer_names.contains(&"via"));
+        assert!(peer_names.contains(&"openai-beta"));
+    }
 }
