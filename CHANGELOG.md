@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- Desktop UI and gateway routing: support route IDs, optional display names, and inline route editing (#318); add a direct models section, remote peer model catalog sync, and candidate ID display in the model picker (#319).
+
+### Changed
+
+- Build and serialization stack: unify the entire workspace on `serde` and `serde_json`, removing `deser` and `deser-json`, collapsing `zenpie-abi::json` onto `serde_json`, removing `zenpie-gui::json_bridge`, and migrating TOML/request metadata/gateway extractors and `zenpie-client` to non-generic cores (#326, #329, PR #330).
+- Networking and TLS stack: converge outbound HTTP/TLS/proxy transport on shared `zenpie-x` primitives, remove `hyper`/`h2`/`axum` from `zenpie-gui`, gate `resvg` to macOS only, and pin `rustls-graviola` cipher suites/key exchange to exclude `mlkem768` from release binaries (#327, #328, #329, PR #332).
+- Codegen and binary size: erase closure and single-flight generics, collapse Tauri desktop IPC into a single `dispatch` command, replace the WS-only admin `axum::Router` with a flat dispatch table, and migrate runtime-only `BTreeMap`/`BTreeSet` collections to `HashMap`/`HashSet`, reducing release binary size and LLVM IR lines by 17.1% (#329, PR #331, PR #335).
+- Build and release CI: enable `sccache` caching, `cargo-nextest`, and Windows `dev.cmd` tooling (#321); parallelize Windows/Linux desktop release builds with Windows gateway reuse (#322).
+
+### Fixed
+
+- Skills sync: ignore Python `__pycache__` directories during skill sync and heal legacy manifest drift (#316).
+- Desktop UI and routing: unify control heights, model route copy, settings alignment, and plugin update loading (#317); normalize route candidates and unify model picker route grouping (#320); localize the macOS native menu bar (#323).
+
 ## [0.4.1] - 2026-12-30
 
 ### Added
