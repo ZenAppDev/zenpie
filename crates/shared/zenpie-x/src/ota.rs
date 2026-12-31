@@ -635,7 +635,9 @@ struct OtaLatestCache {
     not_found: bool,
 }
 
-fn expected_asset_name(cfg: &OtaConfig, ver: &SemVer) -> Option<String> {
+/// Release asset the updater looks for when checking `ver` on `cfg`'s platform.
+/// `scripts/release.py` must publish this exact name; a rename on either side hides the update.
+pub fn expected_asset_name(cfg: &OtaConfig, ver: &SemVer) -> Option<String> {
     if cfg.prefer_macos_dmg
         && cfg.family.supports_macos_dmg()
         && cfg.os == "macos"
