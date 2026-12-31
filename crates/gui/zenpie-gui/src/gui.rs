@@ -452,13 +452,6 @@ fn dispatch_sync(
                     .and_then(|_| ok_unit())
                     .map(Some)
             }
-            #[cfg(debug_assertions)]
-            "verify_exit" => {
-                let _ = verify_dir()?;
-                actor.flush_pending_removals();
-                window.app_handle().exit(0);
-                ok_unit().map(Some)
-            }
             _ => Ok(None),
         }
     })();
@@ -673,6 +666,15 @@ async fn dispatch_async(
             let name = arg_string(&args, "name")?;
             let path = verify_capture_png(window, name).await?;
             ok_json(&path)
+        }
+        #[cfg(debug_assertions)]
+        "verify_exit" => {
+            let _ = verify_dir()?;
+            actor
+                .flush_pending_removals_async(Duration::from_secs(3))
+                .await;
+            window.app_handle().exit(0);
+            ok_unit()
         }
         _ => Err(format!("unknown command: {cmd}")),
     }
