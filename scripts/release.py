@@ -45,7 +45,6 @@ MODULE_PATHS: Mapping[str, Tuple[str, ...]] = {
         "Cargo.lock",
         "scripts/release.py",
         ".github/workflows/desktop.yml",
-        ".github/workflows/desktop-native.yml",
     ),
     "docker": (
         "Dockerfile",
