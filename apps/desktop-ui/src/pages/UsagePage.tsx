@@ -2,10 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { RefreshCwIcon, Trash2Icon } from 'lucide-react';
 import { Button } from '@/components/panelui/button';
 import { AgentPic, BrandLogo } from '../art';
-import { Notice, QuotaBar, Seg, Sub } from '../components/shared';
+import { Notice, QuotaBar, ResetTime, Seg, Sub } from '../components/shared';
 import { formatBucketDate, formatCount, formatDuration, formatTokens, formatTps, formatUsd } from '../format';
 import { useI18n } from '../i18n';
-import type { Locale, UiSnapshot, UiUsageBucket, UiUsagePoint } from '../types';
+import type { Locale, UiQuota, UiSnapshot, UiUsageBucket, UiUsagePoint } from '../types';
 
 function mergeUsagePoint(prev: UiUsagePoint | undefined, p: UiUsagePoint): UiUsagePoint {
   if (!prev) return { ...p };
@@ -426,6 +426,82 @@ function BreakdownTable({
   );
 }
 
+/** What is left at one vendor, here or on a remote node. */
+function QuotaCard({
+  name,
+  icon,
+  nodeName,
+  quota: q,
+  marks,
+  t,
+}: {
+  name: string;
+  icon?: string | null;
+  /** The remote node the account is on. */
+  nodeName?: string;
+  quota: UiQuota;
+  marks: Record<string, string>;
+  t?: string;
+}) {
+  const windows = (q.windows ?? []).filter((w) => w.remaining != null);
+  return (
+    <div data-t={t} className="flex items-start gap-3 rounded-xl border px-3.5 py-3">
+      <span className="mt-0.5 shrink-0">
+        <BrandLogo hint={name} icon={icon} w={19} marks={marks} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-2">
+          <div className="flex min-w-0 items-baseline gap-1.5">
+            <span className={`truncate text-[13.5px] font-medium ${nodeName ? 'max-w-[60%] shrink-0' : ''}`}>{name}</span>
+            {nodeName ? (
+              <span
+                title={nodeName}
+                className="min-w-0 truncate rounded-sm bg-secondary px-1.5 text-[12px] leading-[18px] text-secondary-foreground/80"
+              >
+                {nodeName}
+              </span>
+            ) : null}
+          </div>
+          {q.plan ? <span className="shrink-0 text-[12px] text-muted-foreground">{q.plan}</span> : null}
+        </div>
+        {windows.length > 1 ? (
+          <div className="mt-2 space-y-1.5 tabular-nums">
+            {windows.map((w) => {
+              const rem = Math.max(0, Math.min(100, Math.round(w.remaining ?? 0)));
+              const low = rem < 20;
+              return (
+                <div key={w.name} className="flex items-center justify-between gap-2 text-[12px]">
+                  <span className="flex min-w-0 items-baseline gap-1.5">
+                    <span className="truncate text-muted-foreground">{w.name}</span>
+                    <ResetTime at={w.resetsAt} className="shrink-0" />
+                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="h-[5px] w-12 overflow-hidden rounded-[2px] bg-foreground/10">
+                      <span
+                        className={`block h-full rounded-[2px] ${low ? 'bg-destructive' : 'bg-foreground/80'}`}
+                        style={{ width: `${Math.max(rem, rem > 0 ? 5 : 0)}%` }}
+                      />
+                    </span>
+                    <span className={`w-9 text-right font-mono text-[12px] ${low ? 'font-semibold text-destructive' : 'text-foreground'}`}>
+                      {rem}%
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : q.balanceText && q.remaining == null ? (
+          <div className="mt-1 font-mono text-[15px] font-semibold text-foreground tabular-nums">{q.balanceText}</div>
+        ) : (
+          <div className="mt-1">
+            <QuotaBar quota={q} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function UsagePage({
   snapshot,
   onLoadRange,
@@ -519,122 +595,20 @@ export function UsagePage({
 
       {quotedVendors.length > 0 || remoteQuotas.length > 0 ? (
         <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {quotedVendors.map((v) => {
-            const q = v.quota!;
-            const windows = (q.windows ?? []).filter((w) => w.remaining != null);
-            return (
-              <div key={`${v.plugin}:${v.id}`} className="flex items-start gap-3 rounded-xl border px-3.5 py-3">
-                <span className="mt-0.5 shrink-0">
-                  <BrandLogo hint={v.name} icon={v.icon} w={19} marks={snapshot.marks} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="truncate text-[13.5px] font-medium">{v.name}</span>
-                    {q.plan ? (
-                      <span className="shrink-0 text-[12px] text-muted-foreground">{q.plan}</span>
-                    ) : null}
-                  </div>
-                  {windows.length > 1 ? (
-                    <div className="mt-2 space-y-1.5 tabular-nums">
-                      {windows.map((w) => {
-                        const rem = Math.max(0, Math.min(100, Math.round(w.remaining ?? 0)));
-                        const low = rem < 20;
-                        return (
-                          <div key={w.name} className="flex items-center justify-between gap-2 text-[12px]">
-                            <span className="truncate text-muted-foreground">
-                              {w.name}
-                              {w.resetsAt ? <span className="ml-1 text-[12px] opacity-75">{w.resetsAt}</span> : null}
-                            </span>
-                            <div className="flex shrink-0 items-center gap-2">
-                              <span className="h-[5px] w-16 overflow-hidden rounded-[2px] bg-foreground/10">
-                                <span
-                                  className={`block h-full rounded-[2px] ${low ? 'bg-destructive' : 'bg-foreground/80'}`}
-                                  style={{ width: `${Math.max(rem, rem > 0 ? 5 : 0)}%` }}
-                                />
-                              </span>
-                              <span className={`w-9 text-right font-mono text-[12px] ${low ? 'font-semibold text-destructive' : 'text-foreground'}`}>
-                                {rem}%
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : q.balanceText && q.remaining == null ? (
-                    <div className="mt-1 font-mono text-[15px] font-semibold text-foreground tabular-nums">
-                      {q.balanceText}
-                    </div>
-                  ) : (
-                    <div className="mt-1">
-                      <QuotaBar quota={q} />
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-          {remoteQuotas.map((rq) => {
-            const q = rq.quota;
-            const windows = (q.windows ?? []).filter((w) => w.remaining != null);
-            return (
-              <div
-                key={`remote:${rq.nodeId}:${rq.plugin}:${rq.id}`}
-                className="flex items-start gap-3 rounded-xl border px-3.5 py-3"
-              >
-                <span className="mt-0.5 shrink-0">
-                  <BrandLogo hint={rq.name} icon={rq.icon} w={19} marks={snapshot.marks} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate text-[13.5px] font-medium">{rq.name}</span>
-                      <span className="shrink-0 rounded-sm bg-secondary px-1.5 py-0.5 text-[12px] text-muted-foreground">
-                        {rq.nodeName}
-                      </span>
-                    </div>
-                    {q.plan ? (
-                      <span className="shrink-0 text-[12px] text-muted-foreground">{q.plan}</span>
-                    ) : null}
-                  </div>
-                  {windows.length > 1 ? (
-                    <div className="mt-2 space-y-1.5 tabular-nums">
-                      {windows.map((w) => {
-                        const rem = Math.max(0, Math.min(100, Math.round(w.remaining ?? 0)));
-                        const low = rem < 20;
-                        return (
-                          <div key={w.name} className="flex items-center justify-between gap-2 text-[12px]">
-                            <span className="truncate text-muted-foreground">
-                              {w.name}
-                              {w.resetsAt ? <span className="ml-1 text-[12px] opacity-75">{w.resetsAt}</span> : null}
-                            </span>
-                            <div className="flex shrink-0 items-center gap-2">
-                              <span className="h-[5px] w-16 overflow-hidden rounded-[2px] bg-foreground/10">
-                                <span
-                                  className={`block h-full rounded-[2px] ${low ? 'bg-destructive' : 'bg-foreground/80'}`}
-                                  style={{ width: `${Math.max(rem, rem > 0 ? 5 : 0)}%` }}
-                                />
-                              </span>
-                              <span className={`w-9 text-right font-mono text-[12px] ${low ? 'font-semibold text-destructive' : 'text-foreground'}`}>
-                                {rem}%
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : q.balanceText && q.remaining == null ? (
-                    <div className="mt-1 font-mono text-[15px] font-semibold text-foreground tabular-nums">
-                      {q.balanceText}
-                    </div>
-                  ) : (
-                    <div className="mt-1">
-                      <QuotaBar quota={q} />
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+          {quotedVendors.map((v) => (
+            <QuotaCard key={`${v.plugin}:${v.id}`} name={v.name} icon={v.icon} quota={v.quota!} marks={snapshot.marks} />
+          ))}
+          {remoteQuotas.map((rq) => (
+            <QuotaCard
+              key={`remote:${rq.nodeId}:${rq.plugin}:${rq.id}`}
+              t={`remote-quota:${rq.nodeId}`}
+              name={rq.name}
+              icon={rq.icon}
+              nodeName={rq.nodeName}
+              quota={rq.quota}
+              marks={snapshot.marks}
+            />
+          ))}
         </section>
       ) : null}
 

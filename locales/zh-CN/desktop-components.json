@@ -366,6 +366,13 @@
 
   "drawer.newVendor.forAgentSub": "添加后将预览并启用 {agent}",
   "drawer.newVendor.searchAria": "搜索供应商",
+  "comp.quota.resetsToday": "{time} 重置",
+  "comp.quota.resetsTomorrow": "明日 {time} 重置",
+  "comp.quota.resetsOn": "{month}月{day}日 {time} 重置",
+  "comp.quota.left": "还有 {duration}",
+  "comp.quota.days": "{count}天",
+  "comp.quota.hours": "{count}小时",
+  "comp.quota.minutes": "{count}分",
   "drawer.newVendor.tagSettings": "设置",
   "drawer.newVendor.tagKey": "密钥"
 }

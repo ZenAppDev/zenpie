@@ -64,6 +64,8 @@
   "quota.defaultLabel": "Quota",
   "quota.balance": "Balance",
   "quota.resetsAt": "Resets {time}",
+  "quota.resetsTomorrow": "Resets tomorrow, {time}",
+  "quota.resetsOn": "Resets {month} {day}, {time}",
   "quota.resetIn": "in {duration}",
   "quota.remainingPct": "{pct}% left",
   "quota.healthy": "OK",

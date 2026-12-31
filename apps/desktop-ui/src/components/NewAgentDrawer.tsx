@@ -13,6 +13,7 @@ export function NewAgentDrawer({
   snapshot,
   start,
   hiddenAgents,
+  onHideAgent,
   onShowAgent,
   onSyncIndex,
   onLookInto,
@@ -23,6 +24,7 @@ export function NewAgentDrawer({
   snapshot: UiSnapshot;
   start?: string;
   hiddenAgents: string[];
+  onHideAgent: (id: string) => void;
   onShowAgent: (id: string) => void;
   onSyncIndex: () => void;
   onLookInto: (id: string) => void;
@@ -109,15 +111,33 @@ export function NewAgentDrawer({
         <section>
           <Sub>{t('drawer.newAgent.installed')}</Sub>
           {detectedVisible.map((a) => (
-            <Opt
+            <div
               key={a.id}
-              t={`a:${a.id}`}
-              icon={<AgentPic id={a.canonicalId} icon={a.icon} w={24} />}
-              end={a.paused ? t('common.disabled') : t('drawer.newAgent.readyToAdd')}
-              onClick={() => setChosen(a)}
+              className="-mx-3 flex min-h-12 w-[calc(100%+1.5rem)] items-center gap-2 rounded-lg px-3 transition-colors hover:bg-accent"
             >
-              {a.name}
-            </Opt>
+              <button
+                type="button"
+                data-t={`a:${a.id}`}
+                onClick={() => setChosen(a)}
+                className="flex min-h-12 min-w-0 flex-1 items-center gap-3 text-left font-medium"
+              >
+                <AgentPic id={a.canonicalId} icon={a.icon} w={24} />
+                <span className="truncate">{a.name}</span>
+                <span className="ml-auto shrink-0 text-[13px] font-normal text-muted-foreground">
+                  {a.paused ? t('common.disabled') : t('drawer.newAgent.readyToAdd')}
+                </span>
+              </button>
+              <Button
+                variant="ghost"
+                size="sm"
+                data-t={`hide:${a.id}`}
+                aria-label={t('agents.hideAria', { name: a.name })}
+                className="shrink-0 text-muted-foreground hover:text-foreground"
+                onClick={() => onHideAgent(a.id)}
+              >
+                {t('common.hide')}
+              </Button>
+            </div>
           ))}
         </section>
       ) : null}

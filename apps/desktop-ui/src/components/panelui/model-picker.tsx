@@ -76,6 +76,7 @@ import {
   type ReactNode,
 } from 'react';
 import { tv } from 'tailwind-variants';
+import { BAR_FROM_OPTIONS, ScrollArea } from '@/components/panelui/scroll-area';
 import { Tooltip } from '@/components/panelui/tooltip';
 import { Usage, type UsageSegment, type UsageState } from '@/components/panelui/usage';
 import { useI18n } from '@/i18n';
@@ -216,7 +217,7 @@ const pickerVariants = tv({
       '[&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground',
     ],
     searchInput: 'h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground/80',
-    list: 'min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5 pt-1 [scrollbar-width:none] scroll-py-1.5',
+    list: 'p-1.5 pt-1',
     groupLabel: 'flex items-center gap-2 px-2.5 pb-1 pt-3 text-xs font-medium text-muted-foreground first:pt-1.5 [&_svg]:size-3.5',
     item: [
       'group/model relative flex cursor-default select-none items-center gap-3 rounded-xl px-2.5 outline-none',
@@ -236,7 +237,7 @@ const pickerVariants = tv({
       'transition-[color,scale] duration-150 ease-out hover:text-foreground active:scale-75 motion-reduce:active:scale-100',
       'data-on:text-warning [&_svg]:size-4',
     ],
-    kbd: 'inline-flex h-5 min-w-5 items-center justify-center rounded-md border bg-muted/60 px-1 font-sans text-[0.6875rem] font-medium text-muted-foreground',
+    kbd: 'inline-flex h-5 min-w-5 items-center justify-center rounded-md border bg-muted/60 px-1 font-sans text-xs font-medium text-muted-foreground',
     empty: 'px-3 py-8 text-center text-sm text-muted-foreground',
     chips: 'flex gap-1.5 overflow-x-auto px-2 pb-2 [scrollbar-width:none]',
     chip: [
@@ -1230,7 +1231,9 @@ function ModelPickerContent({
               <Autocomplete.Empty>
                 <div className={slots.empty()}>{resolvedEmptyText}</div>
               </Autocomplete.Empty>
-              {list}
+              <ScrollArea bar={ordered.length >= BAR_FROM_OPTIONS} className="flex-1" viewportClassName="scroll-py-1.5">
+                {list}
+              </ScrollArea>
             </div>
 
             {variant === 'detail' && shown ? <Pane item={shown} /> : null}

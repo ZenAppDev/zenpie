@@ -42,6 +42,8 @@ pub struct UiQuota {
     pub used: Option<f64>,
     pub remaining: Option<f64>,
     pub text: String,
+    /// When the window that `text` speaks of resets.
+    pub resets_at: Option<String>,
     pub plan: Option<String>,
     pub balance_text: Option<String>,
     pub windows: Vec<UiQuotaWindow>,
@@ -697,6 +699,7 @@ fn project_quota(q: &Quota) -> UiQuota {
         used: q.used,
         remaining: q.used.map(|u| (100.0 - u).clamp(0.0, 100.0)),
         text: q.text.clone(),
+        resets_at: q.resets_at.clone(),
         plan: q.plan.clone(),
         balance_text: q.balance_text.clone(),
         windows: q

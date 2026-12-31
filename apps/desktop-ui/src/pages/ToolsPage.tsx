@@ -13,6 +13,7 @@ import {
 import { Button } from '@/components/panelui/button';
 import { Input } from '@/components/panelui/input';
 import { NavRail } from '@/components/panelui/nav-rail';
+import { ScrollArea } from '@/components/panelui/scroll-area';
 import { AgentPic } from '../art';
 import { bridge } from '../bridge';
 import { Pick } from '../components/shared';
@@ -182,54 +183,56 @@ export function ToolsPage({
 
   return (
     <div className="grid h-full grid-cols-[184px_minmax(0,1fr)] max-[960px]:grid-cols-1 max-[960px]:grid-rows-[auto_minmax(0,1fr)]">
-      <NavRail
-        aria-label={t('tools.nav.label')}
-        collapsible="none"
-        expandedWidth={184}
-        className="h-full rounded-none border-r bg-transparent bg-none ring-0 dark:ring-0 max-[960px]:h-auto max-[960px]:w-full max-[960px]:border-r-0 max-[960px]:border-b"
-      >
-        <NavRail.Content className="max-[960px]:flex max-[960px]:flex-row max-[960px]:items-center max-[960px]:gap-2 max-[960px]:overflow-x-auto max-[960px]:px-4 max-[960px]:py-2">
-          <NavRail.Group label={t('tools.nav.types')}>
-            <NavRail.Item icon={<RowsIcon />} active={view === 'all'} data-t="view:all" onClick={() => onView('all')}>
-              {t('tools.nav.all')}<NavRail.Badge>{all.length}</NavRail.Badge>
-            </NavRail.Item>
-            {KINDS.map(([kind, , icon]) => (
-              <NavRail.Item
-                key={kind}
-                icon={icon}
-                active={view === kind}
-                data-t={`view:${kind}`}
-                onClick={() => onView(kind)}
-              >
-                {kindLabel(kind)}
-                <NavRail.Badge>{all.filter((e) => e.kind === kind).length}</NavRail.Badge>
+      <ScrollArea className="border-r max-[960px]:max-h-[40vh] max-[960px]:border-r-0 max-[960px]:border-b">
+        <NavRail
+          aria-label={t('tools.nav.label')}
+          collapsible="none"
+          expandedWidth={184}
+          className="h-auto min-h-full overflow-visible rounded-none bg-transparent bg-none ring-0 dark:ring-0 max-[960px]:w-full"
+        >
+          <NavRail.Content className="max-[960px]:flex max-[960px]:flex-row max-[960px]:items-center max-[960px]:gap-2 max-[960px]:overflow-x-auto max-[960px]:px-4 max-[960px]:py-2">
+            <NavRail.Group label={t('tools.nav.types')}>
+              <NavRail.Item icon={<RowsIcon />} active={view === 'all'} data-t="view:all" onClick={() => onView('all')}>
+                {t('tools.nav.all')}<NavRail.Badge>{all.length}</NavRail.Badge>
               </NavRail.Item>
-            ))}
-            <NavRail.Item icon={<PlusIcon />} data-t="addext" onClick={() => onOpenDrawer({ kind: 'new-ext' })}>
-              {t('tools.nav.addTool')}
-            </NavRail.Item>
-          </NavRail.Group>
-          <NavRail.Group label={t('tools.nav.kits')}>
-            {snapshot.kits.map((k) => (
-              <NavRail.Item
-                key={k.id}
-                icon={<PackageIcon />}
-                active={kit?.id === k.id}
-                data-t={`kit:${k.id}`}
-                onClick={() => onView(`kit:${k.id}`)}
-              >
-                {k.name}
-                <NavRail.Badge>{membersOf(k, all).length}</NavRail.Badge>
+              {KINDS.map(([kind, , icon]) => (
+                <NavRail.Item
+                  key={kind}
+                  icon={icon}
+                  active={view === kind}
+                  data-t={`view:${kind}`}
+                  onClick={() => onView(kind)}
+                >
+                  {kindLabel(kind)}
+                  <NavRail.Badge>{all.filter((e) => e.kind === kind).length}</NavRail.Badge>
+                </NavRail.Item>
+              ))}
+              <NavRail.Item icon={<PlusIcon />} data-t="addext" onClick={() => onOpenDrawer({ kind: 'new-ext' })}>
+                {t('tools.nav.addTool')}
               </NavRail.Item>
-            ))}
-            <NavRail.Item icon={<PlusIcon />} data-t="kit:new" onClick={() => onOpenDrawer({ kind: 'kit' })}>
-              {t('tools.nav.newKit')}
-            </NavRail.Item>
-          </NavRail.Group>
-        </NavRail.Content>
-      </NavRail>
+            </NavRail.Group>
+            <NavRail.Group label={t('tools.nav.kits')}>
+              {snapshot.kits.map((k) => (
+                <NavRail.Item
+                  key={k.id}
+                  icon={<PackageIcon />}
+                  active={kit?.id === k.id}
+                  data-t={`kit:${k.id}`}
+                  onClick={() => onView(`kit:${k.id}`)}
+                >
+                  {k.name}
+                  <NavRail.Badge>{membersOf(k, all).length}</NavRail.Badge>
+                </NavRail.Item>
+              ))}
+              <NavRail.Item icon={<PlusIcon />} data-t="kit:new" onClick={() => onOpenDrawer({ kind: 'kit' })}>
+                {t('tools.nav.newKit')}
+              </NavRail.Item>
+            </NavRail.Group>
+          </NavRail.Content>
+        </NavRail>
+      </ScrollArea>
 
-      <Scroll at={`${view}|${use}`} className="min-w-0 px-6 pb-10">
+      <Scroll at={`${view}|${use}`} className="min-w-0" inset="px-6 pb-10">
         <div ref={box} />
         <div className="sticky top-0 z-10 -mx-2 grid items-end border-b bg-background px-2 pt-3 pb-2.5" style={cols}>
           <div className={`flex min-w-0 items-center gap-2 pr-4 ${wide ? 'col-span-full pb-3' : ''}`}>

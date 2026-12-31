@@ -703,6 +703,49 @@ fn quota_reports_remaining_percentage_for_window() {
 }
 
 #[test]
+fn quota_text_and_reset_time_speak_of_the_same_window() {
+    let hours = ("5小时", "2027-01-01T04:05:00Z");
+    let week = ("本周", "2027-01-04T03:05:00Z");
+    // Two windows with the same share left, in either order, and one that is clearly tighter.
+    for (windows, want) in [
+        ([(hours, 50.0), (week, 50.0)], week),
+        ([(week, 50.0), (hours, 50.0)], hours),
+        ([(hours, 80.0), (week, 50.0)], hours),
+    ] {
+        let mut live = fresh();
+        describe(&mut live, &[("provider-anthropic", "anthropic")]);
+        keys(&mut live, &[("provider-anthropic", "anthropic", &[1])]);
+        live.receive(Update::ProviderQuotas(zenpie_api::ProviderQuotaResponse {
+            fetched_at: 0,
+            remote_nodes: Vec::new(),
+            entries: vec![zenpie_api::ProviderQuotaEntry {
+                plugin_id: "provider-anthropic".into(),
+                provider_id: "anthropic".into(),
+                quota: Some(zenpie_api::ProviderQuotaSnapshot {
+                    windows: windows
+                        .iter()
+                        .map(
+                            |((name, resets_at), used)| zenpie_api::ProviderQuotaWindow {
+                                name: (*name).into(),
+                                usage_percent: Some(*used),
+                                resets_at: Some((*resets_at).into()),
+                                ..Default::default()
+                            },
+                        )
+                        .collect(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+        }));
+        let rows = live.vendor_rows();
+        let quota = rows[0].quota.as_ref().expect("quota projected");
+        assert!(quota.text.ends_with(want.0), "{}", quota.text);
+        assert_eq!(quota.resets_at.as_deref(), Some(want.1));
+    }
+}
+
+#[test]
 fn subscription_and_config_schema_providers_are_offered_without_blocklist() {
     let mut live = Live::default();
     index(

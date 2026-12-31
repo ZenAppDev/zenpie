@@ -33,7 +33,8 @@ pub fn clear_quota_entries() {
         .clear();
 }
 
-fn parse_reset_unix_secs(raw: &str) -> Option<u64> {
+/// RFC 3339 or a Unix time in seconds or milliseconds.
+pub fn parse_reset_unix_secs(raw: &str) -> Option<u64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;

@@ -2,8 +2,9 @@
    When content above or below it grows or shrinks, the browser may clamp or shift the scroll position (layout shift).
    This box puts the pressed element back before the next paint, and lends blank space at the end when there is too little content left. */
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { ScrollArea } from '@/components/panelui/scroll-area';
 
-export function Scroll({ className = '', at, children }: { className?: string; at: string; children: ReactNode }) {
+export function Scroll({ className, inset = '', at, children }: { className?: string; /** The padding around what scrolls. */ inset?: string; at: string; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null), body = useRef<HTMLDivElement>(null), pad = useRef<HTMLDivElement>(null), held = useRef<{ el: Element; top: number; until: number } | null>(null);
   useLayoutEffect(() => {
     const b = box.current!, c = body.current!, p = pad.current!, top = (e: Element) => e.getBoundingClientRect().top;
@@ -24,5 +25,15 @@ export function Scroll({ className = '', at, children }: { className?: string; a
   }, []);
   /* A different list starts at its top. */
   useLayoutEffect(() => { held.current = null; pad.current!.style.height = '0px'; box.current!.scrollTop = 0; }, [at]);
-  return <div ref={box} data-scroll className={`overflow-y-auto [overflow-anchor:none] ${className}`}><div ref={body} className="flow-root">{children}</div><div ref={pad} aria-hidden /></div>;
+  return (
+    <ScrollArea.Root className={className}>
+      <ScrollArea.Viewport ref={box} data-scroll className={`[overflow-anchor:none] ${inset}`}>
+        <ScrollArea.Content style={{ minWidth: 0 }}>
+          <div ref={body} className="flow-root">{children}</div>
+          <div ref={pad} aria-hidden />
+        </ScrollArea.Content>
+      </ScrollArea.Viewport>
+      <ScrollArea.Scrollbar />
+    </ScrollArea.Root>
+  );
 }

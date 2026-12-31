@@ -411,6 +411,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             used: Some(100.0 - rem),
             remaining: Some(rem),
             text: format!("剩余 {rem:.0}% · {hint}"),
+            resets_at: None,
             plan: None,
             balance_text: None,
             windows: Vec::new(),
@@ -420,6 +421,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
         used: Some(88.0),
         remaining: Some(12.0),
         text: "剩余 12% · 5小时".into(),
+        resets_at: None,
         plan: Some("Max".into()),
         balance_text: None,
         windows: vec![
@@ -427,21 +429,21 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
                 name: "5小时".into(),
                 used: Some(88.0),
                 remaining: Some(12.0),
-                resets_at: Some("42m后".into()),
+                resets_at: Some("1700259200".into()),
                 aside: false,
             },
             UiQuotaWindow {
                 name: "本周".into(),
                 used: Some(59.0),
                 remaining: Some(41.0),
-                resets_at: Some("2d后".into()),
+                resets_at: Some("1700432000".into()),
                 aside: false,
             },
             UiQuotaWindow {
                 name: "Sonnet".into(),
                 used: Some(40.0),
                 remaining: Some(60.0),
-                resets_at: Some("2d后".into()),
+                resets_at: Some("1700432000".into()),
                 aside: false,
             },
         ],
@@ -450,6 +452,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
         used: None,
         remaining: None,
         text: "¥86.40".into(),
+        resets_at: None,
         plan: None,
         balance_text: Some("¥86.40".into()),
         windows: Vec::new(),
@@ -507,7 +510,10 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             assert_eq!(items.len(), 2);
             assert_eq!(*more_windows, 1);
             assert_eq!(items[0].label, "5小时");
-            assert_eq!(items[0].reset_hint.as_deref(), Some("42m后"));
+            assert_eq!(
+                items[0].reset_hint.as_deref(),
+                Some(reset_date(1_700_259_200).as_str())
+            );
             assert!(items[0].warn);
             assert_eq!(items[1].label, "本周");
         }
@@ -900,6 +906,7 @@ fn quota_adapter_handles_aside_only_clamping_iso_reset_and_used_only() {
             used: None,
             remaining: None,
             text: String::new(),
+            resets_at: None,
             plan: Some("Pro".into()),
             balance_text: None,
             windows: vec![
@@ -907,7 +914,7 @@ fn quota_adapter_handles_aside_only_clamping_iso_reset_and_used_only() {
                     name: String::new(),
                     used: None,
                     remaining: Some(150.0),
-                    resets_at: Some("2026-12-27T18:30:00Z".into()),
+                    resets_at: Some("2099-01-02T18:30:00Z".into()),
                     aside: true,
                 },
                 UiQuotaWindow {
@@ -934,7 +941,10 @@ fn quota_adapter_handles_aside_only_clamping_iso_reset_and_used_only() {
             assert_eq!(items[0].ratio, 1.0);
             assert_eq!(items[0].pct_text, "100%");
             assert!(!items[0].warn);
-            assert_eq!(items[0].reset_hint.as_deref(), Some("18:30 重置"));
+            assert_eq!(
+                items[0].reset_hint.as_deref(),
+                Some(reset_date(4_071_061_800).as_str())
+            );
 
             assert_eq!(items[1].label, "突发");
             assert_eq!(items[1].ratio, 0.0);
@@ -952,6 +962,7 @@ fn quota_adapter_handles_aside_only_clamping_iso_reset_and_used_only() {
             used: None,
             remaining: None,
             text: String::new(),
+            resets_at: None,
             plan: None,
             balance_text: None,
             windows: vec![
@@ -959,7 +970,7 @@ fn quota_adapter_handles_aside_only_clamping_iso_reset_and_used_only() {
                     name: "主窗口".into(),
                     used: None,
                     remaining: Some(64.0),
-                    resets_at: Some("3h后".into()),
+                    resets_at: Some("2099-01-03T01:00:00Z".into()),
                     aside: false,
                 },
                 UiQuotaWindow {
@@ -989,6 +1000,7 @@ fn quota_adapter_handles_aside_only_clamping_iso_reset_and_used_only() {
             used: Some(85.0),
             remaining: None,
             text: "已用 85% · 本月".into(),
+            resets_at: None,
             plan: None,
             balance_text: None,
             windows: Vec::new(),
@@ -1015,6 +1027,7 @@ fn quota_adapter_handles_aside_only_clamping_iso_reset_and_used_only() {
             used: Some(135.0),
             remaining: None,
             text: "已用 135%".into(),
+            resets_at: None,
             plan: None,
             balance_text: None,
             windows: Vec::new(),
@@ -1975,4 +1988,10 @@ fn batch_plugin_updates_mark_updatable_plugins_as_updating() {
     let snap = UiSnapshot::from_live(&live, None, Vec::new());
     assert!(!snap.plugins_updating);
     assert!(snap.plugins.iter().all(|p| !p.updating));
+}
+
+/// What a reset more than a day away reads, on the clock of the machine that runs the test.
+fn reset_date(at: u64) -> String {
+    let (_, month, day, hour, minute, ..) = zenpie_x::local_time::civil_local_from_unix_secs(at);
+    format!("{month}月{day}日 {hour:02}:{minute:02} 重置")
 }

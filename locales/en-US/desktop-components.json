@@ -366,6 +366,13 @@
 
   "drawer.newVendor.forAgentSub": "Preview and enable {agent} after adding",
   "drawer.newVendor.searchAria": "Search providers",
+  "comp.quota.resetsToday": "Resets {time}",
+  "comp.quota.resetsTomorrow": "Resets tomorrow, {time}",
+  "comp.quota.resetsOn": "Resets {month} {day}, {time}",
+  "comp.quota.left": "in {duration}",
+  "comp.quota.days": "{count}d",
+  "comp.quota.hours": "{count}h",
+  "comp.quota.minutes": "{count}m",
   "drawer.newVendor.tagSettings": "Setup",
   "drawer.newVendor.tagKey": "API key"
 }
