@@ -1,8 +1,16 @@
-# Repository automation & governance
-/.github/ @linhai0872
+# Default global owner
+* @Jorben
 
-# UI/UX design specs, desktop frontend & i18n locales
+# Repository automation & governance
+/.github/ @Jorben @linhai0872
+
+# Rust crates
+/crates/ @Jorben @RachelanaQ1225
+
+# UI/UX design specs
 /DESIGN.md @linhai0872
 /docs/guides/界面规范.md @linhai0872
-/apps/desktop-ui/ @linhai0872
-/locales/ @linhai0872
+
+# Desktop frontend & i18n locales
+/apps/desktop-ui/ @Jorben @linhai0872
+/locales/ @Jorben @linhai0872
