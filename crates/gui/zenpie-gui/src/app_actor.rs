@@ -125,9 +125,9 @@ impl AppActor {
                     bg.app.exit(0);
                     break;
                 }
+                let is_prefs_update = matches!(update, Update::DesktopPrefs(_));
                 let (questions, busy, snap) = {
                     let mut st = bg.lock_state();
-                    let is_prefs_update = matches!(update, Update::DesktopPrefs(_));
                     if let Some(err) = st.live.receive(update) {
                         st.last_error = Some(err);
                     }
@@ -140,6 +140,10 @@ impl AppActor {
                     let snap = snapshot_locked(&st);
                     (questions, busy, snap)
                 };
+                #[cfg(target_os = "macos")]
+                if is_prefs_update {
+                    crate::native_menu::refresh(&bg.app);
+                }
                 bg.send_commands(questions);
                 bg.emit_snapshot(&snap);
 
@@ -790,6 +794,8 @@ impl AppActor {
         });
 
         if locale_changed {
+            #[cfg(target_os = "macos")]
+            crate::native_menu::refresh(&self.app);
             let runtime_dir = match self.home.as_deref() {
                 Some(h) => Ok(zenpie_x::dirs::Dirs::under(h).runtime),
                 None => zenpie_x::dirs::Dirs::resolve(None).map(|d| d.runtime),

@@ -1114,6 +1114,9 @@ pub fn run_window(options: crate::GuiStartOptions) {
 
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
 
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(crate::native_menu::build_current);
+
     #[cfg(debug_assertions)]
     let builder = builder.invoke_handler(register_handlers!(
         verify_capture_png,

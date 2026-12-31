@@ -8,6 +8,8 @@ pub(crate) mod host;
 pub(crate) mod json_bridge;
 pub mod live;
 pub mod locale;
+#[cfg(target_os = "macos")]
+mod native_menu;
 mod secrets;
 pub mod snapshot;
 pub mod tray;
