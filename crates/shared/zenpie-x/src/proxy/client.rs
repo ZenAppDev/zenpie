@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use super::detect::url_bypassed_by_no_proxy;
 use super::{
     NetworkConfig, ProxyError, ProxyKind, ProxyMode, ProxyTarget, ProxyTestResult, ResolvedProxy,
-    clean_opt, normalize_no_proxy, resolve_proxy, validate_proxy_url,
+    clean_opt, normalize_no_proxy, resolve_proxy, validate_proxy_url, validate_resolved_proxy,
 };
 
 pub fn try_apply_proxy_to_http(
@@ -14,15 +14,7 @@ pub fn try_apply_proxy_to_http(
     if !resolved.has_proxy() {
         return Ok((builder, false));
     }
-    if let Some(url) = &resolved.http {
-        validate_proxy_url(url, ProxyKind::Http)?;
-    }
-    if let Some(url) = &resolved.https {
-        validate_proxy_url(url, ProxyKind::Https)?;
-    }
-    if let Some(url) = &resolved.all {
-        validate_proxy_url(url, ProxyKind::All)?;
-    }
+    validate_resolved_proxy(resolved)?;
     Ok((builder.resolved_proxy(resolved.clone()), true))
 }
 

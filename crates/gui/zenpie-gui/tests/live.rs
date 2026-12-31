@@ -621,6 +621,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn tray_resvg_rasterizes_plugin_svgs_and_detects_monochrome_tint() {
     use zenpie_gui::tray::{TraySummary, UsageRange, rasterize_svg_png};

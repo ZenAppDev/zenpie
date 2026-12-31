@@ -27,7 +27,7 @@ const PROGRESS_PERSIST_BYTES: u64 = 256 * 1024;
 const PROGRESS_PERSIST_INTERVAL: Duration = Duration::from_millis(250);
 
 pub async fn download_and_stage(
-    client: &crate::http::Client,
+    client: &super::HttpClient,
     cfg: &OtaConfig,
     offer: &ReleaseOffer,
     data_dir: &Path,
@@ -37,7 +37,7 @@ pub async fn download_and_stage(
 }
 
 pub async fn download_and_stage_with_progress<F>(
-    client: &crate::http::Client,
+    client: &super::HttpClient,
     cfg: &OtaConfig,
     offer: &ReleaseOffer,
     data_dir: &Path,
@@ -51,7 +51,7 @@ where
 }
 
 pub async fn download_and_install_binary(
-    client: &crate::http::Client,
+    client: &super::HttpClient,
     cfg: &OtaConfig,
     offer: &ReleaseOffer,
     target_dir: &Path,
@@ -142,7 +142,7 @@ pub async fn download_and_install_binary(
 
 #[inline(never)]
 async fn download_and_stage_dyn(
-    client: &crate::http::Client,
+    client: &super::HttpClient,
     cfg: &OtaConfig,
     offer: &ReleaseOffer,
     data_dir: &Path,
@@ -338,15 +338,15 @@ fn persist_download_progress(
 }
 
 async fn send_ok(
-    client: &crate::http::Client,
+    client: &super::HttpClient,
     url: &str,
     what: &str,
-) -> Result<crate::http::Response, OtaError> {
-    let resp = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, client.get(url).send())
+) -> Result<super::http::OtaResponse, OtaError> {
+    let resp = client
+        .get(url, &[], Some(DOWNLOAD_IDLE_TIMEOUT))
         .await
-        .map_err(|_| OtaError::Http(format!("{what}响应超时")))?
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    let status = resp.status().as_u16();
+    let status = resp.status();
     if !(200..300).contains(&status) {
         return Err(OtaError::Http(format!("{what}返回 HTTP {status}")));
     }
@@ -354,15 +354,15 @@ async fn send_ok(
 }
 
 async fn fetch_small(
-    client: &crate::http::Client,
+    client: &super::HttpClient,
     url: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>, OtaError> {
     let mut resp = send_ok(client, url, "拉取校验文件").await?;
     let mut buf = Vec::new();
-    while let Some(chunk) = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, resp.chunk())
+    while let Some(chunk) = resp
+        .chunk(DOWNLOAD_IDLE_TIMEOUT)
         .await
-        .map_err(|_| OtaError::Http("读取校验文件超时".into()))?
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?
     {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
@@ -377,7 +377,7 @@ async fn fetch_small(
 }
 
 async fn stream_download_to_file(
-    client: &crate::http::Client,
+    client: &super::HttpClient,
     url: &str,
     dest: &Path,
     max_bytes: u64,
@@ -423,17 +423,17 @@ async fn stream_download_to_file(
     let (mut downloaded, mut last_bytes, mut last_at) = (0u64, 0u64, Instant::now());
     let mut stream_err = None;
     loop {
-        match tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, resp.chunk()).await {
-            Err(_) => {
+        match resp.chunk(DOWNLOAD_IDLE_TIMEOUT).await {
+            Err(super::http::OtaHttpError::Timeout(_)) => {
                 stream_err = Some(OtaError::Http("下载空闲超过 30 秒超时".into()));
                 break;
             }
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => {
+            Err(e) => {
                 stream_err = Some(OtaError::Http(brief(&e.to_string())));
                 break;
             }
-            Ok(Ok(Some(chunk))) => {
+            Ok(None) => break,
+            Ok(Some(chunk)) => {
                 downloaded = downloaded.saturating_add(chunk.len() as u64);
                 on_progress(downloaded, total_bytes);
                 if downloaded.saturating_sub(last_bytes) >= PROGRESS_PERSIST_BYTES

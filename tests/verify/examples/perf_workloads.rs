@@ -133,7 +133,8 @@ async fn main() {
     opts.bootstrap_admin_key = Some(admin_key.to_string());
     let gw = start(opts).await.expect("start gateway");
 
-    let tls = zenpie_x::tls::client_config_with_options(true, false, &[], false).expect("tls");
+    let tls =
+        zenpie_x::tls::shared_client_config(zenpie_x::tls::RootPolicy::WebpkiOnly).expect("tls");
     let client = zenpie_x::http::Client::builder()
         .use_preconfigured_tls(tls)
         .no_proxy()

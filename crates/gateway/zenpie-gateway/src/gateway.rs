@@ -264,9 +264,7 @@ async fn start_inner(
 ) -> Result<RunningGateway, GatewayError> {
     let trace_boot = std::env::var_os("ZENPIE_TRACE_BOOT").is_some();
     let t_boot = std::time::Instant::now();
-    // Pre-warm full TLS root store (webpki + native roots) concurrently with local boot.
-    // First outbound HTTPS call awaits this OnceLock, preserving identical first-request trust.
-    zenpie_x::tls::prewarm_client_config(true, true);
+    zenpie_x::tls::prewarm_default_client_config();
     let cfg_err = |e: std::io::Error| GatewayError::Config(e.to_string());
     opts.dirs.ensure().map_err(cfg_err)?;
     let t_dirs = t_boot.elapsed().as_secs_f64() * 1000.0;

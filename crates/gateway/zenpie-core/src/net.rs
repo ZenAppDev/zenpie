@@ -1,5 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::net::IpAddr;
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -31,8 +30,7 @@ pub struct NetConfig {
     pub network: Option<zenpie_x::proxy::NetworkConfig>,
     pub resolved_proxy: Option<zenpie_x::proxy::ResolvedProxy>,
     pub extra_roots_pem: Vec<Vec<u8>>,
-    pub native_roots: bool,
-    pub webpki_roots: bool,
+    pub roots: zenpie_x::tls::RootPolicy,
     pub connect_timeout: Duration,
     pub user_agent: String,
     pub max_redirects: usize,
@@ -46,8 +44,7 @@ impl Default for NetConfig {
             network: None,
             resolved_proxy: None,
             extra_roots_pem: Vec::new(),
-            native_roots: true,
-            webpki_roots: true,
+            roots: zenpie_x::tls::RootPolicy::System,
             connect_timeout: Duration::from_secs(10),
             user_agent: concat!("zenpie/", env!("CARGO_PKG_VERSION")).to_string(),
             max_redirects: 0,
@@ -99,59 +96,6 @@ pub fn allowed_outbound_destination(ip: IpAddr) -> bool {
     public_destination(ip) || private_network_destination(ip)
 }
 
-#[derive(Debug)]
-struct OutboundDns;
-
-impl zenpie_x::http::DnsResolver for OutboundDns {
-    fn resolve(
-        &self,
-        host: &str,
-    ) -> zenpie_x::http::BoxFuture<'static, Result<Vec<SocketAddr>, String>> {
-        let host = host.to_owned();
-        Box::pin(async move {
-            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await
-                .map_err(|e| e.to_string())?
-                .filter(|address| allowed_outbound_destination(address.ip()))
-                .collect();
-            if addrs.is_empty() {
-                return Err("主机未解析到允许的公网、内网或回环地址".into());
-            }
-            Ok(addrs)
-        })
-    }
-}
-
-#[derive(Debug)]
-struct PublicOnlyDns;
-
-impl zenpie_x::http::DnsResolver for PublicOnlyDns {
-    fn resolve(
-        &self,
-        host: &str,
-    ) -> zenpie_x::http::BoxFuture<'static, Result<Vec<SocketAddr>, String>> {
-        let host = host.to_owned();
-        Box::pin(async move {
-            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await
-                .map_err(|e| e.to_string())?
-                .filter(|address| public_destination(address.ip()))
-                .collect();
-            if addrs.is_empty() {
-                return Err("主机未解析到允许的公网地址".into());
-            }
-            Ok(addrs)
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DnsPolicy {
-    Filtered,
-    PublicOnly,
-    Unrestricted,
-}
-
 pub fn plugin_http_client(
     config: &NetConfig,
     filter_dangerous: bool,
@@ -159,20 +103,22 @@ pub fn plugin_http_client(
     build_http_client(
         config,
         if filter_dangerous {
-            DnsPolicy::Filtered
+            zenpie_x::http::DnsPolicy::Filter(allowed_outbound_destination)
         } else {
-            DnsPolicy::Unrestricted
+            zenpie_x::http::DnsPolicy::Unrestricted
         },
     )
 }
 
-/// HTTP client that rejects non-public DNS resolutions (for untrusted public URLs).
 pub fn public_http_client(config: &NetConfig) -> Result<zenpie_x::http::Client, NetError> {
-    build_http_client(config, DnsPolicy::PublicOnly)
+    build_http_client(
+        config,
+        zenpie_x::http::DnsPolicy::Filter(public_destination),
+    )
 }
 
 pub fn http_client(config: &NetConfig) -> Result<zenpie_x::http::Client, NetError> {
-    build_http_client(config, DnsPolicy::Unrestricted)
+    build_http_client(config, zenpie_x::http::DnsPolicy::Unrestricted)
 }
 
 fn map_tls_err(err: zenpie_x::tls::TlsError) -> NetError {
@@ -228,42 +174,27 @@ fn resolve_proxy_for_config(
 
 fn build_http_client(
     config: &NetConfig,
-    dns_policy: DnsPolicy,
+    dns_policy: zenpie_x::http::DnsPolicy,
 ) -> Result<zenpie_x::http::Client, NetError> {
-    let tls = if config.extra_roots_pem.is_empty() {
-        (*zenpie_x::tls::shared_client_config(config.webpki_roots, config.native_roots)
-            .map_err(map_tls_err)?)
-        .clone()
-    } else {
-        let extra_roots: Vec<&[u8]> = config.extra_roots_pem.iter().map(Vec::as_slice).collect();
-        zenpie_x::tls::client_config_with_options(
-            config.webpki_roots,
-            config.native_roots,
-            &extra_roots,
-            true,
-        )
-        .map_err(map_tls_err)?
-    };
+    let extra_roots: Vec<&[u8]> = config.extra_roots_pem.iter().map(Vec::as_slice).collect();
+    let tls =
+        zenpie_x::tls::client_config(config.roots, &extra_roots, true).map_err(map_tls_err)?;
     let builder = zenpie_x::http::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(config.connect_timeout)
         .pool_idle_timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(32)
         .user_agent(&config.user_agent)
-        .redirect_limit(config.max_redirects);
+        .redirect_limit(config.max_redirects)
+        .dns_policy(dns_policy);
     let resolved = resolve_proxy_for_config(config);
-    let (mut builder, _) =
+    let (builder, _) =
         zenpie_x::proxy::try_apply_proxy_to_http(builder, &resolved).map_err(|e| {
             NetError::Proxy {
                 url: e.url,
                 reason: e.reason,
             }
         })?;
-    match dns_policy {
-        DnsPolicy::Filtered => builder = builder.dns_resolver(Arc::new(OutboundDns)),
-        DnsPolicy::PublicOnly => builder = builder.dns_resolver(Arc::new(PublicOnlyDns)),
-        DnsPolicy::Unrestricted => {}
-    }
     builder.build().map_err(|e| NetError::Build(e.to_string()))
 }
 

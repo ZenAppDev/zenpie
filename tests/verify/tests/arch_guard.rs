@@ -658,7 +658,7 @@ fn headless_gateway_has_zero_banned_c_and_zero_gui_deps_across_targets() {
         "zenpie-gui-model",
         "zenpie-client",
     ];
-    let gateway_banned_legacy = ["deser", "deser-json", "reqwest", "tokio-tungstenite"];
+    let gateway_banned_legacy = ["deser", "deser-json", "h2", "reqwest", "tokio-tungstenite"];
     let gui_banned_gateway = [
         "zenpie-gateway",
         "zenpie-core",
@@ -668,6 +668,9 @@ fn headless_gateway_has_zero_banned_c_and_zero_gui_deps_across_targets() {
         "axum",
         "deser",
         "deser-json",
+        "hyper",
+        "hyper-util",
+        "h2",
         "reqwest",
         "tokio-tungstenite",
     ];

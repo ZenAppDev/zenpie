@@ -1,3 +1,5 @@
+mod verify;
+
 use std::sync::{Arc, OnceLock};
 
 use rustls::pki_types::CertificateDer;
@@ -21,32 +23,71 @@ impl std::fmt::Display for TlsError {
 
 impl std::error::Error for TlsError {}
 
-static CRYPTO_PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
-static EMPTY_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
-static WEBPKI_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
-static NATIVE_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
-static FULL_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RootPolicy {
+    #[default]
+    System,
+    WebpkiOnly,
+    Empty,
+}
 
-static EMPTY_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
-static WEBPKI_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
-static NATIVE_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
-static FULL_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
-static PREWARM_FULL_CLIENT_CONFIG: OnceLock<()> = OnceLock::new();
+#[derive(Debug)]
+struct GraviolaRandom;
 
-pub fn prewarm_client_config(include_webpki_roots: bool, include_native_roots: bool) {
-    if include_webpki_roots && include_native_roots {
-        PREWARM_FULL_CLIENT_CONFIG.get_or_init(|| {
-            let _ = std::thread::Builder::new()
-                .name("zenpie-tls-prewarm".into())
-                .spawn(|| {
-                    let _ = shared_client_config(true, true);
-                });
-        });
+impl rustls::crypto::SecureRandom for GraviolaRandom {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), rustls::crypto::GetRandomFailed> {
+        crate::crypto::random_bytes(buf).map_err(|_| rustls::crypto::GetRandomFailed)
     }
 }
 
+#[derive(Debug)]
+struct ClientOnlyKeyProvider;
+
+impl rustls::crypto::KeyProvider for ClientOnlyKeyProvider {
+    fn load_private_key(
+        &self,
+        _key_der: rustls::pki_types::PrivateKeyDer<'static>,
+    ) -> Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+        Err(rustls::Error::General(
+            "client-only TLS provider does not load private keys".into(),
+        ))
+    }
+}
+
+static CRYPTO_PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+static EMPTY_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
+static WEBPKI_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
+static SYSTEM_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
+
+static EMPTY_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+static WEBPKI_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+static SYSTEM_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+static PREWARM_DEFAULT_CLIENT_CONFIG: OnceLock<()> = OnceLock::new();
+
+pub fn prewarm_default_client_config() {
+    PREWARM_DEFAULT_CLIENT_CONFIG.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("zenpie-tls-prewarm".into())
+            .spawn(|| {
+                let _ = default_client_config();
+            });
+    });
+}
+
 pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::clone(CRYPTO_PROVIDER.get_or_init(|| Arc::new(rustls_graviola::default_provider())))
+    Arc::clone(CRYPTO_PROVIDER.get_or_init(|| {
+        Arc::new(rustls::crypto::CryptoProvider {
+            cipher_suites: rustls_graviola::suites::ALL_CIPHER_SUITES.to_vec(),
+            kx_groups: vec![
+                &rustls_graviola::kx::X25519,
+                &rustls_graviola::kx::P256,
+                &rustls_graviola::kx::P384,
+            ],
+            signature_verification_algorithms: verify::ALGORITHMS,
+            secure_random: &GraviolaRandom,
+            key_provider: &ClientOnlyKeyProvider,
+        })
+    }))
 }
 
 pub fn webpki_root_store() -> rustls::RootCertStore {
@@ -93,36 +134,47 @@ pub fn add_native_roots(store: &mut rustls::RootCertStore) {
     }
 }
 
-pub fn shared_root_store(
-    include_webpki_roots: bool,
-    include_native_roots: bool,
-) -> Arc<rustls::RootCertStore> {
-    let slot = match (include_webpki_roots, include_native_roots) {
-        (false, false) => &EMPTY_ROOTS,
-        (true, false) => &WEBPKI_ROOTS,
-        (false, true) => &NATIVE_ROOTS,
-        (true, true) => &FULL_ROOTS,
-    };
-    Arc::clone(slot.get_or_init(|| {
-        let mut store = if include_webpki_roots {
-            webpki_root_store()
-        } else {
-            rustls::RootCertStore::empty()
-        };
-        if include_native_roots {
-            add_native_roots(&mut store);
+fn roots_slot(policy: RootPolicy) -> &'static OnceLock<Arc<rustls::RootCertStore>> {
+    match policy {
+        RootPolicy::Empty => &EMPTY_ROOTS,
+        RootPolicy::WebpkiOnly => &WEBPKI_ROOTS,
+        RootPolicy::System => &SYSTEM_ROOTS,
+    }
+}
+
+fn client_config_slot(
+    policy: RootPolicy,
+) -> &'static OnceLock<Result<Arc<rustls::ClientConfig>, String>> {
+    match policy {
+        RootPolicy::Empty => &EMPTY_CLIENT_CONFIG,
+        RootPolicy::WebpkiOnly => &WEBPKI_CLIENT_CONFIG,
+        RootPolicy::System => &SYSTEM_CLIENT_CONFIG,
+    }
+}
+
+pub fn shared_root_store(policy: RootPolicy) -> Arc<rustls::RootCertStore> {
+    Arc::clone(roots_slot(policy).get_or_init(|| {
+        let mut store = rustls::RootCertStore::empty();
+        match policy {
+            RootPolicy::Empty => {}
+            RootPolicy::WebpkiOnly => store = webpki_root_store(),
+            RootPolicy::System => {
+                add_native_roots(&mut store);
+                if store.is_empty() {
+                    store = webpki_root_store();
+                }
+            }
         }
         Arc::new(store)
     }))
 }
 
 pub fn root_store(
-    include_webpki_roots: bool,
-    include_native_roots: bool,
+    policy: RootPolicy,
     extra_roots_pem: &[&[u8]],
     require_non_empty_pem: bool,
 ) -> Result<rustls::RootCertStore, TlsError> {
-    let mut store = (*shared_root_store(include_webpki_roots, include_native_roots)).clone();
+    let mut store = (*shared_root_store(policy)).clone();
     for pem in extra_roots_pem {
         let _ = add_pem_roots(&mut store, pem, require_non_empty_pem)?;
     }
@@ -137,28 +189,13 @@ pub fn client_config_with_shared_roots(
         .map_err(|e| TlsError::Config(e.to_string()))?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(tls)
 }
 
-pub fn client_config_with_roots(
-    roots: rustls::RootCertStore,
-) -> Result<rustls::ClientConfig, TlsError> {
-    client_config_with_shared_roots(Arc::new(roots))
-}
-
-pub fn shared_client_config(
-    include_webpki_roots: bool,
-    include_native_roots: bool,
-) -> Result<Arc<rustls::ClientConfig>, TlsError> {
-    let slot = match (include_webpki_roots, include_native_roots) {
-        (false, false) => &EMPTY_CLIENT_CONFIG,
-        (true, false) => &WEBPKI_CLIENT_CONFIG,
-        (false, true) => &NATIVE_CLIENT_CONFIG,
-        (true, true) => &FULL_CLIENT_CONFIG,
-    };
-    let cached = slot.get_or_init(|| {
-        let roots = shared_root_store(include_webpki_roots, include_native_roots);
+pub fn shared_client_config(policy: RootPolicy) -> Result<Arc<rustls::ClientConfig>, TlsError> {
+    let cached = client_config_slot(policy).get_or_init(|| {
+        let roots = shared_root_store(policy);
         client_config_with_shared_roots(roots)
             .map(Arc::new)
             .map_err(|e| e.to_string())
@@ -169,36 +206,18 @@ pub fn shared_client_config(
     }
 }
 
-pub fn client_config_with_options(
-    include_webpki_roots: bool,
-    include_native_roots: bool,
-    extra_roots_pem: &[&[u8]],
-    require_non_empty_pem: bool,
-) -> Result<rustls::ClientConfig, TlsError> {
-    if extra_roots_pem.is_empty() {
-        return Ok((*shared_client_config(include_webpki_roots, include_native_roots)?).clone());
-    }
-    let roots = root_store(
-        include_webpki_roots,
-        include_native_roots,
-        extra_roots_pem,
-        require_non_empty_pem,
-    )?;
-    client_config_with_roots(roots)
+pub fn default_client_config() -> Result<Arc<rustls::ClientConfig>, TlsError> {
+    shared_client_config(RootPolicy::System)
 }
 
-pub fn client_config_http1_with_options(
-    include_webpki_roots: bool,
-    include_native_roots: bool,
+pub fn client_config(
+    policy: RootPolicy,
     extra_roots_pem: &[&[u8]],
     require_non_empty_pem: bool,
-) -> Result<rustls::ClientConfig, TlsError> {
-    let mut tls = client_config_with_options(
-        include_webpki_roots,
-        include_native_roots,
-        extra_roots_pem,
-        require_non_empty_pem,
-    )?;
-    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(tls)
+) -> Result<Arc<rustls::ClientConfig>, TlsError> {
+    if extra_roots_pem.is_empty() {
+        return shared_client_config(policy);
+    }
+    let roots = root_store(policy, extra_roots_pem, require_non_empty_pem)?;
+    client_config_with_shared_roots(Arc::new(roots)).map(Arc::new)
 }

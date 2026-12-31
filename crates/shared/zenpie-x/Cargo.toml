@@ -9,7 +9,8 @@ publish.workspace = true
 
 [features]
 default = []
-gateway = []
+http-client = ["dep:http", "dep:http-body", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tower"]
+gateway = ["http-client"]
 
 [dependencies]
 bytes.workspace = true
@@ -17,19 +18,20 @@ serde.workspace = true
 flate2.workspace = true
 form_urlencoded.workspace = true
 graviola.workspace = true
-http.workspace = true
-http-body.workspace = true
-http-body-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
+http = { workspace = true, optional = true }
+http-body = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
 percent-encoding.workspace = true
 rustls.workspace = true
 rustls-graviola.workspace = true
 rustls-native-certs.workspace = true
+subtle.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 toml_edit.workspace = true
-tower.workspace = true
+tower = { workspace = true, optional = true }
 tracing.workspace = true
 webpki-roots.workspace = true
 zenpie-abi.workspace = true

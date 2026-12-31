@@ -11,7 +11,7 @@ publish.workspace = true
 serde.workspace = true
 tokio.workspace = true
 zenpie-api.workspace = true
-zenpie-x.workspace = true
+zenpie-x = { workspace = true, features = ["http-client"] }
 
 [lints]
 workspace = true

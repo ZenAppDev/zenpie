@@ -258,14 +258,7 @@ pub fn random_bytes(out: &mut [u8]) -> Result<(), CryptoPrimitiveError> {
 }
 
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    std::hint::black_box(diff) == 0
+    bool::from(subtle::ConstantTimeEq::ct_eq(a, b))
 }
 
 pub fn generate_prefixed_secret(prefix: &str) -> Result<String, CryptoPrimitiveError> {
