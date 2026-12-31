@@ -46,8 +46,8 @@ cleanup() {
   if [ "${LAB_LOCK_HELD:-0}" -eq 1 ]; then
     # Remove disposable runtime state while keeping $LAB/out/ proof artifacts intact.
     rm -rf "$LAB/home" "$LAB/old" "$LAB/bin" "$LAB/tmp"
-    release_lab_lock
   fi
+  release_lab_lock
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -80,9 +80,9 @@ clone_bin target/debug/examples/seed "$LAB/bin/seed"
 cd "$LAB" || exit 1
 export BOX=$box
 export ZENPIE_GATEWAY_BIN="$LAB/bin/zenpie"
-"$HERE/in-box.sh" /usr/bin/python3 -I "$HERE/upstream.py" > upstream.log 2>&1 &
+"$HERE/in-box.sh" /usr/bin/python3 -I "$HERE/upstream.py" > upstream.log 2>&1 9>&- &
 UPSTREAM_PID=$!
-"$HERE/in-box.sh" "$LAB/bin/zenpie" serve --inference-addr 127.0.0.1:4625 --admin-addr 127.0.0.1:4626 > serve.log 2>&1 &
+"$HERE/in-box.sh" "$LAB/bin/zenpie" serve --inference-addr 127.0.0.1:4625 --admin-addr 127.0.0.1:4626 > serve.log 2>&1 9>&- &
 SERVE_PID=$!
 
 for _ in $(seq 100); do
@@ -91,7 +91,7 @@ for _ in $(seq 100); do
 done
 grep -q '"event":"ready"' serve.log || { echo "service did not start"; tail -5 serve.log; exit 1; }
 if [ -n "$seed" ]; then
-  SEED=$seed "$HERE/in-box.sh" "$LAB/bin/seed" > seed.log 2>&1
+  SEED=$seed "$HERE/in-box.sh" "$LAB/bin/seed" > seed.log 2>&1 9>&-
   [ "$(tail -1 seed.log)" = ready ] || { echo "seed failed"; tail -5 seed.log; exit 1; }
 fi
 

@@ -251,8 +251,8 @@ cmd_gallery() {
     wait "${SRV_PID:-}" "${UP_PID:-}" 2>/dev/null || true
     if [ "${LAB_LOCK_HELD:-0}" -eq 1 ]; then
       rm -rf "$LAB/home" "$LAB/old" "$LAB/bin" "$LAB/tmp"
-      release_lab_lock
     fi
+    release_lab_lock
   }
   trap cleanup_gallery EXIT
   trap 'exit 130' INT
@@ -276,9 +276,9 @@ cmd_gallery() {
   export BOX=box
   export ZENPIE_GATEWAY_BIN="$LAB/bin/zenpie"
 
-  "$ROOT/tests/scenes/in-box.sh" /usr/bin/python3 -I "$ROOT/tests/scenes/upstream.py" > "$LAB/upstream.log" 2>&1 &
+  "$ROOT/tests/scenes/in-box.sh" /usr/bin/python3 -I "$ROOT/tests/scenes/upstream.py" > "$LAB/upstream.log" 2>&1 9>&- &
   UP_PID=$!
-  "$ROOT/tests/scenes/in-box.sh" "$LAB/bin/zenpie" serve --inference-addr 127.0.0.1:4625 --admin-addr 127.0.0.1:4626 > "$LAB/serve.log" 2>&1 &
+  "$ROOT/tests/scenes/in-box.sh" "$LAB/bin/zenpie" serve --inference-addr 127.0.0.1:4625 --admin-addr 127.0.0.1:4626 > "$LAB/serve.log" 2>&1 9>&- &
   SRV_PID=$!
 
   for _ in $(seq 100); do
@@ -287,7 +287,7 @@ cmd_gallery() {
   done
   grep -q '"event":"ready"' "$LAB/serve.log" || { echo "service did not start"; tail -5 "$LAB/serve.log"; exit 1; }
 
-  SEED=all "$ROOT/tests/scenes/in-box.sh" "$LAB/bin/seed" > "$LAB/seed.log" 2>&1
+  SEED=all "$ROOT/tests/scenes/in-box.sh" "$LAB/bin/seed" > "$LAB/seed.log" 2>&1 9>&-
   [ "$(tail -1 "$LAB/seed.log")" = ready ] || { echo "seed failed"; tail -5 "$LAB/seed.log"; exit 1; }
 
   ZENPIE_SERVE_PID="$SRV_PID" ZENPIE_GALLERY_WRAPPER=1 run_with_caffeinate python3 "$ROOT/tests/scenes/gallery.py" "$LAB/bin/ui" "$LAB/out/gallery" "$@"
@@ -317,10 +317,11 @@ cmd_clean() {
     esac
     shift
   done
-  if [ -d "$LAB" ] || [ -e "$LAB_LOCK" ]; then
+  if [ -d "$LAB" ] || [ -d "$LAB_LOCK" ]; then
     trap release_lab_lock EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    local lock_rc=0
     if try_acquire_lab_lock; then
       if [ -d "$LAB" ]; then
         rm -rf "$LAB"
@@ -328,9 +329,15 @@ cmd_clean() {
       fi
       release_lab_lock
     else
-      local owner_pid
-      owner_pid=$(lab_lock_owner_pid)
-      echo "skipped cleaning $LAB: sandbox lock $LAB_LOCK is held by active PID ${owner_pid:-unknown}"
+      lock_rc=$?
+      if [ "$lock_rc" -eq 11 ]; then
+        local owner_pid
+        owner_pid=$(lab_lock_owner_pid)
+        echo "skipped cleaning $LAB: sandbox lock $LAB_LOCK is held by active PID ${owner_pid:-unknown}"
+      else
+        echo "ERROR: failed to access sandbox lock $LAB_LOCK (exit $lock_rc)" >&2
+        exit 1
+      fi
     fi
   fi
   if [ "$all" -eq 1 ]; then

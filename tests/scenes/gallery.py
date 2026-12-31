@@ -212,9 +212,11 @@ GALLERY_JS = r"""
     // 1. Wait for live agents from isolated gateway so initial snapshot hydration is ready.
     await waitFor(() => document.querySelector('[data-t^="pw:"]'));
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    let switchedAgent = false;
     if (wantAny('agents', 'agent-drawer')) {
       const pw = document.querySelector('[data-t^="pw:"]');
       if (pw.getAttribute('aria-checked') !== 'true') {
+        switchedAgent = true;
         pw.click();
         const turnOn = await waitFor(
           () =>
@@ -326,16 +328,36 @@ GALLERY_JS = r"""
       'gateway-missing', 'settings-local', 'settings-update',
       'found-agents-en', 'usage-en', 'gateway-missing-en', 'settings-local-en', 'settings-update-en',
     )) {
-      // The notice of the switch above would come back with every real state and cover the pictures.
-      for (let quiet = 0; quiet < 15; quiet++) {
+      if (switchedAgent) {
+        // The notice of the switch above would come back with every real state and cover the pictures.
+        for (let quiet = 0; quiet < 15; quiet++) {
+          if ((await call('get_snapshot')).lastNotice) {
+            await call('clear_notice');
+            quiet = 0;
+          }
+          document.querySelectorAll('[data-slot^="toast"] button').forEach((b) => b.click());
+          await sleep(100);
+        }
+      } else {
         if ((await call('get_snapshot')).lastNotice) {
           await call('clear_notice');
-          quiet = 0;
         }
         document.querySelectorAll('[data-slot^="toast"] button').forEach((b) => b.click());
-        await sleep(100);
       }
-      const now = await call('get_snapshot');
+      // Subset runs may skip the live ext/vendors pages, so wait explicitly until agents,
+      // extensions, and seeded vendor models are hydrated before building synthetic payloads.
+      const now = await waitFor(async () => {
+        const snap = await call('get_snapshot');
+        if (
+          snap?.agents?.length > 0 &&
+          snap?.extensions?.length > 0 &&
+          snap?.vendors?.length > 0 &&
+          snap.vendors[0]?.models?.length > 0
+        ) {
+          return snap;
+        }
+        return null;
+      }, 20000);
       const names = ['Claude Code', 'Codex', 'Pi', 'Gemini CLI', 'OpenCode', 'Cursor', 'GitHub Copilot CLI', 'Qwen Code', '一个名字特别特别长的内部 Agent_without_break'];
       const faces = ['claude', 'codex', 'pi', 'gemini', 'opencode', 'cursor', 'copilot', 'qwen', 'inner'];
       const phases = ['answering', 'idle', 'thinking', 'idle', 'failed', 'idle', 'tool', 'idle', 'idle'];
