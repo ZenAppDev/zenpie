@@ -153,6 +153,7 @@ jobs:
       contents: write
     uses: ./.github/workflows/desktop.yml
     with:
+      publish_gateway: ${{ needs.release-plan.outputs.build_gateway == 'true' }}
       version: ${{ needs.release-plan.outputs.version }}
       tag: ${{ needs.release-plan.outputs.tag }}
       sha: ${{ needs.release-plan.outputs.sha }}
@@ -165,6 +166,7 @@ jobs:
       contents: write
     uses: ./.github/workflows/gateway.yml
     with:
+      windows_in_desktop: ${{ needs.release-plan.outputs.build_desktop == 'true' }}
       version: ${{ needs.release-plan.outputs.version }}
       tag: ${{ needs.release-plan.outputs.tag }}
       sha: ${{ needs.release-plan.outputs.sha }}

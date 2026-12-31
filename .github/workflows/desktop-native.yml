@@ -1,0 +1,186 @@
+name: Desktop native binaries
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      platform:
+        required: true
+        type: string
+      target:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      tag:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+      publish_gateway:
+        required: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: '5'
+  CARGO_HTTP_TIMEOUT: '60'
+  RUSTFLAGS: -D warnings
+  RUST_TOOLCHAIN: stable
+  RUSTUP_TOOLCHAIN: stable
+  PLATFORM: ${{ inputs.platform }}
+  TARGET: ${{ inputs.target }}
+  VERSION: ${{ inputs.version }}
+  TAG: ${{ inputs.tag }}
+  PROFILE: dist
+  PYTHONUTF8: '1'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build ${{ matrix.bin }} (${{ inputs.platform }})
+    runs-on: ${{ inputs.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {bin: zenpie, package: zenpie-gateway, cache: gateway}
+          - {bin: zenpie-gui, package: zenpie-gui, cache: desktop}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ inputs.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.cache }}-release-${{ inputs.platform }}${{ matrix.bin == 'zenpie' && runner.os == 'Linux' && '-gnu' || '' }}
+          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          cache-on-failure: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        if: matrix.bin == 'zenpie-gui'
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: apps/desktop-ui/package-lock.json
+      - run: python -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
+      - name: Build desktop UI
+        if: matrix.bin == 'zenpie-gui'
+        run: |
+          cd apps/desktop-ui
+          npm ci
+          npm run build
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux' && matrix.bin == 'zenpie-gui'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev
+      - name: Build optimized binary
+        env:
+          PACKAGE: ${{ matrix.package }}
+          BIN: ${{ matrix.bin }}
+        run: cargo build --timings --profile "$PROFILE" --locked --target "$TARGET" -p "$PACKAGE" --bin "$BIN"
+      - name: Verify Linux binary
+        if: runner.os == 'Linux'
+        run: '"target/$TARGET/$PROFILE/${{ matrix.bin }}" --version'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ inputs.target }}-${{ matrix.bin }}
+          path: target/${{ inputs.target }}/dist/${{ matrix.bin }}${{ runner.os == 'Windows' && '.exe' || '' }}
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+      - name: Upload Cargo timings
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: timings-${{ inputs.target }}-${{ matrix.bin }}-${{ github.run_attempt }}
+          path: target/cargo-timings/cargo-timing.html
+          retention-days: 14
+          if-no-files-found: warn
+
+  package:
+    needs: build
+    name: Package (${{ inputs.platform }})
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-${{ inputs.target }}-*
+          merge-multiple: true
+          path: target/${{ inputs.target }}/dist
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
+          chmod +x "target/$TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui"
+      - name: Package desktop archive
+        run: python scripts/release.py package --family zenpie-gui --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+      - name: Package Linux desktop installers
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py linux-packages --version "$VERSION" --target "$TARGET" --gui-bin "target/$TARGET/$PROFILE/zenpie-gui" --gateway-bin "target/$TARGET/$PROFILE/zenpie" --out dist
+          dpkg-deb --info "dist/zenpie-desktop-v${VERSION}-${TARGET}.deb"
+          dpkg-deb --contents "dist/zenpie-desktop-v${VERSION}-${TARGET}.deb"
+          rpm -qpi "dist/zenpie-desktop-v${VERSION}-${TARGET}.rpm"
+          rpm -qpl "dist/zenpie-desktop-v${VERSION}-${TARGET}.rpm"
+      - name: Package Windows desktop installer
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          if ! command -v makensis >/dev/null 2>&1 && [ ! -f "/c/Program Files (x86)/NSIS/makensis.exe" ] && [ ! -f "/c/Program Files/NSIS/makensis.exe" ]; then
+            choco install nsis -y --no-progress
+          fi
+          python scripts/release.py windows-installer --version "$VERSION" --target "$TARGET" --gui-bin "target/$TARGET/$PROFILE/zenpie-gui.exe" --gateway-bin "target/$TARGET/$PROFILE/zenpie.exe" --out dist
+      # Windows ships the exact same executable in NSIS and the standalone ZIP.
+      - name: Package and verify standalone Windows gateway
+        if: runner.os == 'Windows' && inputs.publish_gateway
+        run: |
+          python scripts/release.py package --family zenpie-gateway --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out gateway-dist
+          python scripts/release.py package --verify-only --version "$VERSION" --platform "$PLATFORM" --family zenpie-gateway --out gateway-dist
+      - name: Verify and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python scripts/release.py package --verify-only --version "$VERSION" --platform "$PLATFORM" --family zenpie-gui --out dist
+          assets=(dist/*)
+          if [[ -d gateway-dist ]]; then assets+=(gateway-dist/*); fi
+          for attempt in 1 2 3; do
+            gh release upload "$TAG" "${assets[@]}" --clobber && exit 0
+            sleep 10
+          done
+          exit 1

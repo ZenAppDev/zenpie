@@ -12,6 +12,9 @@ on:
       sha:
         required: true
         type: string
+      publish_gateway:
+        required: true
+        type: boolean
 
 permissions:
   contents: write
@@ -26,23 +29,31 @@ env:
   RUSTUP_TOOLCHAIN: stable
 
 jobs:
-  build:
-    name: Desktop (${{ matrix.platform }})
-    permissions:
-      contents: write
-    runs-on: ${{ matrix.os }}
+  native:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: zenappdev-macos-m4, platform: macos, target: aarch64-apple-darwin}
           - {os: windows-latest, platform: windows-x64, target: x86_64-pc-windows-msvc}
           - {os: windows-11-arm, platform: windows-arm64, target: aarch64-pc-windows-msvc}
           - {os: ubuntu-24.04, platform: linux-x64, target: x86_64-unknown-linux-gnu}
           - {os: ubuntu-24.04-arm, platform: linux-arm64, target: aarch64-unknown-linux-gnu}
+    uses: ./.github/workflows/desktop-native.yml
+    with:
+      os: ${{ matrix.os }}
+      platform: ${{ matrix.platform }}
+      target: ${{ matrix.target }}
+      version: ${{ inputs.version }}
+      tag: ${{ inputs.tag }}
+      sha: ${{ inputs.sha }}
+      publish_gateway: ${{ inputs.publish_gateway }}
+
+  macos:
+    name: Desktop (macos)
+    runs-on: zenappdev-macos-m4
     env:
-      PLATFORM: ${{ matrix.platform }}
-      TARGET: ${{ matrix.target }}
+      PLATFORM: macos
+      TARGET: aarch64-apple-darwin
       VERSION: ${{ inputs.version }}
       TAG: ${{ inputs.tag }}
       PROFILE: dist
@@ -57,24 +68,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        if: matrix.os != 'zenappdev-macos-m4'
-        with:
-          shared-key: desktop-release-${{ matrix.platform }}
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-          cache-on-failure: true
+          targets: ${{ env.TARGET }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
-        if: matrix.os != 'zenappdev-macos-m4'
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: apps/desktop-ui/package-lock.json
-      - uses: actions/setup-node@v4
-        if: matrix.os == 'zenappdev-macos-m4'
         with:
           node-version: '22'
       - run: python -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
@@ -83,18 +81,6 @@ jobs:
           cd apps/desktop-ui
           npm ci
           npm run build
-      - name: Install Linux desktop build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            libssl-dev \
-            rpm
       - name: Setup macOS code signing
         if: runner.os == 'macOS'
         env:
@@ -106,35 +92,25 @@ jobs:
         run: python3 scripts/release.py macos-sign setup
       - name: Build desktop and bundled gateway
         run: |
-          cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gateway --bin zenpie
-          cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gui --bin zenpie-gui
-      - name: Verify Linux desktop binaries
-        if: runner.os == 'Linux'
-        run: |
-          "target/$TARGET/$PROFILE/zenpie-gui" --version
-          "target/$TARGET/$PROFILE/zenpie" --version
+          mkdir -p "$RUNNER_TEMP/desktop-timings"
+          cargo build --timings --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gateway --bin zenpie
+          cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/desktop-timings/gateway.html"
+          cargo build --timings --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gui --bin zenpie-gui
+          cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/desktop-timings/gui.html"
+      - name: Upload Cargo timings
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: timings-desktop-macos-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-timings/*.html
+          retention-days: 14
+          if-no-files-found: warn
       - name: Sign macOS binaries
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
         run: python3 scripts/release.py macos-sign sign-binaries "target/$TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui"
       - name: Package desktop archive
         run: python scripts/release.py package --family zenpie-gui --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
-      - name: Package Linux desktop installers
-        if: runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          python3 scripts/release.py linux-packages --version "$VERSION" --target "$TARGET" --gui-bin "target/$TARGET/$PROFILE/zenpie-gui" --gateway-bin "target/$TARGET/$PROFILE/zenpie" --out dist
-          dpkg-deb --info "dist/zenpie-desktop-v${VERSION}-${TARGET}.deb"
-          dpkg-deb --contents "dist/zenpie-desktop-v${VERSION}-${TARGET}.deb"
-          rpm -qpi "dist/zenpie-desktop-v${VERSION}-${TARGET}.rpm"
-          rpm -qpl "dist/zenpie-desktop-v${VERSION}-${TARGET}.rpm"
-      - name: Package Windows desktop installer
-        if: runner.os == 'Windows'
-        run: |
-          set -euo pipefail
-          if ! command -v makensis >/dev/null 2>&1 && [ ! -f "/c/Program Files (x86)/NSIS/makensis.exe" ] && [ ! -f "/c/Program Files/NSIS/makensis.exe" ]; then
-            choco install nsis -y --no-progress
-          fi
-          python scripts/release.py windows-installer --version "$VERSION" --target "$TARGET" --gui-bin "target/$TARGET/$PROFILE/zenpie-gui.exe" --gateway-bin "target/$TARGET/$PROFILE/zenpie.exe" --out dist
       - name: Package macOS DMGs and notarize
         if: runner.os == 'macOS'
         env:
