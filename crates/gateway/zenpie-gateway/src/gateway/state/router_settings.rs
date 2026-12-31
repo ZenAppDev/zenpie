@@ -49,7 +49,9 @@ fn strip_legacy_cross_zone_fallback_json(val: &mut Value) {
 pub(crate) fn effective_router_config(s: &Shared) -> zenpie_core::router::RouterConfig {
     let cfg = s.config();
     if !cfg.router.is_empty() {
-        return cfg.router.clone();
+        let mut router = cfg.router.clone();
+        router.normalize();
+        return router;
     }
     if let Some(active) = s.bus.active(Slot::Router) {
         return legacy_router_config(&cfg.settings(&active.plugin_id, "default"));
@@ -210,9 +212,10 @@ fn synthesize_router_settings_inner(
         Value::Object(m) => m,
         _ => zenpie_x::json::Map::new(),
     };
+    let mut normalized_router = cfg.router.clone();
+    normalized_router.normalize();
     let routes_val = if filter_disabled_candidates {
-        let mut active_routes: Vec<_> = cfg
-            .router
+        let mut active_routes: Vec<_> = normalized_router
             .routes
             .iter()
             .filter(|r| r.enabled)
@@ -227,7 +230,7 @@ fn synthesize_router_settings_inner(
         }
         zenpie_x::json::to_value(&active_routes).unwrap_or_else(|_| json!([]))
     } else {
-        zenpie_x::json::to_value(&cfg.router.routes).unwrap_or_else(|_| json!([]))
+        zenpie_x::json::to_value(&normalized_router.routes).unwrap_or_else(|_| json!([]))
     };
     out.insert("routes".into(), routes_val);
     out.insert(

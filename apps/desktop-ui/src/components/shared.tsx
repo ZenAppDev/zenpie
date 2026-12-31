@@ -307,55 +307,73 @@ export function AgentModelPicker({
   const { t, plural } = useI18n();
   const { items, providers } = useMemo(() => {
     const enabledRoutes = snapshot.router.routes.filter((r) => r.enabled && r.candidates.length > 0);
-    const existingIds = new Set(snapshot.choices.map((c) => c.id));
-    const routeItems: ModelPickerItem[] = enabledRoutes
-      .filter((r) => !existingIds.has(r.name))
-      .map((r) => ({
+    const routeNames = new Set(enabledRoutes.map((r) => r.name));
+    const choiceById = new Map(snapshot.choices.map((c) => [c.id, c]));
+
+    const routeItems: ModelPickerItem[] = enabledRoutes.map((r) => {
+      const choice = choiceById.get(r.name);
+      const tags: string[] = [];
+      if (choice?.seesImages) tags.push(t('comp.modelPicker.tagVision'));
+      tags.push(
+        r.strategy === 'round_robin'
+          ? t('comp.modelPicker.strategyRoundRobin')
+          : t('comp.modelPicker.strategyFailover'),
+        plural(r.candidates.length, {
+          one: 'comp.modelPicker.candidateOne',
+          other: 'comp.modelPicker.candidateOther',
+        }),
+      );
+      return {
         value: r.name,
-        label: r.displayName || r.name,
+        label: r.displayName?.trim() || choice?.name || r.name,
         provider: '__routes__',
-        icon: <GitBranchIcon className="size-4 text-muted-foreground" />,
-        tags: [
-          r.strategy === 'round_robin'
-            ? t('comp.modelPicker.strategyRoundRobin')
-            : t('comp.modelPicker.strategyFailover'),
-          plural(r.candidates.length, {
-            one: 'comp.modelPicker.candidateOne',
-            other: 'comp.modelPicker.candidateOther',
-          }),
-        ],
-      }));
-    const pickerItems: ModelPickerItem[] = [
-      ...routeItems,
-      ...snapshot.choices.map((c) => {
+        icon: <BrandLogo hint={`${r.name} ${r.displayName ?? ''}`.trim()} w={16} marks={snapshot.marks} />,
+        contextWindow: choice?.context ?? undefined,
+        tags,
+        supportsEffort: (choice?.efforts.length ?? 0) > 0,
+      };
+    });
+
+    const directItems: ModelPickerItem[] = snapshot.choices
+      .filter((c) => !routeNames.has(c.id))
+      .map((c) => {
         const tags: string[] = [];
         if (c.seesImages) tags.push(t('comp.modelPicker.tagVision'));
+        const isRouteVendor = c.vendorId === 'zenpie';
         return {
           value: c.id,
           label: c.name,
-          provider: c.vendorId,
+          provider: isRouteVendor ? '__routes__' : c.vendorId,
           icon: <BrandLogo hint={c.id} w={16} marks={snapshot.marks} />,
           contextWindow: c.context ?? undefined,
           tags: tags.length > 0 ? tags : undefined,
           supportsEffort: c.efforts.length > 0,
         };
-      }),
-    ];
+      });
+
+    const pickerItems: ModelPickerItem[] = [...routeItems, ...directItems];
+    const hasRouteGroup = pickerItems.some((item) => item.provider === '__routes__');
+    const usedVendorIds = new Set(
+      directItems.map((item) => item.provider).filter((id) => id !== '__routes__'),
+    );
+
     const pickerProviders: ModelPickerProvider[] = [
-      ...(routeItems.length > 0
+      ...(hasRouteGroup
         ? [
             {
               value: '__routes__',
               label: t('comp.modelPicker.fallbackRoutes'),
-              icon: <GitBranchIcon className="size-4" />,
+              icon: <BrandLogo hint="zenpie" w={18} marks={snapshot.marks} />,
             },
           ]
         : []),
-      ...snapshot.choiceVendors.map((v) => ({
-        value: v.id,
-        label: v.name,
-        icon: <BrandLogo hint={v.name} icon={v.icon} w={18} marks={snapshot.marks} />,
-      })),
+      ...snapshot.choiceVendors
+        .filter((v) => usedVendorIds.has(v.id))
+        .map((v) => ({
+          value: v.id,
+          label: v.name,
+          icon: <BrandLogo hint={v.name} icon={v.icon} w={18} marks={snapshot.marks} />,
+        })),
     ];
     return { items: pickerItems, providers: pickerProviders };
   }, [snapshot.choices, snapshot.choiceVendors, snapshot.marks, snapshot.router.routes, t, plural]);

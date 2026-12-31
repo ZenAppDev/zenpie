@@ -1253,6 +1253,7 @@ pub(crate) fn apply_router_config(
     mut next: zenpie_core::router::RouterConfig,
 ) -> Result<zenpie_core::router::RouterConfig, GatewayError> {
     validate_router_config(&next)?;
+    next.normalize();
     for route in &mut next.routes {
         route.display_name = route
             .display_name
@@ -1271,11 +1272,13 @@ pub(crate) fn apply_router_config(
             route.allow_cross_zone_fallback = prev_route.allow_cross_zone_fallback;
             for next_cand in &mut route.candidates {
                 if let Some(prev_cand) = prev_route.candidates.iter().find(|c| {
-                    c.target == next_cand.target
-                        && c.plugin == next_cand.plugin
-                        && c.provider == next_cand.provider
-                        && c.peer_id == next_cand.peer_id
-                        && c.model == next_cand.model
+                    let mut norm = (*c).clone();
+                    norm.normalize();
+                    norm.target == next_cand.target
+                        && norm.plugin == next_cand.plugin
+                        && norm.provider == next_cand.provider
+                        && norm.peer_id == next_cand.peer_id
+                        && norm.model == next_cand.model
                 }) {
                     next_cand.allow_cross_zone_fallback = prev_cand.allow_cross_zone_fallback;
                 }

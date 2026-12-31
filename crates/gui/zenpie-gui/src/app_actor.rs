@@ -28,7 +28,9 @@ use zenpie_gui_model::session::{
 use crate::add::Found;
 use crate::host::single_instance::SingleInstanceRelease;
 use crate::live::{Live, Target, VendorId, save_address};
-use crate::snapshot::{UiRoute, UiSnapshot, UiUndoNotice, build_router_routes, parse_proxy_target};
+use crate::snapshot::{
+    UiRoute, UiSnapshot, UiUndoNotice, build_router_routes_with_plugins, parse_proxy_target,
+};
 pub use extensions::{UiAdded, UiLook, Wanted};
 pub use vendors::{
     UiAuthFinishResult, UiAuthStart, UiLoopbackPoll, UiMcpOAuthFinish, UiMcpOAuthStart,
@@ -573,7 +575,13 @@ impl AppActor {
                 .router_config
                 .clone()
                 .unwrap_or_else(RouterConfigDto::default);
-            cfg.routes = build_router_routes(routes, &cfg.routes);
+            let plugin_by_provider: std::collections::HashMap<String, String> = st
+                .live
+                .vendor_rows()
+                .into_iter()
+                .map(|v| (v.at.id, v.at.plugin))
+                .collect();
+            cfg.routes = build_router_routes_with_plugins(routes, &cfg.routes, &plugin_by_provider);
             cfg.default_route = default_route
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
