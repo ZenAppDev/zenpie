@@ -96,7 +96,7 @@ const EMPTY_SNAPSHOT: UiSnapshot = {
   usageStatus: null,
   usageSummary: null,
   usageBudget: null,
-  router: { active: false, pluginId: null, defaultRoute: null, routes: [] },
+  router: { active: false, pluginId: null, defaultRoute: null, routes: [], directModels: [] },
   plugins: [],
   network: null,
   sync: null,
@@ -935,6 +935,9 @@ function DesktopShell() {
                     apply(bridge.vendorOfferModels(plugin, id, models, on))
                   }
                   onSaveRouter={(routes, def) => apply(bridge.routerSave(routes, def))}
+                  onSetDirectModels={(models, on) =>
+                    apply(bridge.routerSetDirectModels(models, on))
+                  }
                   onInstallRouter={(pluginId) => {
                     openDrawer({
                       kind: 'plugin',

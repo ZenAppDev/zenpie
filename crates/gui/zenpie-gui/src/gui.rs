@@ -501,6 +501,15 @@ fn router_save(
 }
 
 #[tauri::command]
+fn router_set_direct_models(
+    actor: State<'_, Arc<AppActor>>,
+    models: Vec<String>,
+    enabled: bool,
+) -> UiSnapshot {
+    actor.router_set_direct_models(models, enabled)
+}
+
+#[tauri::command]
 fn plugin_set_enabled(
     actor: State<'_, Arc<AppActor>>,
     id: String,
@@ -1072,6 +1081,7 @@ pub fn run_window(options: crate::GuiStartOptions) {
                 usage_load,
                 usage_clear,
                 router_save,
+                router_set_direct_models,
                 plugin_set_enabled,
                 plugin_remove,
                 plugin_apply_updates,

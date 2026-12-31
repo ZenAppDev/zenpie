@@ -537,11 +537,22 @@ export interface UiRoute {
   breakerState: string | null;
 }
 
+export interface UiDirectModel {
+  id: string;
+  name: string;
+  vendorId: string;
+  vendorName: string;
+  vendorIcon?: string | null;
+  enabled: boolean;
+  isPeer: boolean;
+}
+
 export interface UiRouterState {
   active: boolean;
   pluginId: string | null;
   defaultRoute: string | null;
   routes: UiRoute[];
+  directModels: UiDirectModel[];
 }
 
 export interface UiInstalledPlugin {

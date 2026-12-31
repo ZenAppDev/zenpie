@@ -234,6 +234,41 @@ fn strip_date_suffix(id: &str) -> &str {
     id
 }
 
+fn is_dotted_version(s: &str) -> bool {
+    !s.is_empty()
+        && s.split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn format_family_token(word: &str) -> Option<String> {
+    if word.is_empty() {
+        return None;
+    }
+    if is_dotted_version(word) {
+        return Some(word.to_string());
+    }
+    if let Some((first, rest)) = word.split_at_checked(1)
+        && first.bytes().all(|b| b.is_ascii_lowercase())
+        && !rest.is_empty()
+        && is_dotted_version(rest)
+    {
+        return Some(format!("{}{rest}", first.to_ascii_uppercase()));
+    }
+    capitalized(word)
+}
+
+fn format_prefixed_family(brand: &str, rest: &str) -> Option<String> {
+    let mut title = brand.to_string();
+    let mut count = 0usize;
+    for word in rest.split('-') {
+        let formatted = format_family_token(word)?;
+        title.push(' ');
+        title.push_str(&formatted);
+        count += 1;
+    }
+    (count > 0).then_some(title)
+}
+
 fn guess_title(id: &str) -> Option<String> {
     let id = strip_date_suffix(id.rsplit_once('/').map_or(id, |(_, bare)| bare));
     if let Some(rest) = id.strip_prefix("claude-") {
@@ -247,22 +282,71 @@ fn guess_title(id: &str) -> Option<String> {
             _ => None,
         };
     }
-    let rest = id.strip_prefix("gpt-")?;
-    let (version, variant) = rest.split_at(rest.find('-').unwrap_or(rest.len()));
-    let valid = match version.split_once('.') {
-        Some((major, minor)) => version_part(major) && version_part(minor),
-        None => version_part(version),
-    };
-    if !valid {
-        return None;
+    if let Some(rest) = id.strip_prefix("gpt-") {
+        let (version, variant) = rest.split_at(rest.find('-').unwrap_or(rest.len()));
+        let valid = match version.split_once('.') {
+            Some((major, minor)) => version_part(major) && version_part(minor),
+            None => version_part(version),
+        };
+        if !valid {
+            return None;
+        }
+        let mut title = format!("GPT-{version}");
+        for word in variant.split('-').skip(1) {
+            title.push(' ');
+            match word {
+                "mini" | "nano" => title.push_str(word),
+                _ => title.push_str(&capitalized(word)?),
+            }
+        }
+        return Some(title);
     }
-    let mut title = format!("GPT-{version}");
-    for word in variant.split('-').skip(1) {
-        title.push(' ');
-        match word {
-            "mini" | "nano" => title.push_str(word),
-            _ => title.push_str(&capitalized(word)?),
+    for (prefix, brand) in [
+        ("deepseek-", "DeepSeek"),
+        ("kimi-", "Kimi"),
+        ("gemini-", "Gemini"),
+        ("glm-", "GLM"),
+    ] {
+        if let Some(rest) = id.strip_prefix(prefix) {
+            return format_prefixed_family(brand, rest);
         }
     }
-    Some(title)
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guess_title_formats_common_non_gpt_and_non_claude_models() {
+        assert_eq!(
+            agent_title("deepseek/deepseek-flash", None, "peer"),
+            "DeepSeek Flash"
+        );
+        assert_eq!(
+            agent_title("tencent-cn/deepseek-v4.1-flash-1214", None, "peer"),
+            "DeepSeek V4.1 Flash 1214"
+        );
+        assert_eq!(
+            agent_title("kimi-cn/kimi-k3.1-pro", None, "peer"),
+            "Kimi K3.1 Pro"
+        );
+        assert_eq!(
+            agent_title("zenmux-payg/google/gemini-4-carbon", None, "peer"),
+            "Gemini 4 Carbon"
+        );
+        assert_eq!(
+            agent_title("zenmux-payg/google/gemini-helium", None, "peer"),
+            "Gemini Helium"
+        );
+        assert_eq!(
+            agent_title("codex/gpt-6.3-astra", None, "peer"),
+            "GPT-6.3 Astra"
+        );
+        assert_eq!(
+            agent_title("zenmux-payg/anthropic/claude-opus-5.6", None, "peer"),
+            "Claude Opus 5.6"
+        );
+    }
 }

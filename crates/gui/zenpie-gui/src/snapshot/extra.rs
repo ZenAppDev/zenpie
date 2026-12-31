@@ -1,16 +1,18 @@
 //! Projections for Live, Usage, and Settings pages.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use zenpie_api::{
-    NetworkConfigDto, NetworkZone, ProxyTargetDto, RouterRouteDto, UsageBucketDto, UsageSummaryDto,
-    UsageTimePointDto,
+    NetworkConfigDto, NetworkZone, PeerHealth, ProxyTargetDto, RouterRouteDto, UsageBucketDto,
+    UsageSummaryDto, UsageTimePointDto,
 };
+use zenpie_gui_model::agent_sync::is_pure_passthrough_protocols;
 use zenpie_gui_model::cli_install::CliInstallStatus;
 use zenpie_gui_model::federation::TraceRow;
 use zenpie_gui_model::local_gateway::LocalGatewayAvailability;
 use zenpie_gui_model::matrix::canonical_agent_id;
+use zenpie_gui_model::model_names::{agent_title, bare_id};
 use zenpie_gui_model::plugins::PluginHost;
 use zenpie_gui_model::session::{OtaSnapshot, WorkspaceTarget};
 use zenpie_x::ota::{UpdateChannel, UpdateState};
@@ -190,11 +192,24 @@ pub struct UiRoute {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UiDirectModel {
+    pub id: String,
+    pub name: String,
+    pub vendor_id: String,
+    pub vendor_name: String,
+    pub vendor_icon: Option<String>,
+    pub enabled: bool,
+    pub is_peer: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UiRouterState {
     pub active: bool,
     pub plugin_id: Option<String>,
     pub default_route: Option<String>,
     pub routes: Vec<UiRoute>,
+    pub direct_models: Vec<UiDirectModel>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -660,6 +675,92 @@ pub fn project_budget(live: &Live) -> Option<UiBudget> {
     })
 }
 
+fn project_direct_models(live: &Live) -> Vec<UiDirectModel> {
+    let disabled = live
+        .router_config
+        .as_ref()
+        .map(|cfg| &cfg.disabled_direct_models);
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+
+    for vendor in live.vendor_rows() {
+        let vendor_icon = if vendor.address.is_none() {
+            live.vendor_icon(&vendor.at.plugin)
+                .or_else(|| live.provider_icon(&vendor.at.id))
+                .map(Into::into)
+        } else {
+            None
+        };
+        let vendor_name = vendor.title();
+        for offer in vendor.models.into_iter().filter(|m| m.on) {
+            let id = format!("{}/{}", vendor.at.id, offer.id);
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let enabled = !disabled.is_some_and(|set| set.contains(&id));
+            out.push(UiDirectModel {
+                id,
+                name: offer.name,
+                vendor_id: vendor.at.id.clone(),
+                vendor_name: vendor_name.clone(),
+                vendor_icon: vendor_icon.clone(),
+                enabled,
+                is_peer: false,
+            });
+        }
+    }
+
+    for peer in live.peers() {
+        if !peer.enabled
+            || matches!(peer.health, PeerHealth::Unreachable | PeerHealth::Probing)
+            || peer.models.is_empty()
+        {
+            continue;
+        }
+        let prefix = format!("{}/", peer.id);
+        let vendor_id = format!("peer:{}", peer.id);
+        let vendor_name = if peer.name.trim().is_empty() {
+            peer.id.clone()
+        } else {
+            peer.name.clone()
+        };
+        for m in &peer.models {
+            let raw = m.id.trim();
+            if raw.is_empty() || is_pure_passthrough_protocols(&m.protocols) {
+                continue;
+            }
+            let id = if raw.starts_with(&prefix) {
+                raw.to_string()
+            } else {
+                format!("{prefix}{raw}")
+            };
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let bare = bare_id(&id, &vendor_id);
+            let name = m
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| agent_title(bare, None, &vendor_name));
+            let enabled = !disabled.is_some_and(|set| set.contains(&id));
+            out.push(UiDirectModel {
+                id,
+                name,
+                vendor_id: vendor_id.clone(),
+                vendor_name: vendor_name.clone(),
+                vendor_icon: None,
+                enabled,
+                is_peer: true,
+            });
+        }
+    }
+
+    out
+}
+
 pub fn project_router(live: &Live) -> UiRouterState {
     let groups = live
         .router_status
@@ -706,6 +807,7 @@ pub fn project_router(live: &Live) -> UiRouterState {
             .as_ref()
             .and_then(|c| c.default_route.clone()),
         routes,
+        direct_models: project_direct_models(live),
     }
 }
 
@@ -1163,5 +1265,107 @@ mod tests {
 
         assert_eq!(built[1].name, "fast-route");
         assert_eq!(built[1].display_name.as_deref(), Some("极速路由"));
+    }
+
+    #[test]
+    fn project_router_lists_checked_provider_and_peer_direct_models() {
+        use zenpie_api::{
+            FederationModel, PeerInfo, PoolKeyStatus, PoolStatus, ProviderDescriptorInfo,
+            ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry,
+            ProviderModelsResponse, RouterConfigDto,
+        };
+        use zenpie_gui_model::session::Update;
+
+        let mut live = Live::default();
+        live.receive(Update::Providers(vec![ProviderDescriptorInfo {
+            plugin_id: "provider-anthropic".into(),
+            provider_id: "anthropic".into(),
+            name: "Anthropic".into(),
+            auth: vec!["api_key".into()],
+            ..Default::default()
+        }]));
+        live.receive(Update::KeyPools(vec![PoolStatus {
+            plugin: "provider-anthropic".into(),
+            pool: "anthropic".into(),
+            keys: vec![PoolKeyStatus {
+                id: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]));
+        live.receive(Update::ProviderModels(ProviderModelsResponse {
+            ttl_secs: 600,
+            updated_at: 1,
+            routes_added: Vec::new(),
+            providers: vec![ProviderModelsEntry {
+                plugin_id: "provider-anthropic".into(),
+                provider_id: "anthropic".into(),
+                label: "Anthropic".into(),
+                pool: "anthropic".into(),
+                status: ProviderModelFetchStatus::Ok,
+                models: vec![
+                    ProviderModelItem {
+                        id: "claude-sonnet-4-6".into(),
+                        name: "Claude Sonnet 4.6".into(),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                    ProviderModelItem {
+                        id: "claude-haiku-4-5".into(),
+                        name: "Claude Haiku 4.5".into(),
+                        enabled: false,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+        }));
+        live.receive(Update::Peers(vec![PeerInfo {
+            id: "vm-us-0-5".into(),
+            name: "US Node".into(),
+            instance_id: None,
+            zone: NetworkZone::External,
+            env: None,
+            inference_url: "http://127.0.0.1:9".into(),
+            admin_url: None,
+            has_admin_key: false,
+            enabled: true,
+            health: PeerHealth::Online,
+            latency_ms: Some(20),
+            last_error: None,
+            model_count: 1,
+            models: vec![FederationModel {
+                id: "kimi-cn/kimi-k2.5".into(),
+                display_name: Some("Kimi K2.5".into()),
+                protocols: vec!["openai_chat".into()],
+                health: "healthy".into(),
+                upstream_summary: None,
+                reasoning_efforts: Vec::new(),
+                default_reasoning_effort: None,
+                limit: None,
+            }],
+            mcp_tool_count: 0,
+            mcp_services: Vec::new(),
+            revision: 1,
+            proxy: None,
+            allow_insecure_http: true,
+        }]));
+        let mut disabled = BTreeSet::new();
+        disabled.insert("anthropic/claude-sonnet-4-6".to_string());
+        live.receive(Update::RouterConfig(RouterConfigDto {
+            disabled_direct_models: disabled,
+            ..Default::default()
+        }));
+
+        let router = project_router(&live);
+        assert_eq!(router.direct_models.len(), 2);
+        assert_eq!(router.direct_models[0].id, "anthropic/claude-sonnet-4-6");
+        assert!(!router.direct_models[0].enabled);
+        assert!(!router.direct_models[0].is_peer);
+
+        assert_eq!(router.direct_models[1].id, "vm-us-0-5/kimi-cn/kimi-k2.5");
+        assert_eq!(router.direct_models[1].name, "Kimi K2.5");
+        assert!(router.direct_models[1].enabled);
+        assert!(router.direct_models[1].is_peer);
     }
 }

@@ -582,6 +582,29 @@ impl AppActor {
         })
     }
 
+    pub fn router_set_direct_models(&self, models: Vec<String>, enabled: bool) -> UiSnapshot {
+        self.mutate(|st| {
+            let mut cfg = st
+                .live
+                .router_config
+                .clone()
+                .unwrap_or_else(RouterConfigDto::default);
+            for raw in models {
+                let id = raw.trim();
+                if id.is_empty() {
+                    continue;
+                }
+                if enabled {
+                    cfg.disabled_direct_models.remove(id);
+                } else {
+                    cfg.disabled_direct_models.insert(id.to_string());
+                }
+            }
+            st.live.router_config = Some(cfg.clone());
+            vec![Command::SaveRouterConfig(cfg)]
+        })
+    }
+
     pub fn plugin_set_enabled(&self, id: String, host: &str, enabled: bool) -> UiSnapshot {
         let host = parse_plugin_host(host);
         self.mutate(|_| vec![Command::SetPluginEnabled { id, host, enabled }])
