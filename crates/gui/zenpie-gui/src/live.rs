@@ -259,6 +259,7 @@ impl Live {
             }
             Update::Peers(peers) => {
                 self.peers = peers;
+                self.list_choices();
             }
             Update::ProviderQuotas(all) => {
                 self.quotas = all.entries;
@@ -739,9 +740,26 @@ impl Live {
             .filter(|m| !is_inference_model_pure_passthrough(m, &passthrough))
             .map(|m| {
                 let vendor = m.providers.first().map_or_else(
-                    || Vendor {
-                        id: m.owned_by.clone(),
-                        name: m.owned_by.clone(),
+                    || {
+                        let name = m
+                            .owned_by
+                            .strip_prefix("peer:")
+                            .map(|pid| {
+                                self.peers
+                                    .iter()
+                                    .find(|p| p.id == pid)
+                                    .map(|p| {
+                                        let n = p.name.trim();
+                                        if n.is_empty() { p.id.as_str() } else { n }
+                                    })
+                                    .unwrap_or(pid)
+                                    .to_string()
+                            })
+                            .unwrap_or_else(|| m.owned_by.clone());
+                        Vendor {
+                            id: m.owned_by.clone(),
+                            name,
+                        }
                     },
                     |p| Vendor {
                         id: p.provider.clone(),

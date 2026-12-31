@@ -22,13 +22,14 @@ impl GatewayConfig {
                 });
             }
         };
-        let cfg: Self = zenpie_x::json::from_str(&text).map_err(|e| ConfigError::Parse {
+        let mut cfg: Self = zenpie_x::json::from_str(&text).map_err(|e| ConfigError::Parse {
             path: path.display().to_string(),
             reason: e.to_string(),
         })?;
         if cfg.schema_version != CONFIG_SCHEMA_VERSION {
             return Err(ConfigError::Schema(cfg.schema_version));
         }
+        cfg.router.normalize();
         cfg.decrypt_all(key)?;
         Ok(cfg)
     }

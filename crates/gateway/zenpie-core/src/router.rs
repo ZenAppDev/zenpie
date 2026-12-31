@@ -85,6 +85,74 @@ impl RouteCandidateConfig {
     pub fn resolved_peer_id(&self) -> Option<&str> {
         self.peer_id.as_deref().filter(|s| !s.trim().is_empty())
     }
+
+    /// Normalize candidate target/peer/provider/model fields and heal legacy GUI
+    /// payloads that stored `provider: "peer:<id>"` or `<provider>/<model>` /
+    /// `<peer_id>/<remote_model>` prefixes directly in `model`.
+    pub fn normalize(&mut self) {
+        let trim_opt = |opt: &Option<String>| -> Option<String> {
+            opt.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        self.model = self.model.trim().to_string();
+        self.target = trim_opt(&self.target);
+        self.plugin = trim_opt(&self.plugin);
+        self.provider = trim_opt(&self.provider);
+        self.pool = trim_opt(&self.pool);
+        self.peer_id = trim_opt(&self.peer_id);
+
+        if let Some(peer_from_provider) = self
+            .provider
+            .as_deref()
+            .and_then(|p| p.strip_prefix("peer:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        {
+            self.target = Some("peer".to_string());
+            if self.peer_id.is_none() {
+                self.peer_id = Some(peer_from_provider);
+            }
+            self.provider = None;
+            self.plugin = None;
+            self.pool = None;
+        } else if self.target.as_deref() == Some("peer") || self.plugin.as_deref() == Some("peer") {
+            self.target = Some("peer".to_string());
+            if self.peer_id.is_none()
+                && let Some(prov) = self.provider.as_deref()
+            {
+                let pid = prov.strip_prefix("peer:").unwrap_or(prov).trim();
+                if !pid.is_empty() {
+                    self.peer_id = Some(pid.to_string());
+                }
+            }
+            self.provider = None;
+            self.plugin = None;
+            self.pool = None;
+        }
+
+        if self.is_peer() {
+            if let Some(peer_id) = self.peer_id.as_deref() {
+                let prefix = format!("{peer_id}/");
+                if let Some(stripped) = self.model.strip_prefix(&prefix) {
+                    let trimmed = stripped.trim();
+                    if !trimmed.is_empty() {
+                        self.model = trimmed.to_string();
+                    }
+                }
+            }
+        } else if let Some(provider) = self.provider.as_deref() {
+            let prefix = format!("{provider}/");
+            if let Some(stripped) = self.model.strip_prefix(&prefix) {
+                let trimmed = stripped.trim();
+                if !trimmed.is_empty() {
+                    self.model = trimmed.to_string();
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +230,15 @@ impl RouterConfig {
         self.routes.iter().any(|r| r.name == name)
     }
 
+    /// Normalize all route candidates in place (including healing legacy peer/prefix fields).
+    pub fn normalize(&mut self) {
+        for route in &mut self.routes {
+            for cand in &mut route.candidates {
+                cand.normalize();
+            }
+        }
+    }
+
     pub fn from_legacy_value(value: &Value) -> Self {
         let Some(obj) = value.as_object() else {
             return Self::default();
@@ -212,13 +289,15 @@ impl RouterConfig {
             .get("auto_group_models")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        Self {
+        let mut out = Self {
             routes,
             aliases,
             default_route,
             disabled_direct_models,
             auto_group_models,
-        }
+        };
+        out.normalize();
+        out
     }
 
     pub fn to_legacy_value(&self) -> Value {
@@ -338,5 +417,61 @@ impl RouterConfig {
         let default_name = self.default_route.as_deref()?;
         self.find_route(default_name)
             .map(std::borrow::Cow::Borrowed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_heals_legacy_peer_provider_and_strips_redundant_prefixes() {
+        let mut cfg = RouterConfig {
+            routes: vec![RouteGroupConfig {
+                name: "gpt-astra-latest".into(),
+                candidates: vec![
+                    RouteCandidateConfig {
+                        provider: Some("tencent-intranet".into()),
+                        model: "tencent-intranet/gpt-6.3-astra".into(),
+                        ..Default::default()
+                    },
+                    RouteCandidateConfig {
+                        provider: Some("peer:vm-us-0-5".into()),
+                        model: "vm-us-0-5/codex/gpt-6.3-astra".into(),
+                        ..Default::default()
+                    },
+                    RouteCandidateConfig {
+                        provider: Some("openrouter".into()),
+                        model: "openrouter/anthropic/claude-sonnet-4".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        cfg.normalize();
+        let cands = &cfg.routes[0].candidates;
+
+        assert!(!cands[0].is_peer());
+        assert_eq!(cands[0].provider.as_deref(), Some("tencent-intranet"));
+        assert_eq!(cands[0].model, "gpt-6.3-astra");
+
+        assert!(cands[1].is_peer());
+        assert_eq!(cands[1].target.as_deref(), Some("peer"));
+        assert_eq!(cands[1].peer_id.as_deref(), Some("vm-us-0-5"));
+        assert_eq!(cands[1].provider, None);
+        assert_eq!(cands[1].plugin, None);
+        assert_eq!(cands[1].model, "codex/gpt-6.3-astra");
+
+        assert!(!cands[2].is_peer());
+        assert_eq!(cands[2].provider.as_deref(), Some("openrouter"));
+        assert_eq!(cands[2].model, "anthropic/claude-sonnet-4");
+
+        // Normalization must be idempotent.
+        let snapshot = cfg.clone();
+        cfg.normalize();
+        assert_eq!(cfg, snapshot);
     }
 }

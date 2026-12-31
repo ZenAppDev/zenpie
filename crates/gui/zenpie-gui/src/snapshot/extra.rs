@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use zenpie_api::{
-    NetworkConfigDto, NetworkZone, PeerHealth, ProxyTargetDto, RouterRouteDto, UsageBucketDto,
-    UsageSummaryDto, UsageTimePointDto,
+    NetworkConfigDto, NetworkZone, PeerHealth, ProxyTargetDto, RouterCandidateDto, RouterRouteDto,
+    UsageBucketDto, UsageSummaryDto, UsageTimePointDto,
 };
 use zenpie_gui_model::agent_sync::is_pure_passthrough_protocols;
 use zenpie_gui_model::cli_install::CliInstallStatus;
@@ -761,6 +761,104 @@ fn project_direct_models(live: &Live) -> Vec<UiDirectModel> {
     out
 }
 
+fn normalize_route_candidate_dto(dto: &mut RouterCandidateDto) {
+    let trim_opt = |opt: &Option<String>| -> Option<String> {
+        opt.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    dto.model = dto.model.trim().to_string();
+    dto.target = trim_opt(&dto.target);
+    dto.plugin = trim_opt(&dto.plugin);
+    dto.provider = trim_opt(&dto.provider);
+    dto.pool = trim_opt(&dto.pool);
+    dto.peer_id = trim_opt(&dto.peer_id);
+
+    if let Some(peer_from_provider) = dto
+        .provider
+        .as_deref()
+        .and_then(|p| p.strip_prefix("peer:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    {
+        dto.target = Some("peer".to_string());
+        if dto.peer_id.is_none() {
+            dto.peer_id = Some(peer_from_provider);
+        }
+        dto.provider = None;
+        dto.plugin = None;
+        dto.pool = None;
+    } else if dto.target.as_deref() == Some("peer") || dto.plugin.as_deref() == Some("peer") {
+        dto.target = Some("peer".to_string());
+        if dto.peer_id.is_none()
+            && let Some(prov) = dto.provider.as_deref()
+        {
+            let pid = prov.strip_prefix("peer:").unwrap_or(prov).trim();
+            if !pid.is_empty() {
+                dto.peer_id = Some(pid.to_string());
+            }
+        }
+        dto.provider = None;
+        dto.plugin = None;
+        dto.pool = None;
+    }
+
+    if dto.target.as_deref() == Some("peer") {
+        if let Some(peer_id) = dto.peer_id.as_deref() {
+            let prefix = format!("{peer_id}/");
+            if let Some(stripped) = dto.model.strip_prefix(&prefix) {
+                let trimmed = stripped.trim();
+                if !trimmed.is_empty() {
+                    dto.model = trimmed.to_string();
+                }
+            }
+        }
+    } else if let Some(provider) = dto.provider.as_deref() {
+        let prefix = format!("{provider}/");
+        if let Some(stripped) = dto.model.strip_prefix(&prefix) {
+            let trimmed = stripped.trim();
+            if !trimmed.is_empty() {
+                dto.model = trimmed.to_string();
+            }
+        }
+    }
+}
+
+fn project_route_candidate(c: &RouterCandidateDto) -> UiRouteCandidate {
+    let mut norm = c.clone();
+    normalize_route_candidate_dto(&mut norm);
+    if norm.target.as_deref() == Some("peer") {
+        let provider = norm.peer_id.as_deref().map(|pid| format!("peer:{pid}"));
+        let model = match norm.peer_id.as_deref() {
+            Some(pid) if !norm.model.is_empty() && !norm.model.starts_with(&format!("{pid}/")) => {
+                format!("{pid}/{}", norm.model)
+            }
+            _ => norm.model,
+        };
+        UiRouteCandidate {
+            enabled: norm.enabled,
+            provider,
+            model,
+        }
+    } else {
+        let model = match norm.provider.as_deref() {
+            Some(prov)
+                if !norm.model.is_empty() && !norm.model.starts_with(&format!("{prov}/")) =>
+            {
+                format!("{prov}/{}", norm.model)
+            }
+            _ => norm.model,
+        };
+        UiRouteCandidate {
+            enabled: norm.enabled,
+            provider: norm.provider,
+            model,
+        }
+    }
+}
+
 pub fn project_router(live: &Live) -> UiRouterState {
     let groups = live
         .router_status
@@ -783,15 +881,7 @@ pub fn project_router(live: &Live) -> UiRouterState {
                         name: r.name.clone(),
                         display_name: r.display_name.clone(),
                         strategy: r.strategy.clone(),
-                        candidates: r
-                            .candidates
-                            .iter()
-                            .map(|c| UiRouteCandidate {
-                                enabled: c.enabled,
-                                provider: c.provider.clone(),
-                                model: c.model.clone(),
-                            })
-                            .collect(),
+                        candidates: r.candidates.iter().map(project_route_candidate).collect(),
                         breaker_state: breaker,
                     }
                 })
@@ -815,6 +905,14 @@ pub fn build_router_routes(
     routes: Vec<UiRoute>,
     existing: &[RouterRouteDto],
 ) -> Vec<RouterRouteDto> {
+    build_router_routes_with_plugins(routes, existing, &HashMap::new())
+}
+
+pub fn build_router_routes_with_plugins(
+    routes: Vec<UiRoute>,
+    existing: &[RouterRouteDto],
+    plugin_by_provider: &HashMap<String, String>,
+) -> Vec<RouterRouteDto> {
     routes
         .into_iter()
         .map(|r| {
@@ -830,15 +928,45 @@ pub fn build_router_routes(
                 .candidates
                 .into_iter()
                 .map(|c| {
+                    let mut incoming = RouterCandidateDto {
+                        enabled: c.enabled,
+                        provider: c.provider,
+                        model: c.model,
+                        ..Default::default()
+                    };
+                    normalize_route_candidate_dto(&mut incoming);
+
                     let prev_cand = prev.and_then(|p| {
-                        p.candidates
-                            .iter()
-                            .find(|pc| pc.model == c.model && pc.provider == c.provider)
+                        p.candidates.iter().find(|pc| {
+                            let mut norm = (*pc).clone();
+                            normalize_route_candidate_dto(&mut norm);
+                            norm.target == incoming.target
+                                && norm.peer_id == incoming.peer_id
+                                && norm.provider == incoming.provider
+                                && norm.model == incoming.model
+                        })
                     });
                     let mut dto = prev_cand.cloned().unwrap_or_default();
-                    dto.enabled = c.enabled;
-                    dto.provider = c.provider;
-                    dto.model = c.model;
+                    dto.enabled = incoming.enabled;
+                    dto.target = incoming.target;
+                    dto.peer_id = incoming.peer_id;
+                    dto.provider = incoming.provider;
+                    dto.model = incoming.model;
+                    if dto.target.as_deref() == Some("peer") {
+                        dto.plugin = None;
+                        dto.pool = None;
+                    } else {
+                        if dto.target.is_none() {
+                            dto.target = Some("provider".to_string());
+                        }
+                        if dto.plugin.is_none()
+                            && let Some(prov) = dto.provider.as_deref()
+                            && let Some(plugin) = plugin_by_provider.get(prov)
+                        {
+                            dto.plugin = Some(plugin.clone());
+                        }
+                    }
+                    normalize_route_candidate_dto(&mut dto);
                     dto
                 })
                 .collect();
@@ -1261,10 +1389,87 @@ mod tests {
             Some("provider-anthropic")
         );
         assert_eq!(built[0].candidates[0].pool.as_deref(), Some("default"));
-        assert_eq!(built[0].candidates[1].model, "openai/gpt-5.3-codex");
+        assert_eq!(built[0].candidates[0].model, "claude-sonnet-4-6");
+        assert_eq!(built[0].candidates[1].target.as_deref(), Some("provider"));
+        assert_eq!(built[0].candidates[1].provider.as_deref(), Some("openai"));
+        assert_eq!(built[0].candidates[1].model, "gpt-5.3-codex");
 
         assert_eq!(built[1].name, "fast-route");
         assert_eq!(built[1].display_name.as_deref(), Some("极速路由"));
+        assert_eq!(built[1].candidates[0].model, "deepseek-v4");
+    }
+
+    #[test]
+    fn build_and_project_router_roundtrips_local_and_peer_candidates() {
+        use zenpie_api::RouterConfigDto;
+        use zenpie_gui_model::session::Update;
+
+        let plugin_by_provider = HashMap::from([(
+            "tencent-intranet".to_string(),
+            "provider-tencent".to_string(),
+        )]);
+        let built = build_router_routes_with_plugins(
+            vec![UiRoute {
+                enabled: true,
+                name: "gpt-astra-latest".into(),
+                display_name: Some("OpenAI: GPT Astra Latest".into()),
+                strategy: "failover".into(),
+                candidates: vec![
+                    UiRouteCandidate {
+                        enabled: true,
+                        provider: Some("tencent-intranet".into()),
+                        model: "tencent-intranet/gpt-6.3-astra".into(),
+                    },
+                    UiRouteCandidate {
+                        enabled: true,
+                        provider: Some("peer:vm-us-0-5".into()),
+                        model: "vm-us-0-5/codex/gpt-6.3-astra".into(),
+                    },
+                ],
+                breaker_state: None,
+            }],
+            &[],
+            &plugin_by_provider,
+        );
+
+        assert_eq!(built.len(), 1);
+        let c0 = &built[0].candidates[0];
+        assert_eq!(c0.target.as_deref(), Some("provider"));
+        assert_eq!(c0.plugin.as_deref(), Some("provider-tencent"));
+        assert_eq!(c0.provider.as_deref(), Some("tencent-intranet"));
+        assert_eq!(c0.peer_id, None);
+        assert_eq!(c0.model, "gpt-6.3-astra");
+
+        let c1 = &built[0].candidates[1];
+        assert_eq!(c1.target.as_deref(), Some("peer"));
+        assert_eq!(c1.plugin, None);
+        assert_eq!(c1.provider, None);
+        assert_eq!(c1.peer_id.as_deref(), Some("vm-us-0-5"));
+        assert_eq!(c1.model, "codex/gpt-6.3-astra");
+
+        let mut live = Live::default();
+        live.receive(Update::RouterConfig(RouterConfigDto {
+            routes: built,
+            ..Default::default()
+        }));
+        let projected = project_router(&live);
+        assert_eq!(projected.routes.len(), 1);
+        assert_eq!(
+            projected.routes[0].candidates[0].provider.as_deref(),
+            Some("tencent-intranet")
+        );
+        assert_eq!(
+            projected.routes[0].candidates[0].model,
+            "tencent-intranet/gpt-6.3-astra"
+        );
+        assert_eq!(
+            projected.routes[0].candidates[1].provider.as_deref(),
+            Some("peer:vm-us-0-5")
+        );
+        assert_eq!(
+            projected.routes[0].candidates[1].model,
+            "vm-us-0-5/codex/gpt-6.3-astra"
+        );
     }
 
     #[test]

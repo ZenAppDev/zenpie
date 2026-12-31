@@ -784,4 +784,54 @@ mod tests {
             Some(&vec!["api.example.com".to_string()])
         );
     }
+
+    #[tokio::test]
+    async fn put_router_normalizes_local_prefix_and_legacy_peer_candidates() {
+        let gw = new_test_gateway("config-routes-normalize-peer", false);
+        let dto: RouterConfigDto = zenpie_x::json::from_value(json!({
+            "routes": [{
+                "name": "gpt-astra-latest",
+                "display_name": "OpenAI: GPT Astra Latest",
+                "strategy": "failover",
+                "candidates": [
+                    {
+                        "enabled": true,
+                        "provider": "tencent-intranet",
+                        "model": "tencent-intranet/gpt-6.3-astra"
+                    },
+                    {
+                        "enabled": true,
+                        "provider": "peer:vm-us-0-5",
+                        "model": "vm-us-0-5/codex/gpt-6.3-astra"
+                    }
+                ]
+            }],
+            "aliases": {}
+        }))
+        .expect("dto");
+
+        put_router(State(Arc::clone(&gw.shared)), Json(dto))
+            .await
+            .expect("put_router");
+
+        let cfg = gw.shared.config();
+        let route = cfg
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "gpt-astra-latest")
+            .expect("route saved");
+        assert_eq!(route.candidates.len(), 2);
+        assert!(!route.candidates[0].is_peer());
+        assert_eq!(
+            route.candidates[0].provider.as_deref(),
+            Some("tencent-intranet")
+        );
+        assert_eq!(route.candidates[0].model, "gpt-6.3-astra");
+
+        assert!(route.candidates[1].is_peer());
+        assert_eq!(route.candidates[1].peer_id.as_deref(), Some("vm-us-0-5"));
+        assert_eq!(route.candidates[1].provider, None);
+        assert_eq!(route.candidates[1].model, "codex/gpt-6.3-astra");
+    }
 }

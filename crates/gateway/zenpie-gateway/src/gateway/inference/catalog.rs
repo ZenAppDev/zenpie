@@ -39,6 +39,7 @@ struct LocalModelEntry {
     protocols: Vec<String>,
     allow_protocol_translation: bool,
     providers: Vec<ModelProviderOrigin>,
+    has_peer: bool,
     limit: Option<ProviderModelLimit>,
     reasoning_efforts: Vec<String>,
     default_reasoning_effort: Option<String>,
@@ -466,6 +467,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     protocols,
                     allow_protocol_translation,
                     providers: enabled_providers,
+                    has_peer: has_visible_peer || has_peer_candidates,
                     limit: merged_limit,
                     reasoning_efforts,
                     default_reasoning_effort: default_effort,
@@ -512,6 +514,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     provider: entry.provider_id.clone(),
                     label: label.to_string(),
                 }],
+                has_peer: false,
                 limit: item.limit.clone(),
                 reasoning_efforts: if pure {
                     Vec::new()
@@ -947,7 +950,7 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
                 &openai_targets,
                 false,
             );
-            let owned_by = if m.providers.len() == 1 {
+            let owned_by = if m.providers.len() == 1 && !m.has_peer {
                 non_empty_or(&m.providers[0].label, &m.providers[0].provider)
             } else {
                 "zenpie"
@@ -1210,7 +1213,7 @@ pub(crate) async fn detailed_models_for_admin(
             &openai_targets,
             false,
         );
-        let owned_by = if m.providers.len() == 1 {
+        let owned_by = if m.providers.len() == 1 && !m.has_peer {
             non_empty_or(&m.providers[0].label, &m.providers[0].provider).to_string()
         } else {
             "zenpie".to_string()
