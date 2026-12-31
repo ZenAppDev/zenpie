@@ -14,6 +14,7 @@ import { Button } from '@/components/panelui/button';
 import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { bridge } from '../bridge';
+import type { SavedPluginSettingsPayload } from '../drawer-state';
 import { useI18n } from '../i18n';
 import type {
   UiAuthFinishResult,
@@ -245,7 +246,7 @@ export function DeclarativeSettingsForm({
   showTitle?: boolean;
   showTestButton?: boolean;
   hideWhenOnlyAdvanced?: boolean;
-  onSaved: (snapshot: UiSnapshot) => void;
+  onSaved: (snapshot: UiSnapshot, saved: SavedPluginSettingsPayload) => void;
 }) {
   const { locale, t } = useI18n();
   const resolvedSubmitLabel = submitLabel ?? t('drawer.vendor.saveSettings');
@@ -306,6 +307,7 @@ export function DeclarativeSettingsForm({
       setProblem(t('drawer.vendor.allowHostFirst', { host: missingHosts[0] }));
       return;
     }
+    const grantedHosts = allowHostsField ? parsedHosts : null;
     setSaving(true);
     setProblem(null);
     try {
@@ -314,9 +316,9 @@ export function DeclarativeSettingsForm({
         provider,
         module: settings.module,
         values: built.payload,
-        grantedHosts: allowHostsField ? parsedHosts : null,
+        grantedHosts,
       });
-      onSaved(nextSnap);
+      onSaved(nextSnap, { values: built.payload, grantedHosts });
     } catch (err) {
       setProblem(String(err));
     } finally {

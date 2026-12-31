@@ -17,6 +17,7 @@ import { Sheet } from '@/components/panelui/sheet';
 import { Switch } from '@/components/panelui/switch';
 import { AgentPic, BrandLogo } from '../art';
 import { bridge } from '../bridge';
+import { applySavedPluginSettings, restoreFocusOutside } from '../drawer-state';
 import { useChanges, useIndexOnce } from '../hooks';
 import { useI18n, type TranslateFn } from '../i18n';
 import { AddToolDrawer } from './AddToolDrawer';
@@ -309,12 +310,14 @@ function VendorDrawer({
   marks,
   isLocalWorkspace,
   hideAccounts,
+  isOpen,
   onOfferModels,
   onAddKey,
   onSetStrategy,
   onSaveAddress,
   onScheduleRemove,
   onSnapshot,
+  onSettingsSaved,
   onOpenExternalUrl,
   onClose,
 }: {
@@ -322,12 +325,14 @@ function VendorDrawer({
   marks: Record<string, string>;
   isLocalWorkspace: boolean;
   hideAccounts: boolean;
+  isOpen: boolean;
   onOfferModels: (models: string[], on: boolean) => void;
   onAddKey: (key: string) => Promise<void>;
   onSetStrategy: (strategy: string) => void;
   onSaveAddress: (name: string, address: string, protocol: string) => Promise<void>;
   onScheduleRemove: (keyId: number | null, label: string) => void;
   onSnapshot: (snap: UiSnapshot) => void;
+  onSettingsSaved: (snap: UiSnapshot) => void;
   onOpenExternalUrl: (url: string) => void;
   onClose: () => void;
 }) {
@@ -387,7 +392,7 @@ function VendorDrawer({
   }
 
   useEffect(() => {
-    if (row.address) return;
+    if (!isOpen || row.address) return;
     let cancelled = false;
     void bridge
       .vendorLoadSettings(row.plugin)
@@ -400,7 +405,7 @@ function VendorDrawer({
     return () => {
       cancelled = true;
     };
-  }, [row.plugin, row.address]);
+  }, [isOpen, row.plugin, row.address]);
 
   useEffect(
     () => () => {
@@ -635,9 +640,13 @@ function VendorDrawer({
           plugin={row.plugin}
           provider={row.id}
           settings={pluginSettings}
-          onSaved={(snap) => {
-            onSnapshot(snap);
-            onClose();
+          onSaved={(snap, saved) => {
+            setLoadedSettings((prev) =>
+              prev && prev.plugin === row.plugin
+                ? { plugin: row.plugin, data: applySavedPluginSettings(prev.data, saved) }
+                : prev,
+            );
+            onSettingsSaved(snap);
           }}
         />
       ) : null}
@@ -708,9 +717,9 @@ function NewVendorDrawer({
   onAddKey,
   onAddAddress,
   onSnapshot,
+  onSettingsSaved,
   onOpenVendor,
   onOpenExternalUrl,
-  onClose,
 }: {
   snapshot: UiSnapshot;
   forAgent?: string;
@@ -727,9 +736,9 @@ function NewVendorDrawer({
     key: string,
   ) => Promise<AddAddressResult>;
   onSnapshot: (snap: UiSnapshot) => void;
+  onSettingsSaved: (snap: UiSnapshot) => void;
   onOpenVendor: (plugin: string, id: string) => void;
   onOpenExternalUrl: (url: string) => void;
-  onClose: () => void;
 }) {
   const { locale, t } = useI18n();
   const isLocalWorkspace = snapshot.workspace.active === 'local';
@@ -1171,8 +1180,7 @@ function NewVendorDrawer({
                   showTitle={false}
                   showTestButton={false}
                   onSaved={(snap) => {
-                    onSnapshot(snap);
-                    onClose();
+                    onSettingsSaved(snap);
                   }}
                 />
               ) : (
@@ -1416,6 +1424,7 @@ export function DrawerHost({
   onAddAddress,
   onScheduleRemove,
   onSnapshot,
+  onVendorSettingsSaved,
   onSyncIndex,
   onLookInto,
   onConfirmInstall,
@@ -1472,6 +1481,8 @@ export function DrawerHost({
   ) => Promise<AddAddressResult>;
   onScheduleRemove: (plugin: string, id: string, keyId: number | null, label: string) => void;
   onSnapshot: (snap: UiSnapshot) => void;
+  /** Commits snapshot after vendor settings save; returns true if the drawer closed and focus should move outside. */
+  onVendorSettingsSaved: (snap: UiSnapshot) => boolean;
   onSyncIndex: () => void;
   onLookInto: (id: string) => void;
   onConfirmInstall: () => void;
@@ -1489,10 +1500,17 @@ export function DrawerHost({
 
   const dismissDrawer = useCallback(() => {
     onClose();
-    if (box.current?.contains(document.activeElement)) {
-      outside.current?.focus({ preventScroll: true });
-    }
+    restoreFocusOutside(box.current, document.activeElement, outside.current);
   }, [onClose]);
+
+  const handleVendorSettingsSaved = useCallback(
+    (snap: UiSnapshot) => {
+      if (onVendorSettingsSaved(snap)) {
+        restoreFocusOutside(box.current, document.activeElement, outside.current);
+      }
+    },
+    [onVendorSettingsSaved],
+  );
 
   const openVendor = useCallback(
     (plugin: string, id: string) => onOpenDrawer({ kind: 'vendor', plugin, id }),
@@ -1502,6 +1520,7 @@ export function DrawerHost({
   const renderDrawer = (
     target: NonNullable<DrawerState>,
     snap: UiSnapshot,
+    isOpen: boolean,
   ): { key: string; body: ReactNode } | null => {
     if (target.kind === 'agent') {
       const agent = snap.agents.find((a) => a.id === target.id);
@@ -1537,14 +1556,16 @@ export function DrawerHost({
             marks={snap.marks}
             isLocalWorkspace={snap.workspace.active === 'local'}
             hideAccounts={snap.prefs.hideAccounts}
+            isOpen={isOpen}
             onOfferModels={(models, on) => onOfferModels(row.plugin, row.id, models, on)}
             onAddKey={(k) => onAddKey(row.plugin, row.id, k)}
             onSetStrategy={(strategy) => onSetStrategy(row.plugin, row.pool, strategy)}
             onSaveAddress={(n, a, p) => onSaveAddress(row.plugin, row.id, n, a, p)}
             onScheduleRemove={(keyId, label) => onScheduleRemove(row.plugin, row.id, keyId, label)}
             onSnapshot={onSnapshot}
+            onSettingsSaved={handleVendorSettingsSaved}
             onOpenExternalUrl={onOpenExternalUrl}
-            onClose={onClose}
+            onClose={dismissDrawer}
           />
         ),
       };
@@ -1633,9 +1654,9 @@ export function DrawerHost({
             onAddKey={onAddKey}
             onAddAddress={onAddAddress}
             onSnapshot={onSnapshot}
+            onSettingsSaved={handleVendorSettingsSaved}
             onOpenVendor={openVendor}
             onOpenExternalUrl={onOpenExternalUrl}
-            onClose={dismissDrawer}
           />
         ),
       };
@@ -1657,7 +1678,7 @@ export function DrawerHost({
     };
   };
 
-  const active = drawer ? renderDrawer(drawer, snapshot) : null;
+  const active = drawer ? renderDrawer(drawer, snapshot, true) : null;
   const [held, setHeld] = useState<HeldDrawer | null>(null);
 
   if (
@@ -1687,7 +1708,7 @@ export function DrawerHost({
     return () => window.clearTimeout(timer);
   }, [empty, held, asked, onClose]);
 
-  const fallback = !active && held ? renderDrawer(held.drawer, held.snapshot) : null;
+  const fallback = !active && held ? renderDrawer(held.drawer, held.snapshot, false) : null;
   const shown = active
     ? {
         key: active.key,
