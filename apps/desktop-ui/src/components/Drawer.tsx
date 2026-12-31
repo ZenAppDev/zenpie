@@ -637,10 +637,7 @@ function VendorDrawer({
           settings={pluginSettings}
           onSaved={(snap) => {
             onSnapshot(snap);
-            void bridge
-              .vendorLoadSettings(row.plugin)
-              .then((data) => setLoadedSettings({ plugin: row.plugin, data }))
-              .catch(() => {});
+            onClose();
           }}
         />
       ) : null}
@@ -713,6 +710,7 @@ function NewVendorDrawer({
   onSnapshot,
   onOpenVendor,
   onOpenExternalUrl,
+  onClose,
 }: {
   snapshot: UiSnapshot;
   forAgent?: string;
@@ -731,6 +729,7 @@ function NewVendorDrawer({
   onSnapshot: (snap: UiSnapshot) => void;
   onOpenVendor: (plugin: string, id: string) => void;
   onOpenExternalUrl: (url: string) => void;
+  onClose: () => void;
 }) {
   const { locale, t } = useI18n();
   const isLocalWorkspace = snapshot.workspace.active === 'local';
@@ -1173,7 +1172,7 @@ function NewVendorDrawer({
                   showTestButton={false}
                   onSaved={(snap) => {
                     onSnapshot(snap);
-                    onOpenVendor(activePlan!.plugin, activePlan!.id);
+                    onClose();
                   }}
                 />
               ) : (
@@ -1636,6 +1635,7 @@ export function DrawerHost({
             onSnapshot={onSnapshot}
             onOpenVendor={openVendor}
             onOpenExternalUrl={onOpenExternalUrl}
+            onClose={dismissDrawer}
           />
         ),
       };

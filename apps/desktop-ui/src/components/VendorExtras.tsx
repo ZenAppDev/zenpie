@@ -255,7 +255,6 @@ export function DeclarativeSettingsForm({
   const [hostsText, setHostsText] = useState(() => settings.grantedHosts.join(', '));
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -266,7 +265,6 @@ export function DeclarativeSettingsForm({
     setPrevSig(settingsSig);
     setValues(defaultSettingsValuesOf(settings));
     setHostsText(settings.grantedHosts.join(', '));
-    setSavedNotice(false);
     setProblem(null);
   }
 
@@ -310,7 +308,6 @@ export function DeclarativeSettingsForm({
     }
     setSaving(true);
     setProblem(null);
-    setSavedNotice(false);
     try {
       const nextSnap = await bridge.vendorSaveSettings({
         plugin,
@@ -319,7 +316,6 @@ export function DeclarativeSettingsForm({
         values: built.payload,
         grantedHosts: allowHostsField ? parsedHosts : null,
       });
-      setSavedNotice(true);
       onSaved(nextSnap);
     } catch (err) {
       setProblem(String(err));
@@ -344,12 +340,7 @@ export function DeclarativeSettingsForm({
 
   return (
     <div className="space-y-1">
-      {showTitle && !onlyAdvanced ? (
-        <div className="flex items-baseline justify-between">
-          <Sub>{t('drawer.vendor.connectionSettings')}</Sub>
-          {savedNotice ? <span className="text-[12px] text-success">{t('common.saved')}</span> : null}
-        </div>
-      ) : null}
+      {showTitle && !onlyAdvanced ? <Sub>{t('drawer.vendor.connectionSettings')}</Sub> : null}
 
       <ConfigFieldsList
         fields={primaryFields}
@@ -363,25 +354,20 @@ export function DeclarativeSettingsForm({
 
       {advancedFields.length > 0 ? (
         <div className="pt-1">
-          <div className="flex items-center justify-between">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="-ml-2 text-muted-foreground"
-              onClick={() => setShowAdvanced((v) => !v)}
-            >
-              {showAdvanced ? (
-                <ChevronDownIcon className="size-3.5" />
-              ) : (
-                <ChevronRightIcon className="size-3.5" />
-              )}
-              {t('drawer.vendor.advancedSettings')}
-            </Button>
-            {onlyAdvanced && savedNotice ? (
-              <span className="text-[12px] text-success">{t('common.saved')}</span>
-            ) : null}
-          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="-ml-2 text-muted-foreground"
+            onClick={() => setShowAdvanced((v) => !v)}
+          >
+            {showAdvanced ? (
+              <ChevronDownIcon className="size-3.5" />
+            ) : (
+              <ChevronRightIcon className="size-3.5" />
+            )}
+            {t('drawer.vendor.advancedSettings')}
+          </Button>
           {showAdvanced ? (
             <div className="mt-1">
               <ConfigFieldsList
