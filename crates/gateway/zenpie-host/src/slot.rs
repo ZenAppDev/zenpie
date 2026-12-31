@@ -1,7 +1,7 @@
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Slot {
     Router,
@@ -67,7 +67,7 @@ impl Slot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum Cardinality {
     Exclusive,
     Multi,

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 pub use zenpie_api::{SyncConflictPolicy, format_repo_slug, parse_repo_slug};
 
 use super::SyncError;
@@ -31,31 +31,31 @@ fn default_manifest_format() -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncConfig {
-    #[deser(default = default_schema_version())]
+    #[serde(default = "default_schema_version")]
     pub schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub enabled: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub remote_url: String,
-    #[deser(default = default_branch())]
+    #[serde(default = "default_branch")]
     pub branch: String,
-    #[deser(default)]
+    #[serde(default)]
     pub device_name: String,
-    #[deser(default)]
+    #[serde(default)]
     pub sync_secrets: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub sync_peers_template: bool,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub sync_desktop_prefs: bool,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub sync_agents_md: bool,
-    #[deser(default = default_auto_fetch_mins())]
+    #[serde(default = "default_auto_fetch_mins")]
     pub auto_fetch_interval_mins: u32,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub auto_sync: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub conflict_policy: SyncConflictPolicy,
-    #[deser(default = default_proxy())]
+    #[serde(default = "default_proxy")]
     pub proxy: String,
 }
 
@@ -139,17 +139,17 @@ impl SyncConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncManifest {
-    #[deser(default = default_schema_version())]
+    #[serde(default = "default_schema_version")]
     pub schema_version: u32,
-    #[deser(default = default_manifest_format())]
+    #[serde(default = "default_manifest_format")]
     pub format: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_key_fingerprint: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub last_device: String,
-    #[deser(default)]
+    #[serde(default)]
     pub updated_at: u64,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub file_updated_at: BTreeMap<String, u64>,
 }
 
@@ -167,7 +167,7 @@ impl Default for SyncManifest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum FileStatus {
     Clean,
     RemoteAhead,
@@ -177,7 +177,7 @@ pub enum FileStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum ConflictResolution {
     KeepLocal,
     AcceptRemote,
@@ -186,47 +186,47 @@ pub enum ConflictResolution {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ConflictEntry {
     pub path: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_hash: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_hash: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_hash: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub local_preview: String,
-    #[deser(default)]
+    #[serde(default)]
     pub remote_preview: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncState {
-    #[deser(default = default_schema_version())]
+    #[serde(default = "default_schema_version")]
     pub schema_version: u32,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_synced_commit: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_synced_at: Option<u64>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_remote_commit: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub base_hashes: BTreeMap<String, String>,
-    #[deser(default)]
+    #[serde(default)]
     pub local_file_hashes: BTreeMap<String, String>,
-    #[deser(default)]
+    #[serde(default)]
     pub local_file_updated_at: BTreeMap<String, u64>,
-    #[deser(default)]
+    #[serde(default)]
     pub pending_conflicts: Vec<ConflictEntry>,
-    #[deser(default)]
+    #[serde(default)]
     pub resolutions: BTreeMap<String, ConflictResolution>,
-    #[deser(default)]
+    #[serde(default)]
     pub local_path_overrides: BTreeMap<String, String>,
-    #[deser(default)]
+    #[serde(default)]
     pub pending_install_plugins: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub pending_agent_active: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub pending_sync_agents: Vec<String>,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agents: BTreeMap<String, crate::json::Value>,
 }
 

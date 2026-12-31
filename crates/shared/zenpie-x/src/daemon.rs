@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use deser::Deserialize;
+use serde::Deserialize;
 
 use crate::ipc::Endpoint;
 use crate::json::{Value, json};

@@ -1,58 +1,58 @@
-use deser::Deserialize;
+use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ProtocolCatalogItem {
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub category: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub short_label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub method: String,
-    #[deser(default)]
+    #[serde(default)]
     pub endpoint_path: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub method_path: String,
-    #[deser(default)]
+    #[serde(default)]
     pub typical_clients: String,
-    #[deser(default)]
+    #[serde(default)]
     pub usage_note: String,
-    #[deser(default)]
+    #[serde(default)]
     pub full_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct ProtocolCatalogMeta {
-    #[deser(default)]
+    #[serde(default)]
     pub base_url: String,
-    #[deser(default)]
+    #[serde(default)]
     pub protocols: Vec<ProtocolCatalogItem>,
-    #[deser(default)]
+    #[serde(default)]
     pub supports_strict: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub matrix_note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ProtocolSnippetItem {
     pub protocol_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub short_label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub curl: String,
-    #[deser(default)]
+    #[serde(default)]
     pub python_sdk: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct ProtocolSnippetsMeta {
-    #[deser(default)]
+    #[serde(default)]
     pub base_url: String,
-    #[deser(default)]
+    #[serde(default)]
     pub snippets: Vec<ProtocolSnippetItem>,
 }
 

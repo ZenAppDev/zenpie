@@ -116,15 +116,15 @@ type PoolMap = BTreeMap<String, BTreeMap<String, Arc<PoolEntry>>>;
 
 pub type KeyPoolReportHook = Arc<dyn Fn(&str, &str, &str, KeyOutcome) + Send + Sync + 'static>;
 
-#[derive(Debug, Clone, PartialEq, Eq, deser::Serialize, deser::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersistedKeyHealth {
     pub plugin_id: String,
     pub pool_id: String,
     pub key_id: u64,
     pub status: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cooldown_until_unix_ms: Option<u64>,
-    #[deser(default)]
+    #[serde(default)]
     pub consecutive_failures: u32,
 }
 

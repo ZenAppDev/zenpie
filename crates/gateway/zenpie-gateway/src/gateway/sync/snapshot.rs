@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{PluginState, SyncGatewaySnapshot, SyncImportResult};
 use zenpie_core::Strategy;
 use zenpie_core::config::{
@@ -73,7 +73,7 @@ fn opt_str(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(Value::as_str).map(str::to_string)
 }
 
-fn write_restricted_pretty(path: &Path, val: &impl deser::Serialize) -> Result<(), SyncError> {
+fn write_restricted_pretty(path: &Path, val: &impl serde::Serialize) -> Result<(), SyncError> {
     let bytes =
         zenpie_x::json::to_vec_pretty(val).map_err(|e| SyncError::Invalid(e.to_string()))?;
     atomic_write_restricted(path, &bytes).map_err(|e| SyncError::Io(e.to_string()))

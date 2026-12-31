@@ -61,11 +61,12 @@
 
 `docs/` 下的文档放进这些子目录：`adr/`、`specs/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。给人阅读的文档用中文文件名，被程序或其他团队按原名引用的文件保持原名。提交前运行 `docstrata check`。
 
-### ADR 清单（2 条）
+### ADR 清单（3 条）
 
 全文在 `docs/adr/` 下，文件名以编号开头。
 
 - ADR-0002 桌面验证强制走沙箱与 4625 隔离端口 · `tests/scenes/**`
 - ADR-0004 双二进制分离与 C2 桌面三层混合架构 · `crates/gui/zenpie-gui/**` +2
+- ADR-0005 统一全仓序列化栈至 serde 与 serde_json · `Cargo.toml` +2
 
 <!-- docstrata:end -->

@@ -1,8 +1,9 @@
-use std::borrow::Cow;
+use std::fmt;
+use std::marker::PhantomData;
 
 use axum::body::Bytes;
-use deser::de::{Deserialize, Sink, SinkHandle};
-use deser::{Atom, Error, ErrorKind, State};
+use serde::Deserialize;
+use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use zenpie_x::json::Value;
 
 #[derive(Debug, Clone, Default)]
@@ -47,7 +48,9 @@ impl InboundRequestMeta {
 }
 
 pub(crate) fn parse_inbound_request_meta(bytes: &[u8]) -> Result<InboundRequestMeta, String> {
-    zenpie_x::json::from_slice::<InboundRequestMeta>(bytes).map_err(|e| e.to_string())
+    zenpie_x::json::from_slice::<RawInboundRequest>(bytes)
+        .map(InboundRequestMeta::from)
+        .map_err(|e| e.to_string())
 }
 
 fn push_snippet(out: &mut String, text: &str, sep: &str) {
@@ -82,703 +85,363 @@ fn format_thinking_budget_effort(budget: i64) -> Option<String> {
     }
 }
 
-struct IgnoreSink;
-
-impl<'de> Sink<'de> for IgnoreSink {
-    fn atom(&mut self, _atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(SinkHandle::arena(IgnoreSink, state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(SinkHandle::arena(IgnoreSink, state))
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("any ignored value")
-    }
+fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<IgnoredAny>()?.is_some() {}
+    Ok(())
 }
 
-fn ignore_handle<'a, 'de>(state: &mut State) -> SinkHandle<'a, 'de> {
-    SinkHandle::arena(IgnoreSink, state)
+fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+    Ok(())
 }
 
+macro_rules! ignore_other_visitors {
+    ($ret:expr, $($name:ident($ty:ty)),* $(,)?) => {
+        $(
+            fn $name<E: serde::de::Error>(self, _v: $ty) -> Result<Self::Value, E> {
+                Ok($ret)
+            }
+        )*
+    };
+}
+
+#[derive(Default)]
 struct AnyStr(Option<String>);
 
-struct AnyStrSink<'a>(&'a mut Option<AnyStr>);
-
-impl<'de> Sink<'de> for AnyStrSink<'_> {
-    fn atom(&mut self, atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        *self.0 = Some(AnyStr(match atom {
-            Atom::Str(s) => Some(s.into_owned()),
-            _ => None,
-        }));
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.0 = Some(AnyStr(None));
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.0 = Some(AnyStr(None));
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(ignore_handle(state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(ignore_handle(state))
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("optional string")
-    }
-}
-
 impl<'de> Deserialize<'de> for AnyStr {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(AnyStrSink(out), state)
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("optional string")
-    }
-}
-
-struct AnyBool(Option<bool>);
-
-struct AnyBoolSink<'a>(&'a mut Option<AnyBool>);
-
-impl<'de> Sink<'de> for AnyBoolSink<'_> {
-    fn atom(&mut self, atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        *self.0 = Some(AnyBool(match atom {
-            Atom::Bool(b) => Some(b),
-            _ => None,
-        }));
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.0 = Some(AnyBool(None));
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.0 = Some(AnyBool(None));
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(ignore_handle(state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(ignore_handle(state))
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("optional bool")
-    }
-}
-
-impl<'de> Deserialize<'de> for AnyBool {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(AnyBoolSink(out), state)
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("optional bool")
-    }
-}
-
-struct AnyNum(Option<u64>, Option<i64>);
-
-struct AnyNumSink<'a>(&'a mut Option<AnyNum>);
-
-impl<'de> Sink<'de> for AnyNumSink<'_> {
-    fn atom(&mut self, atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        *self.0 = Some(match atom {
-            Atom::U64(v) => AnyNum(Some(v), i64::try_from(v).ok()),
-            Atom::I64(v) => AnyNum(u64::try_from(v).ok(), Some(v)),
-            _ => AnyNum(None, None),
-        });
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.0 = Some(AnyNum(None, None));
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.0 = Some(AnyNum(None, None));
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(ignore_handle(state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(ignore_handle(state))
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("optional integer")
-    }
-}
-
-impl<'de> Deserialize<'de> for AnyNum {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(AnyNumSink(out), state)
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("optional integer")
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = AnyStr;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("optional string")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(AnyStr(Some(v.to_owned())))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(AnyStr(Some(v)))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(AnyStr(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(AnyStr(None))
+            }
+            ignore_other_visitors!(
+                AnyStr(None),
+                visit_bool(bool),
+                visit_i64(i64),
+                visit_u64(u64),
+                visit_f64(f64)
+            );
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(AnyStr(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(AnyStr(None))
+            }
+        }
+        deserializer.deserialize_any(V)
     }
 }
 
 #[derive(Default)]
-struct ThinkingField {
-    has_budget: bool,
-    effort: Option<String>,
-}
+struct AnyBool(Option<bool>);
 
-struct ThinkingSink<'a> {
-    out: &'a mut Option<ThinkingField>,
-    in_map: bool,
-    key: Option<String>,
-    has_budget: bool,
-    kind: Option<AnyStr>,
-    effort: Option<AnyStr>,
-    budget_tokens: Option<AnyNum>,
-    include_thoughts: Option<AnyBool>,
-    thinking_level: Option<AnyStr>,
-    thinking_budget: Option<AnyNum>,
-    resolved_kind: Option<String>,
-    resolved_effort_raw: Option<String>,
-    resolved_budget_tokens: Option<i64>,
-    resolved_include_thoughts: Option<bool>,
-    resolved_thinking_level: Option<String>,
-    resolved_thinking_budget: Option<i64>,
-}
-
-impl<'a> ThinkingSink<'a> {
-    fn new(out: &'a mut Option<ThinkingField>) -> Self {
-        Self {
-            out,
-            in_map: false,
-            key: None,
-            has_budget: false,
-            kind: None,
-            effort: None,
-            budget_tokens: None,
-            include_thoughts: None,
-            thinking_level: None,
-            thinking_budget: None,
-            resolved_kind: None,
-            resolved_effort_raw: None,
-            resolved_budget_tokens: None,
-            resolved_include_thoughts: None,
-            resolved_thinking_level: None,
-            resolved_thinking_budget: None,
-        }
-    }
-
-    fn flush(&mut self) {
-        if let Some(v) = self.kind.take() {
-            self.resolved_kind = clean_effort_str(v.0);
-        }
-        if let Some(v) = self.effort.take() {
-            self.resolved_effort_raw = clean_effort_str(v.0);
-        }
-        if let Some(n) = self.budget_tokens.take() {
-            self.has_budget |= n.0.is_some();
-            if n.1.is_some() {
-                self.resolved_budget_tokens = n.1;
+impl<'de> Deserialize<'de> for AnyBool {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = AnyBool;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("optional bool")
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(AnyBool(Some(v)))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(AnyBool(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(AnyBool(None))
+            }
+            ignore_other_visitors!(
+                AnyBool(None),
+                visit_i64(i64),
+                visit_u64(u64),
+                visit_f64(f64),
+                visit_str(&str)
+            );
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(AnyBool(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(AnyBool(None))
             }
         }
-        if let Some(b) = self.include_thoughts.take()
-            && let Some(flag) = b.0
-        {
-            self.resolved_include_thoughts = Some(flag);
-        }
-        if let Some(v) = self.thinking_level.take() {
-            self.resolved_thinking_level = clean_effort_str(v.0);
-        }
-        if let Some(n) = self.thinking_budget.take() {
-            self.has_budget |= n.1.is_some_and(|v| v > 0);
-            if n.1.is_some() {
-                self.resolved_thinking_budget = n.1;
-            }
-        }
+        deserializer.deserialize_any(V)
     }
 }
 
-impl<'de> Sink<'de> for ThinkingSink<'_> {
-    fn atom(&mut self, _atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(ThinkingField::default());
-        Ok(())
-    }
+#[derive(Default, Clone, Copy)]
+struct AnyNum(Option<u64>, Option<i64>);
 
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(ThinkingField::default());
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.in_map = true;
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        self.flush();
-        if !self.in_map {
-            return Ok(ignore_handle(state));
-        }
-        self.key = None;
-        Ok(String::deserialize_into(&mut self.key, state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if !self.in_map {
-            return Ok(ignore_handle(state));
-        }
-        match self.key.take().as_deref() {
-            Some("type") => Ok(AnyStr::deserialize_into(&mut self.kind, state)),
-            Some("effort") => Ok(AnyStr::deserialize_into(&mut self.effort, state)),
-            Some("budget_tokens") => Ok(AnyNum::deserialize_into(&mut self.budget_tokens, state)),
-            Some("includeThoughts" | "include_thoughts") => {
-                Ok(AnyBool::deserialize_into(&mut self.include_thoughts, state))
+impl<'de> Deserialize<'de> for AnyNum {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = AnyNum;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("optional integer")
             }
-            Some("thinkingLevel" | "thinking_level") => {
-                Ok(AnyStr::deserialize_into(&mut self.thinking_level, state))
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(AnyNum(Some(v), i64::try_from(v).ok()))
             }
-            Some("thinkingBudget" | "thinking_budget") => {
-                Ok(AnyNum::deserialize_into(&mut self.thinking_budget, state))
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(AnyNum(u64::try_from(v).ok(), Some(v)))
             }
-            _ => Ok(ignore_handle(state)),
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(AnyNum(None, None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(AnyNum(None, None))
+            }
+            ignore_other_visitors!(
+                AnyNum(None, None),
+                visit_bool(bool),
+                visit_f64(f64),
+                visit_str(&str)
+            );
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(AnyNum(None, None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(AnyNum(None, None))
+            }
         }
+        deserializer.deserialize_any(V)
     }
+}
 
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.flush();
-        if !self.in_map {
-            return Ok(());
+struct LenientMap<T>(T);
+
+impl<T: Default> Default for LenientMap<T> {
+    fn default() -> Self {
+        Self(T::default())
+    }
+}
+
+impl<'de, T: Default + Deserialize<'de>> Deserialize<'de> for LenientMap<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V<T>(PhantomData<fn() -> T>);
+        impl<'de, T: Default + Deserialize<'de>> Visitor<'de> for V<T> {
+            type Value = LenientMap<T>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("optional object")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientMap(T::default()))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientMap(T::default()))
+            }
+            ignore_other_visitors!(
+                LenientMap(T::default()),
+                visit_bool(bool),
+                visit_i64(i64),
+                visit_u64(u64),
+                visit_f64(f64),
+                visit_str(&str)
+            );
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(LenientMap(T::default()))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(LenientMap)
+            }
         }
-        let effort = if let Some(ty) = self.resolved_kind.as_deref() {
+        deserializer.deserialize_any(V(PhantomData))
+    }
+}
+
+#[derive(Default)]
+struct SeqLen(Option<usize>);
+
+impl<'de> Deserialize<'de> for SeqLen {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = SeqLen;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("sequence length")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(SeqLen(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(SeqLen(None))
+            }
+            ignore_other_visitors!(
+                SeqLen(None),
+                visit_bool(bool),
+                visit_i64(i64),
+                visit_u64(u64),
+                visit_f64(f64),
+                visit_str(&str)
+            );
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(SeqLen(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut count = 0usize;
+                while seq.next_element::<IgnoredAny>()?.is_some() {
+                    count += 1;
+                }
+                Ok(SeqLen(Some(count)))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawThinking {
+    #[serde(rename = "type")]
+    kind: AnyStr,
+    effort: AnyStr,
+    budget_tokens: AnyNum,
+    #[serde(rename = "includeThoughts")]
+    include_thoughts_camel: AnyBool,
+    include_thoughts: AnyBool,
+    #[serde(rename = "thinkingLevel")]
+    thinking_level_camel: AnyStr,
+    thinking_level: AnyStr,
+    #[serde(rename = "thinkingBudget")]
+    thinking_budget_camel: AnyNum,
+    thinking_budget: AnyNum,
+}
+
+impl RawThinking {
+    fn resolve(self) -> (bool, Option<String>) {
+        let kind = clean_effort_str(self.kind.0);
+        let effort_raw = clean_effort_str(self.effort.0);
+        let include_thoughts = self.include_thoughts.0.or(self.include_thoughts_camel.0);
+        let thinking_level = clean_effort_str(self.thinking_level.0)
+            .or_else(|| clean_effort_str(self.thinking_level_camel.0));
+        let thinking_budget = self.thinking_budget.1.or(self.thinking_budget_camel.1);
+        let has_budget = self.budget_tokens.0.is_some()
+            || self.thinking_budget.1.is_some_and(|v| v > 0)
+            || self.thinking_budget_camel.1.is_some_and(|v| v > 0);
+        let effort = if let Some(ty) = kind.as_deref() {
             match ty {
                 "disabled" => Some("off".to_string()),
-                "adaptive" => self
-                    .resolved_effort_raw
-                    .take()
-                    .or_else(|| Some("auto".to_string())),
-                "enabled" => self
-                    .resolved_effort_raw
-                    .take()
-                    .or_else(|| {
-                        self.resolved_budget_tokens
-                            .and_then(format_thinking_budget_effort)
-                    })
+                "adaptive" => effort_raw.or_else(|| Some("auto".to_string())),
+                "enabled" => effort_raw
+                    .or_else(|| self.budget_tokens.1.and_then(format_thinking_budget_effort))
                     .or_else(|| Some("auto".to_string())),
                 _ => None,
             }
-        } else if self.resolved_include_thoughts == Some(false) {
+        } else if include_thoughts == Some(false) {
             Some("off".to_string())
-        } else if let Some(lvl) = self.resolved_thinking_level.take() {
+        } else if let Some(lvl) = thinking_level {
             Some(lvl)
-        } else if let Some(tb) = self.resolved_thinking_budget {
+        } else if let Some(tb) = thinking_budget {
             format_thinking_budget_effort(tb)
-        } else if self.resolved_include_thoughts == Some(true) {
+        } else if include_thoughts == Some(true) {
             Some("auto".to_string())
         } else {
-            self.resolved_effort_raw.take().or_else(|| {
-                self.resolved_budget_tokens
-                    .and_then(format_thinking_budget_effort)
-            })
+            effort_raw.or_else(|| self.budget_tokens.1.and_then(format_thinking_budget_effort))
         };
-        *self.out = Some(ThinkingField {
-            has_budget: self.has_budget,
-            effort,
-        });
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("thinking object")
+        (has_budget, effort)
     }
 }
 
-impl<'de> Deserialize<'de> for ThinkingField {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(ThinkingSink::new(out), state)
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("thinking object")
-    }
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawMetadata {
+    session_id: AnyStr,
 }
 
-#[derive(Default)]
-struct SubObj {
-    session_id: Option<String>,
-    effort: Option<String>,
-    max_output_camel: Option<u64>,
-    max_output_snake: Option<u64>,
-    has_thinking_budget: bool,
-    thinking_effort: Option<String>,
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawEffortObj {
+    effort: AnyStr,
 }
 
-struct SubObjSink<'a> {
-    out: &'a mut Option<SubObj>,
-    in_map: bool,
-    key: Option<String>,
-    acc: SubObj,
-    slot_str: Option<AnyStr>,
-    slot_str_kind: u8,
-    slot_num: Option<AnyNum>,
-    slot_num_kind: u8,
-    slot_thinking: Option<ThinkingField>,
-}
-
-impl<'a> SubObjSink<'a> {
-    fn new(out: &'a mut Option<SubObj>) -> Self {
-        Self {
-            out,
-            in_map: false,
-            key: None,
-            acc: SubObj::default(),
-            slot_str: None,
-            slot_str_kind: 0,
-            slot_num: None,
-            slot_num_kind: 0,
-            slot_thinking: None,
-        }
-    }
-
-    fn flush(&mut self) {
-        if let Some(v) = self.slot_str.take() {
-            match self.slot_str_kind {
-                1 => {
-                    self.acc.session_id =
-                        v.0.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                }
-                2 => self.acc.effort = clean_effort_str(v.0),
-                _ => {}
-            }
-            self.slot_str_kind = 0;
-        }
-        if let Some(n) = self.slot_num.take() {
-            match self.slot_num_kind {
-                1 => self.acc.has_thinking_budget |= n.0.is_some(),
-                2 => self.acc.has_thinking_budget |= n.1.is_some_and(|v| v > 0),
-                3 => self.acc.max_output_camel = n.0,
-                4 => self.acc.max_output_snake = n.0,
-                _ => {}
-            }
-            self.slot_num_kind = 0;
-        }
-        if let Some(tf) = self.slot_thinking.take() {
-            self.acc.has_thinking_budget |= tf.has_budget;
-            if self.acc.thinking_effort.is_none() {
-                self.acc.thinking_effort = tf.effort;
-            }
-        }
-    }
-}
-
-impl<'de> Sink<'de> for SubObjSink<'_> {
-    fn atom(&mut self, _atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(SubObj::default());
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(SubObj::default());
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.in_map = true;
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        self.flush();
-        if !self.in_map {
-            return Ok(ignore_handle(state));
-        }
-        self.key = None;
-        Ok(String::deserialize_into(&mut self.key, state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if !self.in_map {
-            return Ok(ignore_handle(state));
-        }
-        match self.key.take().as_deref() {
-            Some("session_id") => {
-                self.slot_str_kind = 1;
-                Ok(AnyStr::deserialize_into(&mut self.slot_str, state))
-            }
-            Some("effort") => {
-                self.slot_str_kind = 2;
-                Ok(AnyStr::deserialize_into(&mut self.slot_str, state))
-            }
-            Some("budget_tokens") => {
-                self.slot_num_kind = 1;
-                Ok(AnyNum::deserialize_into(&mut self.slot_num, state))
-            }
-            Some("thinkingBudget" | "thinking_budget") => {
-                self.slot_num_kind = 2;
-                Ok(AnyNum::deserialize_into(&mut self.slot_num, state))
-            }
-            Some("maxOutputTokens") => {
-                self.slot_num_kind = 3;
-                Ok(AnyNum::deserialize_into(&mut self.slot_num, state))
-            }
-            Some("max_output_tokens") => {
-                self.slot_num_kind = 4;
-                Ok(AnyNum::deserialize_into(&mut self.slot_num, state))
-            }
-            Some("thinkingConfig" | "thinking_config") => Ok(ThinkingField::deserialize_into(
-                &mut self.slot_thinking,
-                state,
-            )),
-            _ => Ok(ignore_handle(state)),
-        }
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.flush();
-        if self.in_map {
-            *self.out = Some(std::mem::take(&mut self.acc));
-        }
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("nested object")
-    }
-}
-
-impl<'de> Deserialize<'de> for SubObj {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(SubObjSink::new(out), state)
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("nested object")
-    }
-}
-
-struct SeqLen(Option<usize>);
-
-struct SeqLenSink<'a> {
-    out: &'a mut Option<SeqLen>,
-    in_seq: bool,
-    count: usize,
-}
-
-impl<'de> Sink<'de> for SeqLenSink<'_> {
-    fn atom(&mut self, _atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(SeqLen(None));
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(SeqLen(None));
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.in_seq = true;
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(ignore_handle(state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if self.in_seq {
-            self.count += 1;
-        }
-        Ok(ignore_handle(state))
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        if self.in_seq {
-            *self.out = Some(SeqLen(Some(self.count)));
-        }
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("sequence length")
-    }
-}
-
-impl<'de> Deserialize<'de> for SeqLen {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(
-            SeqLenSink {
-                out,
-                in_seq: false,
-                count: 0,
-            },
-            state,
-        )
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("sequence length")
-    }
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawGenConfig {
+    #[serde(rename = "maxOutputTokens")]
+    max_output_camel: AnyNum,
+    max_output_tokens: AnyNum,
+    budget_tokens: AnyNum,
+    #[serde(rename = "thinkingBudget")]
+    thinking_budget_camel: AnyNum,
+    thinking_budget: AnyNum,
+    #[serde(rename = "thinkingConfig")]
+    thinking_config_camel: LenientMap<RawThinking>,
+    thinking_config: LenientMap<RawThinking>,
 }
 
 struct ToolEntry(usize);
 
-struct ToolEntrySink<'a> {
-    out: &'a mut Option<ToolEntry>,
-    in_map: bool,
-    key: Option<String>,
-    non_empty: bool,
-    decl_count: Option<usize>,
-    slot_len: Option<SeqLen>,
-}
-
-impl<'de> Sink<'de> for ToolEntrySink<'_> {
-    fn atom(&mut self, _atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(ToolEntry(0));
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(ToolEntry(0));
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.in_map = true;
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if let Some(len) = self.slot_len.take()
-            && self.decl_count.is_none()
-        {
-            self.decl_count = len.0;
-        }
-        if !self.in_map {
-            return Ok(ignore_handle(state));
-        }
-        self.non_empty = true;
-        self.key = None;
-        Ok(String::deserialize_into(&mut self.key, state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if !self.in_map {
-            return Ok(ignore_handle(state));
-        }
-        if matches!(
-            self.key.take().as_deref(),
-            Some("functionDeclarations" | "function_declarations")
-        ) {
-            Ok(SeqLen::deserialize_into(&mut self.slot_len, state))
-        } else {
-            Ok(ignore_handle(state))
-        }
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        if let Some(len) = self.slot_len.take()
-            && self.decl_count.is_none()
-        {
-            self.decl_count = len.0;
-        }
-        if self.in_map {
-            *self.out = Some(ToolEntry(
-                self.decl_count.unwrap_or(usize::from(self.non_empty)),
-            ));
-        }
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("tool entry")
-    }
-}
-
 impl<'de> Deserialize<'de> for ToolEntry {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(
-            ToolEntrySink {
-                out,
-                in_map: false,
-                key: None,
-                non_empty: false,
-                decl_count: None,
-                slot_len: None,
-            },
-            state,
-        )
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("tool entry")
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ToolEntry;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("tool entry")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ToolEntry(0))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ToolEntry(0))
+            }
+            ignore_other_visitors!(
+                ToolEntry(0),
+                visit_bool(bool),
+                visit_i64(i64),
+                visit_u64(u64),
+                visit_f64(f64),
+                visit_str(&str)
+            );
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                drain_seq(seq)?;
+                Ok(ToolEntry(0))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut non_empty = false;
+                let mut decl_count: Option<usize> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    non_empty = true;
+                    if matches!(
+                        key.as_str(),
+                        "functionDeclarations" | "function_declarations"
+                    ) {
+                        let len: SeqLen = map.next_value()?;
+                        if decl_count.is_none() {
+                            decl_count = len.0;
+                        }
+                    } else {
+                        let _ = map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(ToolEntry(decl_count.unwrap_or(usize::from(non_empty))))
+            }
+        }
+        deserializer.deserialize_any(V)
     }
 }
 
@@ -788,723 +451,272 @@ struct ToolsSummary {
     gemini_count: usize,
 }
 
-struct ToolsSummarySink<'a> {
-    out: &'a mut Option<ToolsSummary>,
-    in_seq: bool,
-    len: usize,
-    gemini_count: usize,
-    slot: Option<ToolEntry>,
-}
-
-impl<'de> Sink<'de> for ToolsSummarySink<'_> {
-    fn atom(&mut self, _atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(ToolsSummary::default());
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(ToolsSummary::default());
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.in_seq = true;
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(ignore_handle(state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if let Some(e) = self.slot.take() {
-            self.len += 1;
-            self.gemini_count += e.0;
-        }
-        if !self.in_seq {
-            return Ok(ignore_handle(state));
-        }
-        Ok(ToolEntry::deserialize_into(&mut self.slot, state))
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        if let Some(e) = self.slot.take() {
-            self.len += 1;
-            self.gemini_count += e.0;
-        }
-        if self.in_seq {
-            *self.out = Some(ToolsSummary {
-                len: self.len,
-                gemini_count: self.gemini_count,
-            });
-        }
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("tools array")
-    }
-}
-
 impl<'de> Deserialize<'de> for ToolsSummary {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(
-            ToolsSummarySink {
-                out,
-                in_seq: false,
-                len: 0,
-                gemini_count: 0,
-                slot: None,
-            },
-            state,
-        )
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("tools array")
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ToolsSummary;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("tools array")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ToolsSummary::default())
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ToolsSummary::default())
+            }
+            ignore_other_visitors!(
+                ToolsSummary::default(),
+                visit_bool(bool),
+                visit_i64(i64),
+                visit_u64(u64),
+                visit_f64(f64),
+                visit_str(&str)
+            );
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(ToolsSummary::default())
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = ToolsSummary::default();
+                while let Some(entry) = seq.next_element::<ToolEntry>()? {
+                    out.len += 1;
+                    out.gemini_count += entry.0;
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_any(V)
     }
 }
 
-struct ContentPart(String);
-
-struct ContentPartSink<'a> {
-    out: &'a mut Option<ContentPart>,
-    in_map: bool,
-    key: Option<String>,
-    text: String,
-    slot: Option<AnyStr>,
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawContentPart {
+    text: AnyStr,
 }
 
-impl<'de> Sink<'de> for ContentPartSink<'_> {
-    fn atom(&mut self, _atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(ContentPart(String::new()));
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(ContentPart(String::new()));
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.in_map = true;
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if let Some(AnyStr(Some(s))) = self.slot.take() {
-            push_snippet(&mut self.text, &s, " ");
-        }
-        if !self.in_map {
-            return Ok(ignore_handle(state));
-        }
-        self.key = None;
-        Ok(String::deserialize_into(&mut self.key, state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if !self.in_map {
-            return Ok(ignore_handle(state));
-        }
-        if self.key.take().as_deref() == Some("text") {
-            Ok(AnyStr::deserialize_into(&mut self.slot, state))
-        } else {
-            Ok(ignore_handle(state))
-        }
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        if let Some(AnyStr(Some(s))) = self.slot.take() {
-            push_snippet(&mut self.text, &s, " ");
-        }
-        if self.in_map {
-            *self.out = Some(ContentPart(std::mem::take(&mut self.text)));
-        }
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("content part")
-    }
-}
-
-impl<'de> Deserialize<'de> for ContentPart {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(
-            ContentPartSink {
-                out,
-                in_map: false,
-                key: None,
-                text: String::new(),
-                slot: None,
-            },
-            state,
-        )
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("content part")
-    }
-}
-
+#[derive(Default)]
 struct TextSnippet(String);
 
-struct TextSnippetSink<'a> {
-    out: &'a mut Option<TextSnippet>,
-    in_seq: bool,
-    acc: String,
-    slot: Option<ContentPart>,
-}
-
-impl<'de> Sink<'de> for TextSnippetSink<'_> {
-    fn atom(&mut self, atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        let mut s = String::new();
-        if let Atom::Str(v) = atom {
-            push_snippet(&mut s, &v, " ");
-        }
-        *self.out = Some(TextSnippet(s));
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(TextSnippet(String::new()));
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.in_seq = true;
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(ignore_handle(state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if let Some(p) = self.slot.take() {
-            push_snippet(&mut self.acc, &p.0, " ");
-        }
-        if !self.in_seq || self.acc.len() >= 512 {
-            return Ok(ignore_handle(state));
-        }
-        Ok(ContentPart::deserialize_into(&mut self.slot, state))
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        if let Some(p) = self.slot.take() {
-            push_snippet(&mut self.acc, &p.0, " ");
-        }
-        if self.in_seq {
-            *self.out = Some(TextSnippet(std::mem::take(&mut self.acc)));
-        }
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("text or content array")
-    }
-}
-
 impl<'de> Deserialize<'de> for TextSnippet {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(
-            TextSnippetSink {
-                out,
-                in_seq: false,
-                acc: String::new(),
-                slot: None,
-            },
-            state,
-        )
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("text or content array")
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = TextSnippet;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("text or content array")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                let mut s = String::new();
+                push_snippet(&mut s, v, " ");
+                Ok(TextSnippet(s))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(TextSnippet(String::new()))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(TextSnippet(String::new()))
+            }
+            ignore_other_visitors!(
+                TextSnippet(String::new()),
+                visit_bool(bool),
+                visit_i64(i64),
+                visit_u64(u64),
+                visit_f64(f64)
+            );
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(TextSnippet(String::new()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut acc = String::new();
+                while acc.len() < 512 {
+                    let Some(part) = seq.next_element::<LenientMap<RawContentPart>>()? else {
+                        return Ok(TextSnippet(acc));
+                    };
+                    if let Some(text) = part.0.text.0 {
+                        push_snippet(&mut acc, &text, " ");
+                    }
+                }
+                drain_seq(seq)?;
+                Ok(TextSnippet(acc))
+            }
+        }
+        deserializer.deserialize_any(V)
     }
 }
 
-struct MessageSnippet(String);
-
-struct MessageSnippetSink<'a> {
-    out: &'a mut Option<MessageSnippet>,
-    in_map: bool,
-    key: Option<String>,
-    content: String,
-    slot: Option<TextSnippet>,
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawMessageSnippet {
+    content: TextSnippet,
 }
 
-impl<'de> Sink<'de> for MessageSnippetSink<'_> {
-    fn atom(&mut self, _atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(MessageSnippet(String::new()));
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(MessageSnippet(String::new()));
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.in_map = true;
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if let Some(t) = self.slot.take() {
-            self.content = t.0;
-        }
-        if !self.in_map {
-            return Ok(ignore_handle(state));
-        }
-        self.key = None;
-        Ok(String::deserialize_into(&mut self.key, state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if !self.in_map {
-            return Ok(ignore_handle(state));
-        }
-        if self.key.take().as_deref() == Some("content") {
-            Ok(TextSnippet::deserialize_into(&mut self.slot, state))
-        } else {
-            Ok(ignore_handle(state))
-        }
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        if let Some(t) = self.slot.take() {
-            self.content = t.0;
-        }
-        if self.in_map {
-            *self.out = Some(MessageSnippet(std::mem::take(&mut self.content)));
-        }
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("message object")
-    }
-}
-
-impl<'de> Deserialize<'de> for MessageSnippet {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(
-            MessageSnippetSink {
-                out,
-                in_map: false,
-                key: None,
-                content: String::new(),
-                slot: None,
-            },
-            state,
-        )
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("message object")
-    }
-}
-
+#[derive(Default)]
 struct MessagesSnippet(Vec<String>);
 
-struct MessagesSnippetSink<'a> {
-    out: &'a mut Option<MessagesSnippet>,
-    in_seq: bool,
-    seen: usize,
-    acc: Vec<String>,
-    slot: Option<MessageSnippet>,
-}
-
-impl<'de> Sink<'de> for MessagesSnippetSink<'_> {
-    fn atom(&mut self, _atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(MessagesSnippet(Vec::new()));
-        Ok(())
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        *self.out = Some(MessagesSnippet(Vec::new()));
-        Ok(())
-    }
-
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.in_seq = true;
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        Ok(ignore_handle(state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        if let Some(m) = self.slot.take()
-            && !m.0.is_empty()
-        {
-            self.acc.push(m.0);
-        }
-        if !self.in_seq || self.seen >= 2 {
-            return Ok(ignore_handle(state));
-        }
-        self.seen += 1;
-        Ok(MessageSnippet::deserialize_into(&mut self.slot, state))
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        if let Some(m) = self.slot.take()
-            && !m.0.is_empty()
-        {
-            self.acc.push(m.0);
-        }
-        if self.in_seq {
-            *self.out = Some(MessagesSnippet(std::mem::take(&mut self.acc)));
-        }
-        Ok(())
-    }
-
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("messages array")
-    }
-}
-
 impl<'de> Deserialize<'de> for MessagesSnippet {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(
-            MessagesSnippetSink {
-                out,
-                in_seq: false,
-                seen: 0,
-                acc: Vec::with_capacity(2),
-                slot: None,
-            },
-            state,
-        )
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("messages array")
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MessagesSnippet;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("messages array")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MessagesSnippet(Vec::new()))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MessagesSnippet(Vec::new()))
+            }
+            ignore_other_visitors!(
+                MessagesSnippet(Vec::new()),
+                visit_bool(bool),
+                visit_i64(i64),
+                visit_u64(u64),
+                visit_f64(f64),
+                visit_str(&str)
+            );
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(MessagesSnippet(Vec::new()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut acc = Vec::with_capacity(2);
+                for _ in 0..2 {
+                    let Some(msg) = seq.next_element::<LenientMap<RawMessageSnippet>>()? else {
+                        return Ok(MessagesSnippet(acc));
+                    };
+                    if !msg.0.content.0.is_empty() {
+                        acc.push(msg.0.content.0);
+                    }
+                }
+                drain_seq(seq)?;
+                Ok(MessagesSnippet(acc))
+            }
+        }
+        deserializer.deserialize_any(V)
     }
 }
 
-struct RootSink<'a> {
-    out: &'a mut Option<InboundRequestMeta>,
-    key: Option<String>,
-    meta: InboundRequestMeta,
-    system_text: Option<String>,
-    instructions_text: Option<String>,
-    msg_texts: Vec<String>,
-    direct_effort: Option<String>,
-    reasoning_obj_effort: Option<String>,
-    output_config_effort: Option<String>,
-    thinking_effort: Option<String>,
-    enable_thinking: Option<bool>,
-    top_thinking_budget: Option<i64>,
-    gen_thinking_effort: Option<String>,
-    slot_str: Option<AnyStr>,
-    slot_str_kind: u8,
-    slot_bool: Option<AnyBool>,
-    slot_bool_kind: u8,
-    slot_num: Option<AnyNum>,
-    slot_num_kind: u8,
-    slot_sub: Option<SubObj>,
-    slot_sub_kind: u8,
-    slot_thinking: Option<ThinkingField>,
-    slot_tools: Option<ToolsSummary>,
-    slot_sys: Option<TextSnippet>,
-    slot_msgs: Option<MessagesSnippet>,
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawInboundRequest {
+    model: AnyStr,
+    stream: AnyBool,
+    service_tier: AnyStr,
+    prompt_cache_key: AnyStr,
+    metadata: LenientMap<RawMetadata>,
+    reasoning_effort: AnyStr,
+    reasoning: LenientMap<RawEffortObj>,
+    output_config: LenientMap<RawEffortObj>,
+    enable_thinking: AnyBool,
+    max_tokens: AnyNum,
+    max_completion_tokens: AnyNum,
+    max_output_tokens: AnyNum,
+    thinking_budget: AnyNum,
+    thinking: LenientMap<RawThinking>,
+    #[serde(rename = "generationConfig")]
+    generation_config_camel: LenientMap<RawGenConfig>,
+    generation_config: LenientMap<RawGenConfig>,
+    tools: ToolsSummary,
+    system: TextSnippet,
+    instructions: AnyStr,
+    messages: MessagesSnippet,
 }
 
-impl<'a> RootSink<'a> {
-    fn new(out: &'a mut Option<InboundRequestMeta>) -> Self {
-        Self {
-            out,
-            key: None,
-            meta: InboundRequestMeta::default(),
-            system_text: None,
-            instructions_text: None,
-            msg_texts: Vec::new(),
-            direct_effort: None,
-            reasoning_obj_effort: None,
-            output_config_effort: None,
-            thinking_effort: None,
-            enable_thinking: None,
-            top_thinking_budget: None,
-            gen_thinking_effort: None,
-            slot_str: None,
-            slot_str_kind: 0,
-            slot_bool: None,
-            slot_bool_kind: 0,
-            slot_num: None,
-            slot_num_kind: 0,
-            slot_sub: None,
-            slot_sub_kind: 0,
-            slot_thinking: None,
-            slot_tools: None,
-            slot_sys: None,
-            slot_msgs: None,
-        }
-    }
+impl From<RawInboundRequest> for InboundRequestMeta {
+    fn from(raw: RawInboundRequest) -> Self {
+        let (thinking_has_budget, thinking_effort) = raw.thinking.0.resolve();
+        let gc1 = raw.generation_config_camel.0;
+        let gc2 = raw.generation_config.0;
+        let (gc1_tc_camel_budget, gc1_tc_camel_effort) = gc1.thinking_config_camel.0.resolve();
+        let (gc1_tc_snake_budget, gc1_tc_snake_effort) = gc1.thinking_config.0.resolve();
+        let (gc2_tc_camel_budget, gc2_tc_camel_effort) = gc2.thinking_config_camel.0.resolve();
+        let (gc2_tc_snake_budget, gc2_tc_snake_effort) = gc2.thinking_config.0.resolve();
 
-    fn flush(&mut self) {
-        if let Some(v) = self.slot_str.take() {
-            match self.slot_str_kind {
-                1 => self.meta.model = v.0,
-                2 => {
-                    self.meta.service_tier =
-                        v.0.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                }
-                3 => {
-                    self.meta.prompt_cache_key =
-                        v.0.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                }
-                4 => self.direct_effort = clean_effort_str(v.0),
-                5 => {
-                    if let Some(s) = v.0
-                        && !s.is_empty()
-                    {
-                        self.instructions_text = Some(s);
-                    }
-                }
-                _ => {}
-            }
-            self.slot_str_kind = 0;
-        }
-        if let Some(b) = self.slot_bool.take() {
-            match self.slot_bool_kind {
-                1 => self.meta.stream = b.0.unwrap_or(false),
-                2 => self.enable_thinking = b.0.or(self.enable_thinking),
-                _ => {}
-            }
-            self.slot_bool_kind = 0;
-        }
-        if let Some(n) = self.slot_num.take() {
-            match self.slot_num_kind {
-                1 => self.meta.max_tokens = n.0,
-                2 => self.meta.max_completion_tokens = n.0,
-                3 => self.meta.max_output_tokens = n.0,
-                4 => {
-                    self.meta.has_thinking_budget |= n.1.is_some_and(|v| v > 0);
-                    if n.1.is_some() {
-                        self.top_thinking_budget = n.1;
-                    }
-                }
-                _ => {}
-            }
-            self.slot_num_kind = 0;
-        }
-        if let Some(sub) = self.slot_sub.take() {
-            match self.slot_sub_kind {
-                1 => {
-                    if let Some(sid) = sub.session_id {
-                        self.meta.metadata_session_id = Some(sid);
-                    }
-                }
-                2 => {
-                    if self.reasoning_obj_effort.is_none() {
-                        self.reasoning_obj_effort = sub.effort;
-                    }
-                }
-                3 => {
-                    if self.output_config_effort.is_none() {
-                        self.output_config_effort = sub.effort;
-                    }
-                }
-                4 => {
-                    self.meta.gen_max_output_tokens =
-                        sub.max_output_camel.or(self.meta.gen_max_output_tokens);
-                    self.meta.gen_max_output_tokens_snake = sub
-                        .max_output_snake
-                        .or(self.meta.gen_max_output_tokens_snake);
-                    self.meta.has_thinking_budget |= sub.has_thinking_budget;
-                    if self.gen_thinking_effort.is_none() {
-                        self.gen_thinking_effort = sub.thinking_effort;
-                    }
-                }
-                _ => {}
-            }
-            self.slot_sub_kind = 0;
-        }
-        if let Some(tf) = self.slot_thinking.take() {
-            self.meta.has_thinking_budget |= tf.has_budget;
-            if self.thinking_effort.is_none() {
-                self.thinking_effort = tf.effort;
-            }
-        }
-        if let Some(t) = self.slot_tools.take() {
-            self.meta.tools_len = t.len;
-            self.meta.gemini_tools_count = t.gemini_count;
-        }
-        if let Some(sys) = self.slot_sys.take() {
-            self.system_text = Some(sys.0);
-        }
-        if let Some(msgs) = self.slot_msgs.take() {
-            self.msg_texts = msgs.0;
-        }
-    }
-}
+        let has_thinking_budget = raw.thinking_budget.1.is_some_and(|v| v > 0)
+            || thinking_has_budget
+            || gc1.budget_tokens.0.is_some()
+            || gc2.budget_tokens.0.is_some()
+            || gc1.thinking_budget_camel.1.is_some_and(|v| v > 0)
+            || gc1.thinking_budget.1.is_some_and(|v| v > 0)
+            || gc2.thinking_budget_camel.1.is_some_and(|v| v > 0)
+            || gc2.thinking_budget.1.is_some_and(|v| v > 0)
+            || gc1_tc_camel_budget
+            || gc1_tc_snake_budget
+            || gc2_tc_camel_budget
+            || gc2_tc_snake_budget;
 
-impl<'de> Sink<'de> for RootSink<'_> {
-    fn atom(&mut self, atom: Atom<'_>, _state: &mut State) -> Result<(), Error> {
-        Err(atom.unexpected_error("a JSON object"))
-    }
+        let gen_thinking_effort = gc1_tc_camel_effort
+            .or(gc1_tc_snake_effort)
+            .or(gc2_tc_camel_effort)
+            .or(gc2_tc_snake_effort);
 
-    fn seq(&mut self, _state: &mut State) -> Result<(), Error> {
-        Err(Error::new(
-            ErrorKind::InvalidType,
-            "unexpected sequence, expected a JSON object",
-        ))
-    }
-
-    fn map(&mut self, _state: &mut State) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        self.flush();
-        self.key = None;
-        Ok(String::deserialize_into(&mut self.key, state))
-    }
-
-    fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
-        match self.key.take().as_deref() {
-            Some("model") => {
-                self.slot_str_kind = 1;
-                Ok(AnyStr::deserialize_into(&mut self.slot_str, state))
-            }
-            Some("stream") => {
-                self.slot_bool_kind = 1;
-                Ok(AnyBool::deserialize_into(&mut self.slot_bool, state))
-            }
-            Some("service_tier") => {
-                self.slot_str_kind = 2;
-                Ok(AnyStr::deserialize_into(&mut self.slot_str, state))
-            }
-            Some("prompt_cache_key") => {
-                self.slot_str_kind = 3;
-                Ok(AnyStr::deserialize_into(&mut self.slot_str, state))
-            }
-            Some("metadata") => {
-                self.slot_sub_kind = 1;
-                Ok(SubObj::deserialize_into(&mut self.slot_sub, state))
-            }
-            Some("reasoning_effort") => {
-                self.slot_str_kind = 4;
-                Ok(AnyStr::deserialize_into(&mut self.slot_str, state))
-            }
-            Some("reasoning") if self.reasoning_obj_effort.is_none() => {
-                self.slot_sub_kind = 2;
-                Ok(SubObj::deserialize_into(&mut self.slot_sub, state))
-            }
-            Some("output_config") if self.output_config_effort.is_none() => {
-                self.slot_sub_kind = 3;
-                Ok(SubObj::deserialize_into(&mut self.slot_sub, state))
-            }
-            Some("enable_thinking") => {
-                self.slot_bool_kind = 2;
-                Ok(AnyBool::deserialize_into(&mut self.slot_bool, state))
-            }
-            Some("max_tokens") => {
-                self.slot_num_kind = 1;
-                Ok(AnyNum::deserialize_into(&mut self.slot_num, state))
-            }
-            Some("max_completion_tokens") => {
-                self.slot_num_kind = 2;
-                Ok(AnyNum::deserialize_into(&mut self.slot_num, state))
-            }
-            Some("max_output_tokens") => {
-                self.slot_num_kind = 3;
-                Ok(AnyNum::deserialize_into(&mut self.slot_num, state))
-            }
-            Some("thinking_budget") => {
-                self.slot_num_kind = 4;
-                Ok(AnyNum::deserialize_into(&mut self.slot_num, state))
-            }
-            Some("thinking") => Ok(ThinkingField::deserialize_into(
-                &mut self.slot_thinking,
-                state,
-            )),
-            Some("generationConfig" | "generation_config") => {
-                self.slot_sub_kind = 4;
-                Ok(SubObj::deserialize_into(&mut self.slot_sub, state))
-            }
-            Some("tools") => Ok(ToolsSummary::deserialize_into(&mut self.slot_tools, state)),
-            Some("system") => Ok(TextSnippet::deserialize_into(&mut self.slot_sys, state)),
-            Some("instructions") => {
-                self.slot_str_kind = 5;
-                Ok(AnyStr::deserialize_into(&mut self.slot_str, state))
-            }
-            Some("messages") => Ok(MessagesSnippet::deserialize_into(
-                &mut self.slot_msgs,
-                state,
-            )),
-            _ => Ok(ignore_handle(state)),
-        }
-    }
-
-    fn finish(&mut self, _state: &mut State) -> Result<(), Error> {
-        self.flush();
-        let enable_thinking_effort = match self.enable_thinking {
+        let enable_thinking_effort = match raw.enable_thinking.0 {
             Some(false) => Some("off".to_string()),
-            Some(true) => self
-                .top_thinking_budget
+            Some(true) => raw
+                .thinking_budget
+                .1
                 .filter(|&b| b > 0)
                 .and_then(format_thinking_budget_effort)
                 .or_else(|| Some("auto".to_string())),
-            None => self
-                .top_thinking_budget
+            None => raw
+                .thinking_budget
+                .1
                 .and_then(format_thinking_budget_effort),
         };
-        self.meta.inbound_effort = self
-            .direct_effort
-            .take()
-            .or_else(|| self.reasoning_obj_effort.take())
-            .or_else(|| self.output_config_effort.take())
-            .or_else(|| self.thinking_effort.take())
+
+        let inbound_effort = clean_effort_str(raw.reasoning_effort.0)
+            .or_else(|| clean_effort_str(raw.reasoning.0.effort.0))
+            .or_else(|| clean_effort_str(raw.output_config.0.effort.0))
+            .or(thinking_effort)
             .or(enable_thinking_effort)
-            .or_else(|| self.gen_thinking_effort.take());
+            .or(gen_thinking_effort);
+
         let mut snippet = String::with_capacity(128);
-        if let Some(s) = self.system_text.take().filter(|s| !s.is_empty()) {
-            push_snippet(&mut snippet, &s, "\n");
-        } else if let Some(inst) = self.instructions_text.take() {
+        if !raw.system.0.is_empty() {
+            push_snippet(&mut snippet, &raw.system.0, "\n");
+        } else if let Some(inst) = raw.instructions.0.filter(|s| !s.is_empty()) {
             push_snippet(&mut snippet, &inst, "\n");
         }
-        for m in std::mem::take(&mut self.msg_texts) {
+        for m in raw.messages.0 {
             push_snippet(&mut snippet, &m, "\n");
         }
         snippet.make_ascii_lowercase();
-        self.meta.prompt_snippet = snippet;
-        *self.out = Some(std::mem::take(&mut self.meta));
-        Ok(())
-    }
 
-    fn expecting(&self) -> Cow<'_, str> {
-        Cow::Borrowed("a JSON object")
-    }
-}
-
-impl<'de> Deserialize<'de> for InboundRequestMeta {
-    fn deserialize_into<'out>(
-        out: &'out mut Option<Self>,
-        state: &mut State,
-    ) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(RootSink::new(out), state)
-    }
-
-    fn expecting() -> Cow<'static, str> {
-        Cow::Borrowed("a JSON object")
+        Self {
+            model: raw.model.0,
+            stream: raw.stream.0.unwrap_or(false),
+            service_tier: raw
+                .service_tier
+                .0
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            prompt_cache_key: raw
+                .prompt_cache_key
+                .0
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            metadata_session_id: raw
+                .metadata
+                .0
+                .session_id
+                .0
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            max_tokens: raw.max_tokens.0,
+            max_completion_tokens: raw.max_completion_tokens.0,
+            max_output_tokens: raw.max_output_tokens.0,
+            gen_max_output_tokens: gc2.max_output_camel.0.or(gc1.max_output_camel.0),
+            gen_max_output_tokens_snake: gc2.max_output_tokens.0.or(gc1.max_output_tokens.0),
+            has_thinking_budget,
+            inbound_effort,
+            tools_len: raw.tools.len,
+            gemini_tools_count: raw.tools.gemini_count,
+            prompt_snippet: snippet,
+        }
     }
 }
 

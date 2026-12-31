@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_decl::{Assignment, LoadMode, Targets};
 use zenpie_host::bus::PluginError;
 use zenpie_host::wasm::{MemorySettings, SettingsProvider};
@@ -21,7 +21,7 @@ const LOCK: &str = "skills-lock.json";
 const MODULE: &str = "default";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[deser(as = deser::adapters::FromInto<InstalledWire>)]
+#[serde(from = "InstalledWire", into = "InstalledWire")]
 struct Installed {
     plugin: String,
     initial_assignment: Assignment,
@@ -35,9 +35,9 @@ struct InstalledWire {
     initial_assignment: Assignment,
     path: String,
     name: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     source_id: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     source_label: Option<String>,
     summary: String,
     repository: String,

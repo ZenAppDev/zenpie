@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::package::{self, MAX_ARCHIVE_BYTES, PackageError};
 use crate::{Capabilities, CapabilityDelta, HostPolicy, Manifest, PluginKind, digest_dir};
@@ -452,7 +452,7 @@ pub fn stage_archive(
 #[derive(Debug, Deserialize)]
 struct StandaloneRelease {
     tag_name: String,
-    #[deser(default)]
+    #[serde(default)]
     assets: Vec<StandaloneAsset>,
 }
 

@@ -6,7 +6,7 @@ use crate::gateway::Query;
 use axum::Router;
 use axum::extract::{Path as UrlPath, State};
 use axum::routing::{get, post};
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{CacheMode, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse};
 use zenpie_host::TrustRecord;
 use zenpie_host::discovery::{self, InstallState, Source, Sources, Staged, UpdateDiff};
@@ -754,7 +754,7 @@ async fn list_sources(State(s): State<Arc<Shared>>) -> R<Sources> {
 struct AddSourceReq {
     id: String,
     repository: String,
-    #[deser(default)]
+    #[serde(default)]
     index_url: Option<String>,
 }
 
@@ -773,9 +773,9 @@ async fn remove_source(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String
 
 #[derive(Deserialize, Default)]
 struct CatalogQuery {
-    #[deser(default)]
+    #[serde(default)]
     source: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     mark_seen: bool,
 }
 
@@ -811,13 +811,13 @@ async fn sync_route(
 
 #[derive(Deserialize)]
 struct InstallReq {
-    #[deser(default)]
+    #[serde(default)]
     id: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     source: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     repository: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     release_api_url: Option<String>,
 }
 
@@ -851,7 +851,7 @@ async fn update_preview(
 #[derive(Deserialize)]
 struct ApplyReq {
     expected_combined_sha256: String,
-    #[deser(default)]
+    #[serde(default)]
     enable: Option<bool>,
 }
 

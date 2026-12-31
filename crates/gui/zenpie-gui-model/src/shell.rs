@@ -1,4 +1,4 @@
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_decl::PageLayout;
 
 use crate::i18n::{HostKey, Locale, current_locale, host_f, host_t, host_text};
@@ -95,7 +95,7 @@ const SLOT_META: &[(&str, PluginCategory, Option<HostKey>)] = &[
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum SettingsSection {
     #[default]
     General,
@@ -138,7 +138,7 @@ impl SettingsSection {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum PluginSection {
     #[default]
     Installed,
@@ -160,7 +160,7 @@ impl PluginSection {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum PluginCategory {
     #[default]
     All,

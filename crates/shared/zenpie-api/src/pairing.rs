@@ -1,6 +1,6 @@
 use std::fmt;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 pub const PAIRING_SCHEME_PREFIX: &str = "zenpie://connect?";
 
@@ -8,7 +8,7 @@ pub const PAIRING_SCHEME_PREFIX: &str = "zenpie://connect?";
 pub struct PairingUri {
     pub url: String,
     pub token: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 

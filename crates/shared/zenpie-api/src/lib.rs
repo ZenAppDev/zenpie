@@ -22,7 +22,7 @@ mod ws;
 
 use std::collections::BTreeMap;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_abi::json::Value;
 
 pub use agents::*;
@@ -227,7 +227,7 @@ pub struct ApiError {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
 )]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum NetworkZone {
     #[default]
@@ -339,7 +339,7 @@ fn classify_ipv4_zone(v4: std::net::Ipv4Addr) -> NetworkZone {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum WebSearchMode {
     #[default]
@@ -366,19 +366,19 @@ impl WebSearchMode {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WebSearchPolicyDto {
-    #[deser(default)]
+    #[serde(default)]
     pub mode: WebSearchMode,
-    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_provider: BTreeMap<String, WebSearchMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelWebSearchCapability {
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protocols: Vec<String>,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub with_function_tools: bool,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quirks: Vec<String>,
 }
 
@@ -393,7 +393,7 @@ impl Default for ModelWebSearchCapability {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(default)]
+#[serde(default)]
 pub struct GatewayCapabilities {
     pub protocol_version: u32,
     pub gateway_os: String,
@@ -407,37 +407,37 @@ pub struct GatewayCapabilities {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Status {
     pub version: String,
-    #[deser(default)]
+    #[serde(default)]
     pub instance_id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub zone: NetworkZone,
-    #[deser(default)]
+    #[serde(default)]
     pub federation_protocol_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub capabilities: GatewayCapabilities,
     pub inference_addr: String,
     pub admin_addr: String,
     pub uptime_secs: u64,
     pub safe_mode: bool,
     pub revision: u64,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub mcp_enabled: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub skills_enabled: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub router_enabled: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub web_search_mode: WebSearchMode,
-    #[deser(default)]
+    #[serde(default)]
     pub active_requests: u64,
-    #[deser(default)]
+    #[serde(default)]
     pub idle_secs: u64,
-    #[deser(default)]
+    #[serde(default)]
     pub headless: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum PluginHostKind {
     #[default]
     Gateway,
@@ -461,8 +461,8 @@ impl PluginHostKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(tag = "state", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+#[serde(tag = "state", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PluginState {
     Active {
@@ -471,6 +471,7 @@ pub enum PluginState {
     #[default]
     Inactive,
     PendingConfirmation {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
         reasons: Vec<String>,
     },
     Rejected {
@@ -480,6 +481,43 @@ pub enum PluginState {
     Failed {
         reason: String,
     },
+}
+
+#[derive(Deserialize)]
+struct PluginStateWire {
+    #[serde(default, deserialize_with = "zenpie_abi::json::default_on_null")]
+    state: String,
+    #[serde(default)]
+    instantiated: Option<bool>,
+    #[serde(default, deserialize_with = "zenpie_abi::json::default_on_null")]
+    reasons: Vec<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl From<PluginStateWire> for PluginState {
+    fn from(w: PluginStateWire) -> Self {
+        match w.state.as_str() {
+            "active" => Self::Active {
+                instantiated: w.instantiated.unwrap_or(false),
+            },
+            "pending_confirmation" => Self::PendingConfirmation { reasons: w.reasons },
+            "rejected" => Self::Rejected {
+                reason: w.reason.unwrap_or_default(),
+            },
+            "quarantined" => Self::Quarantined,
+            "failed" => Self::Failed {
+                reason: w.reason.unwrap_or_default(),
+            },
+            _ => Self::Inactive,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PluginState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        PluginStateWire::deserialize(deserializer).map(Self::from)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -495,216 +533,36 @@ pub struct SlotInfo {
     pub cardinality: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-#[deser(deserialize_as = deser::adapters::FromInto<PluginInfoWire>)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PluginInfo {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub description: String,
     pub version: String,
     pub kind: String,
     pub slots: Vec<SlotInfo>,
+    #[serde(default)]
     pub sha256: Option<String>,
     pub source: String,
     pub enabled: bool,
+    #[serde(flatten)]
     pub state: PluginState,
+    #[serde(default)]
     pub ui: Option<PluginUi>,
     pub capabilities: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_svg: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub can_rollback: bool,
+    #[serde(default)]
     pub host: PluginHostKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_paths: Vec<String>,
-}
-
-struct PluginInfoEmitter<'a> {
-    info: &'a PluginInfo,
-    index: u8,
-}
-
-impl deser::ser::StructEmitter for PluginInfoEmitter<'_> {
-    fn next(
-        &mut self,
-        _state: &mut deser::State,
-    ) -> Result<Option<(std::borrow::Cow<'_, str>, deser::ser::SerializeHandle<'_>)>, deser::Error>
-    {
-        use std::borrow::Cow;
-
-        use deser::ser::SerializeHandle;
-
-        loop {
-            let idx = self.index;
-            self.index += 1;
-            let info = self.info;
-            let field: Option<(&'static str, SerializeHandle<'_>)> = match idx {
-                0 => Some(("id", SerializeHandle::to(&info.id))),
-                1 => Some(("name", SerializeHandle::to(&info.name))),
-                2 => Some(("description", SerializeHandle::to(&info.description))),
-                3 => Some(("version", SerializeHandle::to(&info.version))),
-                4 => Some(("kind", SerializeHandle::to(&info.kind))),
-                5 => Some(("slots", SerializeHandle::to(&info.slots))),
-                6 => Some(("sha256", SerializeHandle::to(&info.sha256))),
-                7 => Some(("source", SerializeHandle::to(&info.source))),
-                8 => Some(("enabled", SerializeHandle::to(&info.enabled))),
-                9 => {
-                    let s: &'static &'static str = match &info.state {
-                        PluginState::Active { .. } => &"active",
-                        PluginState::Inactive => &"inactive",
-                        PluginState::PendingConfirmation { .. } => &"pending_confirmation",
-                        PluginState::Rejected { .. } => &"rejected",
-                        PluginState::Quarantined => &"quarantined",
-                        PluginState::Failed { .. } => &"failed",
-                    };
-                    Some(("state", SerializeHandle::to(s)))
-                }
-                10 => match &info.state {
-                    PluginState::Active { instantiated } => {
-                        Some(("instantiated", SerializeHandle::to(instantiated)))
-                    }
-                    _ => continue,
-                },
-                11 => match &info.state {
-                    PluginState::PendingConfirmation { reasons } if !reasons.is_empty() => {
-                        Some(("reasons", SerializeHandle::to(reasons)))
-                    }
-                    _ => continue,
-                },
-                12 => match &info.state {
-                    PluginState::Rejected { reason } | PluginState::Failed { reason } => {
-                        Some(("reason", SerializeHandle::to(reason)))
-                    }
-                    _ => continue,
-                },
-                13 => Some(("ui", SerializeHandle::to(&info.ui))),
-                14 => Some(("capabilities", SerializeHandle::to(&info.capabilities))),
-                15 => match &info.icon_svg {
-                    Some(svg) => Some(("icon_svg", SerializeHandle::to(svg))),
-                    None => continue,
-                },
-                16 => {
-                    if info.pinned {
-                        Some(("pinned", SerializeHandle::to(&info.pinned)))
-                    } else {
-                        continue;
-                    }
-                }
-                17 => {
-                    if info.can_rollback {
-                        Some(("can_rollback", SerializeHandle::to(&info.can_rollback)))
-                    } else {
-                        continue;
-                    }
-                }
-                18 => Some(("host", SerializeHandle::to(&info.host))),
-                19 => match &info.ui_label {
-                    Some(label) => Some(("ui_label", SerializeHandle::to(label))),
-                    None => continue,
-                },
-                20 => {
-                    if !info.agent_paths.is_empty() {
-                        Some(("agent_paths", SerializeHandle::to(&info.agent_paths)))
-                    } else {
-                        continue;
-                    }
-                }
-                _ => return Ok(None),
-            };
-            if let Some((k, v)) = field {
-                return Ok(Some((Cow::Borrowed(k), v)));
-            }
-        }
-    }
-}
-
-impl Serialize for PluginInfo {
-    fn serialize<'a>(
-        value: &'a Self,
-        state: &mut deser::State,
-    ) -> Result<deser::ser::Emit<'a>, deser::Error> {
-        Ok(deser::ser::Emit::structure(
-            PluginInfoEmitter {
-                info: value,
-                index: 0,
-            },
-            state,
-        ))
-    }
-}
-
-#[derive(Deserialize)]
-struct PluginInfoWire {
-    id: String,
-    name: String,
-    #[deser(default)]
-    description: String,
-    version: String,
-    kind: String,
-    slots: Vec<SlotInfo>,
-    sha256: Option<String>,
-    source: String,
-    enabled: bool,
-    #[deser(default)]
-    state: String,
-    #[deser(default)]
-    instantiated: Option<bool>,
-    #[deser(default)]
-    reasons: Vec<String>,
-    #[deser(default)]
-    reason: Option<String>,
-    ui: Option<PluginUi>,
-    capabilities: Value,
-    #[deser(default)]
-    icon_svg: Option<String>,
-    #[deser(default)]
-    pinned: bool,
-    #[deser(default)]
-    can_rollback: bool,
-    #[deser(default)]
-    host: PluginHostKind,
-    #[deser(default)]
-    ui_label: Option<String>,
-    #[deser(default)]
-    agent_paths: Vec<String>,
-}
-
-impl From<PluginInfoWire> for PluginInfo {
-    fn from(w: PluginInfoWire) -> Self {
-        let state = match w.state.as_str() {
-            "active" => PluginState::Active {
-                instantiated: w.instantiated.unwrap_or(false),
-            },
-            "pending_confirmation" => PluginState::PendingConfirmation { reasons: w.reasons },
-            "rejected" => PluginState::Rejected {
-                reason: w.reason.unwrap_or_default(),
-            },
-            "quarantined" => PluginState::Quarantined,
-            "failed" => PluginState::Failed {
-                reason: w.reason.unwrap_or_default(),
-            },
-            _ => PluginState::Inactive,
-        };
-        Self {
-            id: w.id,
-            name: w.name,
-            description: w.description,
-            version: w.version,
-            kind: w.kind,
-            slots: w.slots,
-            sha256: w.sha256,
-            source: w.source,
-            enabled: w.enabled,
-            state,
-            ui: w.ui,
-            capabilities: w.capabilities,
-            icon_svg: w.icon_svg,
-            pinned: w.pinned,
-            can_rollback: w.can_rollback,
-            host: w.host,
-            ui_label: w.ui_label,
-            agent_paths: w.agent_paths,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -715,15 +573,15 @@ pub struct ConfirmRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct NewKeyRequest {
     pub label: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_zones: Vec<NetworkZone>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_envs: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
 }
 
@@ -746,13 +604,13 @@ impl std::fmt::Debug for NewKeyResponse {
 pub struct KeySummary {
     pub id: String,
     pub label: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_zones: Vec<NetworkZone>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_envs: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     pub created_at: u64,
 }
@@ -760,11 +618,11 @@ pub struct KeySummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ZoneProfile {
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default)]
+    #[serde(default)]
     pub allowed_zones: Vec<NetworkZone>,
-    #[deser(default)]
+    #[serde(default)]
     pub allowed_envs: Vec<String>,
 }
 
@@ -772,7 +630,7 @@ pub struct ZoneProfile {
 pub struct Event {
     pub event: String,
     pub revision: u64,
-    #[deser(default)]
+    #[serde(default)]
     pub data: Value,
 }
 

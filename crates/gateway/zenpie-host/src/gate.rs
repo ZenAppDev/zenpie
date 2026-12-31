@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::{Capabilities, Cardinality, Manifest, PluginKind, Slot};
 
@@ -26,7 +26,7 @@ pub struct TrustRecord {
     pub source: String,
     pub sha256: String,
     pub kind: PluginKind,
-    #[deser(default)]
+    #[serde(default)]
     pub capabilities: Capabilities,
 }
 
@@ -45,7 +45,7 @@ impl TrustRecord {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustLedger {
-    #[deser(default)]
+    #[serde(default)]
     plugins: BTreeMap<String, TrustRecord>,
 }
 
@@ -139,7 +139,7 @@ pub enum PendingReason {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(default)]
+#[serde(default)]
 pub struct CapabilityDelta {
     pub http_allow_hosts: Vec<String>,
     pub allow_private_network: bool,

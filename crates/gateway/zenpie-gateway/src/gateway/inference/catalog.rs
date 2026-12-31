@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{
     FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationMcpService, FederationMcpTool,
     FederationModel, McpServerToolInfo, ModelProviderOrigin, NetworkZone, PeerHealth,
@@ -802,7 +802,7 @@ pub(super) async fn federation_catalog(
 
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct FederationQuotaQuery {
-    #[deser(default)]
+    #[serde(default)]
     force: bool,
 }
 

@@ -2,7 +2,7 @@ pub mod uri;
 
 use std::path::{Path, PathBuf};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_api::{NetworkZone, RequestTrace, TraceHop};
 
 use crate::client::NodeTrace;
@@ -55,12 +55,12 @@ pub struct DesktopNodeRecord {
     pub id: String,
     pub name: String,
     pub zone: NetworkZone,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
     pub inference_url: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_url: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_key: Option<String>,
 }
 

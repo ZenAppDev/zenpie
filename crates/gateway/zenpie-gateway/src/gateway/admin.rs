@@ -464,9 +464,9 @@ async fn shutdown(State(s): State<Arc<Shared>>) -> Json<Value> {
     Json(json!({"ok": true}))
 }
 
-#[derive(deser::Deserialize, Default)]
+#[derive(serde::Deserialize, Default)]
 struct CuratedMetaQuery {
-    #[deser(default)]
+    #[serde(default)]
     base_url: Option<String>,
 }
 

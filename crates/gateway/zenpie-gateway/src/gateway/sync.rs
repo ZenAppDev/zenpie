@@ -36,7 +36,7 @@ const TOMBSTONE_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 const MAX_MANIFEST_TOMBSTONES: usize = 256;
 const SECRETS_FILE: &str = "secrets/secrets.enc.json";
 
-#[derive(Debug, Clone, Default, deser::Serialize, deser::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct ResolutionPin {
     local_hash: Option<String>,
     remote_hash: Option<String>,

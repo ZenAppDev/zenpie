@@ -13,7 +13,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{
     ProviderModelFetchStatus, ProviderModelItem, ProviderModelsResponse,
     RefreshProviderModelsRequest, UpdateProviderCustomModelsRequest,
@@ -578,7 +578,7 @@ async fn get_provider_models(State(s): State<Arc<Shared>>) -> Json<ProviderModel
 
 #[derive(Debug, Default, Deserialize)]
 struct RefreshProviderModelsQuery {
-    #[deser(default)]
+    #[serde(default)]
     force: Option<bool>,
 }
 

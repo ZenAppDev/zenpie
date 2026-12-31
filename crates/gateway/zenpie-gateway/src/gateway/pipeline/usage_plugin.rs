@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_api::{RequestTrace, UsageSummaryQuery, UsageTracesQuery};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, PluginError};
@@ -18,11 +18,11 @@ pub(crate) struct UsagePlugin {
     pub(crate) plugin_id: String,
     pub(crate) label: String,
     pub(crate) source: String,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) schema_version: u32,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) capabilities: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub(crate) capture_prompt_preview: bool,
 }
 

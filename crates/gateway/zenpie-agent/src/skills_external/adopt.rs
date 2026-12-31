@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
-use deser::Serialize;
+use serde::Serialize;
 use zenpie_decl::Assignment;
 
 use crate::HostError;

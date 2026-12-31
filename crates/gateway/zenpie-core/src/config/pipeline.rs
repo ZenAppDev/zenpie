@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 pub use zenpie_api::DEFAULT_OBSERVER_EVENTS;
 pub use zenpie_api::{
     DEFAULT_PROTOCOL_MAX_INSTANCES, MAX_PROTOCOL_INSTANCES as MAX_PROTOCOL_MAX_INSTANCES,
@@ -48,13 +48,13 @@ fn default_obs_timeout_ms() -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MiddlewareConfigRecord {
     pub plugin_id: String,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub enabled: bool,
-    #[deser(default = default_surfaces())]
+    #[serde(default = "default_surfaces")]
     pub surfaces: Vec<String>,
-    #[deser(default = default_on_error())]
+    #[serde(default = "default_on_error")]
     pub on_error: String,
-    #[deser(default = default_mw_timeout_ms())]
+    #[serde(default = "default_mw_timeout_ms")]
     pub timeout_ms: u64,
 }
 
@@ -73,15 +73,15 @@ impl MiddlewareConfigRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObserverConfigRecord {
     pub plugin_id: String,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub enabled: bool,
-    #[deser(default = default_obs_events())]
+    #[serde(default = "default_obs_events")]
     pub events: Vec<String>,
-    #[deser(default = default_obs_queue_capacity())]
+    #[serde(default = "default_obs_queue_capacity")]
     pub queue_capacity: usize,
-    #[deser(default = default_obs_flush_secs())]
+    #[serde(default = "default_obs_flush_secs")]
     pub flush_interval_secs: u64,
-    #[deser(default = default_obs_timeout_ms())]
+    #[serde(default = "default_obs_timeout_ms")]
     pub timeout_ms: u64,
 }
 
@@ -100,9 +100,9 @@ impl ObserverConfigRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PipelineConfigRecord {
-    #[deser(default)]
+    #[serde(default)]
     pub middlewares: Vec<MiddlewareConfigRecord>,
-    #[deser(default)]
+    #[serde(default)]
     pub observers: Vec<ObserverConfigRecord>,
 }
 
@@ -188,11 +188,11 @@ fn default_protocol_max_instances() -> usize {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtocolConfigRecord {
-    #[deser(default = default_lossy_mode())]
+    #[serde(default = "default_lossy_mode")]
     pub lossy_mode: String,
-    #[deser(default = default_true())]
+    #[serde(default = "default_true")]
     pub expose_warning_header: bool,
-    #[deser(default = default_protocol_max_instances())]
+    #[serde(default = "default_protocol_max_instances")]
     pub max_instances: usize,
 }
 

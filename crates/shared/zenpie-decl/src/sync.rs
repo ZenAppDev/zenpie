@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_abi::json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StructuredFormat {
     #[default]
@@ -16,58 +16,58 @@ pub enum StructuredFormat {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyEdit {
     pub keys: Vec<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub value: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[deser(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SyncOp {
     EditStructured {
         path: String,
-        #[deser(default)]
+        #[serde(default)]
         format: StructuredFormat,
-        #[deser(default)]
+        #[serde(default)]
         edits: Vec<KeyEdit>,
     },
     EditManagedMarkdown {
         path: String,
-        #[deser(default)]
+        #[serde(default)]
         body: Option<String>,
     },
     SyncSkill {
         name: String,
-        #[deser(default)]
+        #[serde(default)]
         target: String,
-        #[deser(default)]
+        #[serde(default)]
         files: BTreeMap<String, String>,
     },
     SyncSkillRef {
         name: String,
-        #[deser(default)]
+        #[serde(default)]
         target: String,
-        #[deser(default, skip_serializing_if = Option::is_none)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
-        #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         mounts: BTreeMap<String, String>,
-        #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         files: BTreeMap<String, String>,
     },
     ManageOwnedFile {
         path: String,
-        #[deser(default)]
+        #[serde(default)]
         content: Option<String>,
     },
     Keychain {
         service: String,
-        #[deser(default)]
+        #[serde(default)]
         account: String,
-        #[deser(default, skip_serializing_if = Option::is_none)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         env_key: Option<String>,
-        #[deser(default, skip_serializing_if = Option::is_none)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<String>,
-        #[deser(default, skip_serializing_if = Vec::is_empty)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         trusted_apps: Vec<String>,
     },
 }

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use super::archive::sha256_file;
 use super::auto::{MAX_AUTO_APPLY_FAILURES, auto_apply_backoff};
@@ -26,7 +26,7 @@ pub(crate) fn save_update_json<T: Serialize>(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[deser(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum OtaPhase {
     #[default]
     Idle,
@@ -36,7 +36,7 @@ pub enum OtaPhase {
     Downloading {
         version: String,
         downloaded_bytes: u64,
-        #[deser(default, skip_serializing_if = Option::is_none)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         total_bytes: Option<u64>,
     },
     Ready {
@@ -58,39 +58,39 @@ pub enum OtaPhase {
 pub struct InstalledReleaseNotes {
     pub version: String,
     pub release_notes: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct OtaStatus {
-    #[deser(default)]
+    #[serde(default)]
     pub phase: OtaPhase,
-    #[deser(default)]
+    #[serde(default)]
     pub channel: UpdateChannel,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<u64>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer: Option<ReleaseOffer>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged_sha256: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged_at: Option<u64>,
-    #[deser(default)]
+    #[serde(default)]
     pub downloaded_bytes: u64,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_version: Option<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_release_notes: Option<InstalledReleaseNotes>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     pub auto_failures: u32,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_unix: Option<u64>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_versions: Vec<String>,
 }
 
@@ -168,7 +168,7 @@ pub struct BlockedVersionEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BlockedVersions {
-    #[deser(default)]
+    #[serde(default)]
     pub versions: Vec<BlockedVersionEntry>,
 }
 

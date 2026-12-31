@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::gateway::{Json, Query};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use zenpie_api::{
     ClearCacheResult, ClearLogsResult, InFlightRequest, LogEntry, LogFileInfo, LogTailResponse,
     ModelPolicyDto, NetworkConfigDto, NetworkTestRequest, NetworkTestResultDto, NetworkZone,
@@ -70,7 +70,7 @@ pub(super) async fn list_log_files(State(s): State<Arc<Shared>>) -> Json<Vec<Log
 #[derive(Debug, Deserialize)]
 pub(super) struct LogTailQuery {
     file: String,
-    #[deser(default)]
+    #[serde(default)]
     lines: Option<usize>,
 }
 
@@ -308,9 +308,9 @@ pub(super) async fn clear_cache(State(s): State<Arc<Shared>>) -> AdminResult<Cle
 
 #[derive(Deserialize)]
 pub(super) struct RequestsQuery {
-    #[deser(default)]
+    #[serde(default)]
     request_id: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     limit: Option<usize>,
 }
 
@@ -328,17 +328,17 @@ pub(super) async fn requests_inflight(State(s): State<Arc<Shared>>) -> Json<Vec<
 
 #[derive(Deserialize)]
 pub(super) struct UsagePreviewQuery {
-    #[deser(default)]
+    #[serde(default)]
     kind: Option<String>,
-    #[deser(default, alias = "item")]
+    #[serde(default, alias = "item")]
     item_name: Option<String>,
-    #[deser(default)]
+    #[serde(default)]
     tag: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub(super) struct UsageBudgetQuery {
-    #[deser(default)]
+    #[serde(default)]
     tz_offset_mins: Option<i32>,
 }
 

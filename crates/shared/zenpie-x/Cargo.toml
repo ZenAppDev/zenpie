@@ -13,7 +13,7 @@ gateway = []
 
 [dependencies]
 bytes.workspace = true
-deser.workspace = true
+serde.workspace = true
 flate2.workspace = true
 form_urlencoded.workspace = true
 graviola.workspace = true

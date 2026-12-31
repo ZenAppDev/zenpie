@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use deser::Deserialize;
+use serde::Deserialize;
 use zenpie_api::{
     AgentModelSupport, AgentRowDto, InFlightRequest, McpServerInfo, ModelPolicyDto, OtaSnapshotDto,
     PeerInfo, ProviderQuotaResponse, ProviderQuotaStatus, ReflectedToolInfo, RequestPhase,

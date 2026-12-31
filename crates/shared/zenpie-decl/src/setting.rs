@@ -1,7 +1,7 @@
-use deser::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LoadMode {
     #[default]
@@ -19,7 +19,7 @@ impl LoadMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[deser(tag = "mode", rename_all = "snake_case")]
+#[serde(tag = "mode", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Targets {
     #[default]
@@ -41,13 +41,13 @@ impl Targets {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
     pub id: String,
-    #[deser(default)]
+    #[serde(default)]
     pub label: String,
-    #[deser(default = yes())]
+    #[serde(default = "yes")]
     pub enabled: bool,
-    #[deser(default)]
+    #[serde(default)]
     pub targets: Targets,
-    #[deser(default)]
+    #[serde(default)]
     pub load_mode: LoadMode,
 }
 
