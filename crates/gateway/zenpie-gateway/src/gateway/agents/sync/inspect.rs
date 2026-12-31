@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use zenpie_agent::{DYNAMIC_SKILLS_ROUTER_NAME, SKILL_MANIFEST};
@@ -132,7 +132,7 @@ fn inspect_rule_file(
     }
 }
 
-fn inspect_private_mcp_from_jsonc(raw: &str, out: &mut BTreeSet<String>) {
+fn inspect_private_mcp_from_jsonc(raw: &str, out: &mut HashSet<String>) {
     let Ok(val) = zenpie_x::json::from_str::<Value>(&strip_jsonc_comments(raw)) else {
         return;
     };
@@ -165,7 +165,7 @@ fn inspect_private_mcp_from_jsonc(raw: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-fn inspect_private_mcp_from_toml(raw: &str, out: &mut BTreeSet<String>) {
+fn inspect_private_mcp_from_toml(raw: &str, out: &mut HashSet<String>) {
     for t in raw.lines().map(str::trim) {
         if let Some(rest) = t
             .strip_prefix("[mcp_servers.")
@@ -230,13 +230,13 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
 ) -> AgentPrivateState {
     let paths = parse_manifest_agent_paths(plugins_dir, plugin_id);
     let mut state = AgentPrivateState::default();
-    let mut private_mcps = BTreeSet::new();
+    let mut private_mcps = HashSet::new();
     let skip_mcp_guessing = ctx.detect_private_mcp.is_some();
-    let declared_rules: Option<BTreeSet<&str>> = ctx
+    let declared_rules: Option<HashSet<&str>> = ctx
         .rules_paths
         .filter(|list| !list.is_empty())
         .map(|list| list.iter().map(String::as_str).collect());
-    let mut inspected_rules = BTreeSet::new();
+    let mut inspected_rules = HashSet::new();
 
     for virt in &paths {
         if virt.starts_with("$WORKSPACE/") {
@@ -310,16 +310,24 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
         }
     }
     state.private_mcp_names = match ctx.detect_private_mcp {
-        Some(servers) => servers
-            .iter()
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect(),
-        None => private_mcps.into_iter().collect(),
+        Some(servers) => {
+            let mut names: Vec<String> = servers
+                .iter()
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            zenpie_x::sort::sort_by(&mut names, |a, b| a.cmp(b));
+            names
+        }
+        None => {
+            let mut names: Vec<String> = private_mcps.into_iter().collect();
+            zenpie_x::sort::sort_by(&mut names, |a, b| a.cmp(b));
+            names
+        }
     };
     state.private_skill_names.sort();
     state.managed_skill_names.sort();

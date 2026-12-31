@@ -1,6 +1,6 @@
 mod bootstrap;
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 pub(crate) use self::bootstrap::{apply_bootstrap_dto, apply_monitor_dto};
@@ -234,7 +234,7 @@ pub async fn push_monitor_views(
     admin: &AdminClient,
     nodes: &[DesktopNodeRecord],
     tx: &UnboundedSender<Update>,
-) -> Option<BTreeSet<String>> {
+) -> Option<HashSet<String>> {
     let summary_query = active_usage_summary_query();
     let traces_query = active_usage_traces_query();
     let dto = admin
@@ -254,7 +254,7 @@ pub async fn push_monitor_views(
 
 pub async fn reconcile_inflight_snapshot(
     admin: &AdminClient,
-    active_ids: &mut std::collections::BTreeSet<String>,
+    active_ids: &mut std::collections::HashSet<String>,
     tx: &UnboundedSender<Update>,
 ) {
     if let Ok(items) = admin.inflight_requests().await {

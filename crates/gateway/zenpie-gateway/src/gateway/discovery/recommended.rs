@@ -1,10 +1,14 @@
 use std::sync::Arc;
 
+use crate::gateway::Json;
+use axum::http::StatusCode;
 use zenpie_api::{CapabilityDiff, PluginState, PluginUpdateDiff};
 use zenpie_host::discovery::{OFFICIAL_REPOSITORY, OFFICIAL_SOURCE_ID, normalize_repository};
 use zenpie_x::json::{Value, json};
 
 use crate::gateway::Shared;
+use crate::gateway::admin::AdminError;
+use crate::gateway::admin::rpc::{DispatchMatch, RpcRequest, RpcResult, finish_admin};
 
 pub(crate) const RECOMMENDED_CORE_WASM_ALLOWLIST: &[&str] = &["protocol-bridge", "router-core"];
 
@@ -192,6 +196,55 @@ pub(crate) async fn install_recommended_plugins(s: &Arc<Shared>, ids: &[String])
         }
     }
     json!({"ok": failed.is_empty(), "installed": installed, "failed": failed})
+}
+
+#[inline(never)]
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match segs {
+        ["plugins", "update-safe"] => match method {
+            "POST" => DispatchMatch::Handled(update_safe_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", "install-recommended"] => match method {
+            "POST" => DispatchMatch::Handled(install_recommended_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        _ => DispatchMatch::NotFound,
+    }
+}
+
+async fn update_safe_route(req: &RpcRequest) -> RpcResult {
+    finish_admin(Ok(Json(
+        super::safe_update::run_safe_batch_update(&req.shared()).await?,
+    )))
+}
+
+async fn install_recommended_route(req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let body: zenpie_api::InstallRecommendedRequest = req.json()?;
+    if let Some(reason) = first_disallowed_recommended_id(&body.ids) {
+        return Err(AdminError::new(
+            StatusCode::FORBIDDEN,
+            "recommended_not_allowed",
+            reason,
+        ));
+    }
+    let result = install_recommended_plugins(&s, &body.ids).await;
+    if result.get("ok").and_then(Value::as_bool) == Some(false) {
+        let reason = result
+            .get("failed")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("核心推荐插件未通过安全策略校验，请先交互式预览并手动确认安装");
+        return Err(AdminError::new(
+            StatusCode::FORBIDDEN,
+            "recommended_confirmation_required",
+            reason,
+        ));
+    }
+    finish_admin(Ok(Json(result)))
 }
 
 #[cfg(test)]
@@ -483,19 +536,28 @@ cardinality = "{cardinality}"
 
     #[tokio::test]
     async fn install_recommended_route_returns_403_for_disallowed_ids() {
-        use axum::body::Body;
-        use axum::http::{Method, Request, StatusCode};
-        use tower::ServiceExt;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+
+        use crate::gateway::admin::rpc::{DispatchMatch, RpcRequest};
+        use crate::gateway::state::PeerLocality;
 
         let gw = new_test_gateway("trust-a2-route-403", false);
-        let app = crate::gateway::discovery::stage::admin_routes().with_state(gw.shared.clone());
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri(zenpie_api::paths::PLUGINS_INSTALL_RECOMMENDED)
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"ids":["agent-claude"]}"#))
-            .expect("build req");
-        let resp = app.oneshot(req).await.expect("oneshot");
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let req = RpcRequest {
+            shared: gw.shared.clone(),
+            query: None,
+            body: br#"{"ids":["agent-claude"]}"#.to_vec(),
+            peer_locality: PeerLocality::LOOPBACK,
+        };
+        let outcome = crate::gateway::discovery::dispatch_admin(
+            "POST",
+            &["plugins", "install-recommended"],
+            &req,
+        )
+        .await;
+        let DispatchMatch::Handled(Err(err)) = outcome else {
+            panic!("expected handled admin error");
+        };
+        assert_eq!(err.into_response().status(), StatusCode::FORBIDDEN);
     }
 }

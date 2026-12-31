@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::gateway::{Json, Query};
-use axum::extract::{Path, State};
+use crate::gateway::Json;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use zenpie_api::{
@@ -49,11 +48,11 @@ fn validate_effort(ctx: &str, effort: &str) -> Result<(), AdminError> {
     Ok(())
 }
 
-pub(super) async fn logs(State(s): State<Arc<Shared>>) -> Json<Vec<LogEntry>> {
+pub(super) async fn logs(s: Arc<Shared>) -> Json<Vec<LogEntry>> {
     Json(s.logs.recent().into_iter().rev().take(500).collect())
 }
 
-pub(super) async fn list_log_files(State(s): State<Arc<Shared>>) -> Json<Vec<LogFileInfo>> {
+pub(super) async fn list_log_files(s: Arc<Shared>) -> Json<Vec<LogFileInfo>> {
     Json(
         zenpie_x::logging::list_log_files(&s.dirs.logs)
             .into_iter()
@@ -74,10 +73,7 @@ pub(super) struct LogTailQuery {
     lines: Option<usize>,
 }
 
-pub(super) async fn tail_log_file(
-    State(s): State<Arc<Shared>>,
-    Query(q): Query<LogTailQuery>,
-) -> AdminResult<LogTailResponse> {
+pub(super) async fn tail_log_file(s: Arc<Shared>, q: LogTailQuery) -> AdminResult<LogTailResponse> {
     let file = q.file.trim();
     if file.is_empty() {
         return Err(bad_req("缺少 file 查询参数"));
@@ -109,7 +105,7 @@ pub(super) async fn tail_log_file(
     }))
 }
 
-pub(super) async fn clear_logs(State(s): State<Arc<Shared>>) -> AdminResult<ClearLogsResult> {
+pub(super) async fn clear_logs(s: Arc<Shared>) -> AdminResult<ClearLogsResult> {
     let summary = s
         .logs
         .clear()
@@ -143,14 +139,14 @@ fn network_config_from_dto(dto: &NetworkConfigDto) -> Result<NetworkConfig, Admi
     Ok(cfg)
 }
 
-pub(super) async fn get_network(State(s): State<Arc<Shared>>) -> AdminResult<NetworkConfigDto> {
+pub(super) async fn get_network(s: Arc<Shared>) -> AdminResult<NetworkConfigDto> {
     let dto = network_config_to_dto(&s.network.load(), s.config().net.proxy.as_deref());
     Ok(Json(dto))
 }
 
 pub(super) async fn put_network(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<NetworkConfigDto>,
+    s: Arc<Shared>,
+    req: NetworkConfigDto,
 ) -> AdminResult<NetworkConfigDto> {
     let saved = s.apply_network_config(&network_config_from_dto(&req)?)?;
     Ok(Json(network_config_to_dto(
@@ -160,10 +156,10 @@ pub(super) async fn put_network(
 }
 
 pub(super) async fn test_network(
-    State(s): State<Arc<Shared>>,
-    req: Option<Json<NetworkTestRequest>>,
+    s: Arc<Shared>,
+    req: Option<NetworkTestRequest>,
 ) -> AdminResult<NetworkTestResultDto> {
-    let req = req.map(|Json(r)| r).unwrap_or_default();
+    let req = req.unwrap_or_default();
     let net_cfg = match &req.config {
         Some(dto) => network_config_from_dto(dto)?,
         None => (**s.network.load()).clone(),
@@ -237,13 +233,13 @@ pub(super) async fn test_network(
     }))
 }
 
-pub(super) async fn get_model_policy(State(s): State<Arc<Shared>>) -> Json<ModelPolicyDto> {
+pub(super) async fn get_model_policy(s: Arc<Shared>) -> Json<ModelPolicyDto> {
     Json(s.config().model_policy.clone())
 }
 
 pub(super) async fn put_model_policy(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<ModelPolicyDto>,
+    s: Arc<Shared>,
+    req: ModelPolicyDto,
 ) -> AdminResult<ModelPolicyDto> {
     let next = req.normalized();
     for (agent, effort) in &next.per_agent_reasoning_effort {
@@ -290,11 +286,11 @@ pub(super) async fn storage_stats_cached(s: &Arc<Shared>) -> StorageStats {
     computed
 }
 
-pub(super) async fn storage_stats(State(s): State<Arc<Shared>>) -> Json<StorageStats> {
+pub(super) async fn storage_stats(s: Arc<Shared>) -> Json<StorageStats> {
     Json(storage_stats_cached(&s).await)
 }
 
-pub(super) async fn clear_cache(State(s): State<Arc<Shared>>) -> AdminResult<ClearCacheResult> {
+pub(super) async fn clear_cache(s: Arc<Shared>) -> AdminResult<ClearCacheResult> {
     let freed_bytes = zenpie_x::clear_cache(&s.dirs)
         .map_err(|e| GatewayError::Config(format!("清理缓存失败：{e}")))?;
     s.media.clear();
@@ -313,15 +309,12 @@ pub(super) struct RequestsQuery {
     limit: Option<usize>,
 }
 
-pub(super) async fn requests(
-    State(s): State<Arc<Shared>>,
-    Query(q): Query<RequestsQuery>,
-) -> Json<Vec<RequestTrace>> {
+pub(super) async fn requests(s: Arc<Shared>, q: RequestsQuery) -> Json<Vec<RequestTrace>> {
     let rid = q.request_id.as_deref().filter(|r| !r.is_empty());
     Json(pipeline::usage_plugin::usage_list_request_traces(&s, rid, q.limit.unwrap_or(100)).await)
 }
 
-pub(super) async fn requests_inflight(State(s): State<Arc<Shared>>) -> Json<Vec<InFlightRequest>> {
+pub(super) async fn requests_inflight(s: Arc<Shared>) -> Json<Vec<InFlightRequest>> {
     Json(s.inflight.snapshot())
 }
 
@@ -341,38 +334,26 @@ pub(super) struct UsageBudgetQuery {
     tz_offset_mins: Option<i32>,
 }
 
-pub(super) async fn usage_summary(
-    State(s): State<Arc<Shared>>,
-    Query(q): Query<UsageSummaryQuery>,
-) -> Json<Value> {
+pub(super) async fn usage_summary(s: Arc<Shared>, q: UsageSummaryQuery) -> Json<Value> {
     Json(pipeline::usage_plugin::usage_summary(&s, q).await)
 }
 
-pub(super) async fn usage_budget(
-    State(s): State<Arc<Shared>>,
-    Query(q): Query<UsageBudgetQuery>,
-) -> Json<Value> {
+pub(super) async fn usage_budget(s: Arc<Shared>, q: UsageBudgetQuery) -> Json<Value> {
     Json(pipeline::usage_plugin::usage_budget(&s, q.tz_offset_mins).await)
 }
 
-pub(super) async fn usage_list_traces(
-    State(s): State<Arc<Shared>>,
-    Query(q): Query<UsageTracesQuery>,
-) -> Json<Value> {
+pub(super) async fn usage_list_traces(s: Arc<Shared>, q: UsageTracesQuery) -> Json<Value> {
     Json(pipeline::usage_plugin::usage_list_traces(&s, q).await)
 }
 
-pub(super) async fn usage_trace_detail(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-) -> Json<Value> {
+pub(super) async fn usage_trace_detail(s: Arc<Shared>, id: String) -> Json<Value> {
     Json(pipeline::usage_plugin::usage_trace_detail(&s, &id).await)
 }
 
 pub(super) async fn usage_trace_preview(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-    Query(q): Query<UsagePreviewQuery>,
+    s: Arc<Shared>,
+    id: String,
+    q: UsagePreviewQuery,
 ) -> Json<Value> {
     Json(
         pipeline::usage_plugin::usage_trace_preview(
@@ -386,12 +367,12 @@ pub(super) async fn usage_trace_preview(
     )
 }
 
-pub(super) async fn usage_clear(State(s): State<Arc<Shared>>) -> Json<Value> {
+pub(super) async fn usage_clear(s: Arc<Shared>) -> Json<Value> {
     invalidate_storage_stats_cache();
     Json(pipeline::usage_plugin::usage_clear(&s).await)
 }
 
-pub(super) async fn router_status(State(s): State<Arc<Shared>>) -> Json<RouterStatus> {
+pub(super) async fn router_status(s: Arc<Shared>) -> Json<RouterStatus> {
     let Some(active) = s.bus.active(Slot::Router) else {
         return Json(RouterStatus::default());
     };
@@ -453,14 +434,11 @@ fn profile_record(p: ZoneProfile) -> ZoneProfileRecord {
     }
 }
 
-pub(super) async fn list_zone_profiles(State(s): State<Arc<Shared>>) -> Json<Vec<ZoneProfile>> {
+pub(super) async fn list_zone_profiles(s: Arc<Shared>) -> Json<Vec<ZoneProfile>> {
     Json(s.config().zone_profiles.iter().map(profile_view).collect())
 }
 
-pub(super) async fn add_zone_profile(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<ZoneProfile>,
-) -> AdminResult<ZoneProfile> {
+pub(super) async fn add_zone_profile(s: Arc<Shared>, req: ZoneProfile) -> AdminResult<ZoneProfile> {
     if !federation::valid_peer_id(&req.id) {
         return Err(bad_req(
             "访问范围规则标识只能包含小写字母、数字、- 与 _（且不能为 local）",
@@ -478,9 +456,9 @@ pub(super) async fn add_zone_profile(
 }
 
 pub(super) async fn update_zone_profile(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-    Json(mut req): Json<ZoneProfile>,
+    s: Arc<Shared>,
+    id: String,
+    mut req: ZoneProfile,
 ) -> AdminResult<ZoneProfile> {
     req.id = id.clone();
     let record = profile_record(req);
@@ -494,10 +472,7 @@ pub(super) async fn update_zone_profile(
     Ok(Json(view))
 }
 
-pub(super) async fn remove_zone_profile(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-) -> AdminResult<Value> {
+pub(super) async fn remove_zone_profile(s: Arc<Shared>, id: String) -> AdminResult<Value> {
     let mut edit = s.begin_config_edit("zone_profile.removed");
     let bound: Vec<String> = edit
         .config
@@ -523,10 +498,7 @@ pub(super) async fn remove_zone_profile(
     Ok(Json(json!({"ok": true})))
 }
 
-pub(super) async fn get_grants(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-) -> Json<Vec<String>> {
+pub(super) async fn get_grants(s: Arc<Shared>, id: String) -> Json<Vec<String>> {
     Json(
         s.config()
             .granted_hosts
@@ -541,24 +513,20 @@ pub(super) struct GrantsReq {
     hosts: Vec<String>,
 }
 
-pub(super) async fn put_grants(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-    Json(req): Json<GrantsReq>,
-) -> AdminResult<Value> {
+pub(super) async fn put_grants(s: Arc<Shared>, id: String, req: GrantsReq) -> AdminResult<Value> {
     let mut edit = s.begin_config_edit("plugin.granted_hosts");
     let hosts = crate::gateway::state::set_granted_hosts(&mut edit.config, &id, &req.hosts)?;
     edit.commit()?;
     Ok(Json(json!({"ok": true, "hosts": hosts})))
 }
 
-pub(super) async fn get_protocol(State(s): State<Arc<Shared>>) -> Json<ProtocolStatus> {
+pub(super) async fn get_protocol(s: Arc<Shared>) -> Json<ProtocolStatus> {
     Json(s.protocol.status(&s).await)
 }
 
 pub(super) async fn put_protocol(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<ProtocolConfig>,
+    s: Arc<Shared>,
+    req: ProtocolConfig,
 ) -> AdminResult<ProtocolStatus> {
     let record = protocol::config_from_api(&req);
     record.validate().map_err(bad_req)?;
@@ -579,16 +547,13 @@ pub(super) fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
     dto
 }
 
-pub(super) async fn get_router(State(s): State<Arc<Shared>>) -> Json<RouterConfigDto> {
+pub(super) async fn get_router(s: Arc<Shared>) -> Json<RouterConfigDto> {
     Json(router_to_dto(
         &crate::gateway::state::effective_router_config(&s),
     ))
 }
 
-pub(super) async fn put_router(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<RouterConfigDto>,
-) -> AdminResult<Value> {
+pub(super) async fn put_router(s: Arc<Shared>, req: RouterConfigDto) -> AdminResult<Value> {
     let router_cfg: RouterConfig = convert_json(&req).map_err(|e| bad_req(e.to_string()))?;
     let active_router = s.bus.active(Slot::Router);
     let mut edit = s.begin_config_edit("router.updated");
@@ -616,15 +581,13 @@ fn web_search_policy_to_dto(cfg: &GatewayConfig) -> WebSearchPolicyDto {
     }
 }
 
-pub(super) async fn get_web_search_policy(
-    State(s): State<Arc<Shared>>,
-) -> Json<WebSearchPolicyDto> {
+pub(super) async fn get_web_search_policy(s: Arc<Shared>) -> Json<WebSearchPolicyDto> {
     Json(web_search_policy_to_dto(&s.config()))
 }
 
 pub(super) async fn put_web_search_policy(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<WebSearchPolicyDto>,
+    s: Arc<Shared>,
+    req: WebSearchPolicyDto,
 ) -> AdminResult<WebSearchPolicyDto> {
     let mut sanitized = BTreeMap::new();
     for (key, mode) in req.per_provider {
@@ -646,7 +609,7 @@ pub(super) async fn put_web_search_policy(
     Ok(Json(updated))
 }
 
-pub(super) async fn get_pipeline(State(s): State<Arc<Shared>>) -> Json<PipelineStatus> {
+pub(super) async fn get_pipeline(s: Arc<Shared>) -> Json<PipelineStatus> {
     Json(s.pipeline.status(&s))
 }
 
@@ -673,8 +636,8 @@ fn ensure_plugin_slot(
 }
 
 pub(super) async fn put_pipeline(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<PipelineConfig>,
+    s: Arc<Shared>,
+    req: PipelineConfig,
 ) -> AdminResult<PipelineStatus> {
     let record = pipeline::api_to_record(&req);
     record.validate().map_err(bad_req)?;
@@ -697,10 +660,7 @@ pub(super) async fn put_pipeline(
     Ok(Json(s.pipeline.status(&s)))
 }
 
-pub(super) async fn flush_observer(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-) -> AdminResult<ObserverFlushResult> {
+pub(super) async fn flush_observer(s: Arc<Shared>, id: String) -> AdminResult<ObserverFlushResult> {
     s.pipeline
         .flush_observer(&id)
         .await
@@ -735,7 +695,7 @@ mod tests {
             "aliases": {}
         }))
         .expect("dto");
-        put_router(State(Arc::clone(&gw.shared)), Json(dto))
+        put_router(Arc::clone(&gw.shared), dto)
             .await
             .expect("put_router");
         let cfg = gw.shared.config();
@@ -756,21 +716,21 @@ mod tests {
 
         assert!(
             put_grants(
-                State(Arc::clone(&gw.shared)),
-                Path("provider-a".into()),
-                Json(GrantsReq {
+                Arc::clone(&gw.shared),
+                "provider-a".into(),
+                GrantsReq {
                     hosts: vec!["*.evil.com".into()]
-                }),
+                },
             )
             .await
             .is_err()
         );
         put_grants(
-            State(Arc::clone(&gw.shared)),
-            Path("provider-a".into()),
-            Json(GrantsReq {
+            Arc::clone(&gw.shared),
+            "provider-a".into(),
+            GrantsReq {
                 hosts: vec!["API.Example.COM".into(), "api.example.com".into()],
-            }),
+            },
         )
         .await
         .expect("valid put_grants");
@@ -805,7 +765,7 @@ mod tests {
         }))
         .expect("dto");
 
-        put_router(State(Arc::clone(&gw.shared)), Json(dto))
+        put_router(Arc::clone(&gw.shared), dto)
             .await
             .expect("put_router");
 

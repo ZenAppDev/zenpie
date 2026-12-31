@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -231,7 +231,7 @@ pub struct RepositorySkills {
     source_id: Option<String>,
     source_label: Option<String>,
     candidates: Vec<String>,
-    blobs_by_candidate: BTreeMap<String, Vec<CandidateBlob>>,
+    blobs_by_candidate: HashMap<String, Vec<CandidateBlob>>,
 }
 
 impl RepositorySkills {
@@ -265,7 +265,7 @@ pub(super) fn parse_plugin_discover(value: Value) -> Result<RepositorySkills, Ho
     if !commit_sha(&payload.commit_sha) {
         return Err(bad("Skills 插件未返回有效的 40 位十六进制提交 SHA"));
     }
-    let mut blobs_by_candidate: BTreeMap<String, Vec<CandidateBlob>> = BTreeMap::new();
+    let mut blobs_by_candidate: HashMap<String, Vec<CandidateBlob>> = HashMap::new();
     for cand in payload.candidates {
         let trimmed = cand.subpath.trim();
         let norm_subpath = if trimmed.is_empty() || trimmed == "." {
@@ -298,7 +298,8 @@ pub(super) fn parse_plugin_discover(value: Value) -> Result<RepositorySkills, Ho
             .collect();
         blobs_by_candidate.insert(norm_subpath, blobs);
     }
-    let candidates: Vec<String> = blobs_by_candidate.keys().cloned().collect();
+    let mut candidates: Vec<String> = blobs_by_candidate.keys().cloned().collect();
+    candidates.sort();
     if candidates.is_empty() {
         return Err(bad("该路径下未找到普通文件 SKILL.md"));
     }
@@ -316,7 +317,7 @@ pub(super) fn parse_plugin_discover(value: Value) -> Result<RepositorySkills, Ho
 #[derive(Debug)]
 pub struct Review {
     pub(super) metadata: Metadata,
-    pub(super) files: BTreeMap<String, Vec<u8>>,
+    pub(super) files: HashMap<String, Vec<u8>>,
     findings: Vec<Finding>,
 }
 
@@ -363,7 +364,9 @@ impl Review {
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &str> {
-        self.files.keys().map(String::as_str)
+        let mut paths: Vec<&str> = self.files.keys().map(String::as_str).collect();
+        paths.sort_unstable();
+        paths.into_iter()
     }
 
     pub fn findings(&self) -> &[Finding] {
@@ -561,7 +564,7 @@ pub(super) async fn review(
         return Err(bad("技能仓库来源或提交 SHA 无效"));
     }
     let mut entries = Vec::new();
-    let mut paths = BTreeSet::new();
+    let mut paths = HashSet::new();
     let mut bytes = 0;
     for blob in blobs {
         let rel = blob.path.as_str();
@@ -625,7 +628,7 @@ pub(super) async fn review(
     while let Some(joined) = set.join_next().await {
         downloaded.push(joined.map_err(|e| bad(format!("下载任务失败：{e}")))??);
     }
-    let mut files = BTreeMap::new();
+    let mut files = HashMap::new();
     let mut findings = Vec::new();
     for (path, bytes, executable) in downloaded {
         if let Ok(text) = std::str::from_utf8(&bytes) {

@@ -5,7 +5,7 @@ mod needs;
 mod plugins;
 mod vendors;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use zenpie_abi::json::Value;
@@ -79,15 +79,15 @@ pub struct Live {
     pub service: InstanceConnectionState,
     /// `None` until the backend has answered once.
     agents: Option<Vec<LiveAgentRow>>,
-    pending: BTreeMap<String, (AgentSyncPolicy, Instant)>,
+    pending: HashMap<String, (AgentSyncPolicy, Instant)>,
     choices: Vec<Choice>,
     callable: Vec<InferenceModelItem>,
     catalog: ProviderModelsResponse,
     router: Value,
     limits: ModelPolicyDto,
-    inflight: BTreeMap<String, InFlightRequest>,
+    inflight: HashMap<String, InFlightRequest>,
     /// Short-lived completed/failed outcome per canonical agent id so terminal poses remain visible briefly.
-    recent_terminal: BTreeMap<String, (RequestPhase, Instant)>,
+    recent_terminal: HashMap<String, (RequestPhase, Instant)>,
     descriptors: Vec<ProviderDescriptorInfo>,
     pools: Vec<PoolStatus>,
     peers: Vec<PeerInfo>,
@@ -102,29 +102,29 @@ pub struct Live {
     /// What the index offers, in its order.
     offered: Vec<CatalogPluginRow>,
     /// Programs found on this machine, by the plugin that would look after them.
-    found: BTreeSet<String>,
+    found: HashSet<String>,
     pub index_loading: bool,
     pub plugins_updating: bool,
-    pub updating_plugins: BTreeSet<String>,
+    pub updating_plugins: HashSet<String>,
     /// SVG marks from locally installed plugins (always take precedence over catalog icons).
-    local_icons: BTreeMap<String, String>,
+    local_icons: HashMap<String, String>,
     /// SVG marks from remote plugin catalogs.
-    catalog_icons: BTreeMap<String, String>,
+    catalog_icons: HashMap<String, String>,
     pub getting: Option<Getting>,
     last_request: u64,
-    asked: BTreeSet<String>,
-    asked_ui: BTreeSet<String>,
-    plugin_uis: BTreeMap<String, PluginUiDescribe>,
-    configured_plugins: BTreeSet<String>,
+    asked: HashSet<String>,
+    asked_ui: HashSet<String>,
+    plugin_uis: HashMap<String, PluginUiDescribe>,
+    configured_plugins: HashSet<String>,
     vendor_order: Vec<VendorId>,
     /// Out of sight, and whether the backend was told already.
-    removing: BTreeMap<Target, bool>,
-    wanted_models: BTreeMap<VendorId, (BTreeSet<String>, Instant)>,
+    removing: HashMap<Target, bool>,
+    wanted_models: HashMap<VendorId, (HashSet<String>, Instant)>,
     /// Which agents use each skill and MCP server.
     rows: Vec<MatrixRow>,
-    wanted_rows: BTreeMap<ExtId, (Assignment, Instant)>,
+    wanted_rows: HashMap<ExtId, (Assignment, Instant)>,
     servers: Vec<McpServerInfo>,
-    tried: BTreeMap<String, Tried>,
+    tried: HashMap<String, Tried>,
     rules: Option<GlobalRulesSnapshot>,
     prefs: DesktopPrefs,
     pub service_version: Option<String>,
@@ -155,7 +155,7 @@ pub struct Live {
 }
 
 /// Something that can be removed, and brought back for a few seconds.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Target {
     Vendor(VendorId),
     Key(VendorId, u64),
@@ -302,7 +302,7 @@ impl Live {
                     self.address_plugin = None;
                 }
                 self.installed = plugins.installed;
-                self.local_icons = plugins.icons;
+                self.local_icons = plugins.icons.into_iter().collect();
             }
             Update::PluginUiLoaded {
                 plugin_id,
@@ -319,10 +319,10 @@ impl Live {
             Update::RemoteCatalog(index) => {
                 self.offered = index.catalog;
                 if !index.icons.is_empty() {
-                    self.catalog_icons = index.icons;
+                    self.catalog_icons = index.icons.into_iter().collect();
                 }
             }
-            Update::CatalogIcons(icons) => self.catalog_icons = icons,
+            Update::CatalogIcons(icons) => self.catalog_icons = icons.into_iter().collect(),
             Update::CatalogSyncing(busy) => self.index_loading = busy,
             Update::SafePluginUpdatesRunning(busy) => self.plugins_updating = busy,
             Update::PluginUpdating {
@@ -577,7 +577,11 @@ impl Live {
                     .as_deref()
                     .is_some_and(|a| canonical_agent_id(a) == id)
             })
-            .max_by_key(|r| r.phase_since_ms)
+            .max_by(|a, b| {
+                a.phase_since_ms
+                    .cmp(&b.phase_since_ms)
+                    .then_with(|| a.request_id.cmp(&b.request_id))
+            })
     }
 
     pub fn busy(&self) -> bool {
@@ -586,7 +590,11 @@ impl Live {
 
     pub fn inflight_requests(&self) -> Vec<&InFlightRequest> {
         let mut items: Vec<&InFlightRequest> = self.inflight.values().collect();
-        zenpie_x::sort::sort_by_key(&mut items, |r| std::cmp::Reverse(r.started_at_ms));
+        zenpie_x::sort::sort_by(&mut items, |a, b| {
+            std::cmp::Reverse(a.started_at_ms)
+                .cmp(&std::cmp::Reverse(b.started_at_ms))
+                .then_with(|| a.request_id.cmp(&b.request_id))
+        });
         items
     }
 

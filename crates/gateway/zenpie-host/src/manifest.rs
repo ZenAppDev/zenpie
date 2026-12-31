@@ -214,7 +214,7 @@ impl Manifest {
             return Err(ManifestError::NoModules);
         }
 
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = std::collections::HashSet::new();
         for module in &self.modules {
             if !seen.insert(module.name.as_str()) {
                 return Err(ManifestError::DuplicateModuleName {

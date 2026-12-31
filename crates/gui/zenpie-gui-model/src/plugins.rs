@@ -3,7 +3,7 @@ mod preview;
 
 pub use preview::*;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::client::AdminClient;
 use crate::i18n::{HostKey, Locale, current_locale, host_f, host_t, host_text};
@@ -326,7 +326,7 @@ impl PluginCenter {
             tokio::join!(self.admin.plugins(), self.admin.plugin_updates());
         let gw_plugins = gw_plugins_res.map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
 
-        let mut updates: BTreeMap<String, PluginUpdateStatus> = BTreeMap::new();
+        let mut updates: HashMap<String, PluginUpdateStatus> = HashMap::new();
         for st in gw_updates_res.unwrap_or_default() {
             updates.insert(st.id().to_string(), st);
         }

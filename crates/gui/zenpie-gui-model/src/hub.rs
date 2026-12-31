@@ -1,7 +1,7 @@
 mod mcp_oauth;
 mod provider_router;
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt;
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -203,8 +203,8 @@ pub enum Response {
     SkillsPage(Option<SearchPage>),
     SkillsCandidates(RepositorySkillsDto),
     SkillsReview(SkillReviewDto),
-    SkillsWarnings(BTreeMap<String, Vec<String>>),
-    SkillsSummaries(BTreeMap<String, String>),
+    SkillsWarnings(HashMap<String, Vec<String>>),
+    SkillsSummaries(HashMap<String, String>),
     Added(String),
 }
 
@@ -775,7 +775,7 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
                 skills,
             })
             .await
-            .map(Response::SkillsWarnings)
+            .map(|m| Response::SkillsWarnings(m.into_iter().collect()))
             .map_err(|e| e.to_string()),
         Request::SkillsSummaries {
             discovery_id,
@@ -786,7 +786,7 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
                 paths,
             })
             .await
-            .map(Response::SkillsSummaries)
+            .map(|m| Response::SkillsSummaries(m.into_iter().collect()))
             .map_err(|e| e.to_string()),
     };
     let added = match &result {

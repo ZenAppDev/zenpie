@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use wasmi::{ExternType, Module, ValType};
 use zenpie_abi::core::{
@@ -221,7 +221,7 @@ pub fn validate_module(
             manifest: manifest.abi_version.clone(),
         });
     }
-    let declared: BTreeSet<&str> = section.worlds.iter().map(String::as_str).collect();
+    let declared: HashSet<&str> = section.worlds.iter().map(String::as_str).collect();
     let required = required_worlds(manifest);
     for (slot, world) in &required {
         if !declared.contains(world.name) {

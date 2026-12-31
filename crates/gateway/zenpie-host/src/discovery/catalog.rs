@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -535,7 +535,7 @@ pub fn check_update_with_enabled_sources(
     if latest <= cur {
         return UpdateStatus::UpToDate { id, installed };
     }
-    let cur_slots: BTreeSet<(String, String)> = manifest
+    let cur_slots: HashSet<(String, String)> = manifest
         .modules
         .iter()
         .map(|m| {
@@ -545,7 +545,7 @@ pub fn check_update_with_enabled_sources(
             )
         })
         .collect();
-    let new_slots: BTreeSet<(String, String)> = entry
+    let new_slots: HashSet<(String, String)> = entry
         .slots
         .iter()
         .map(|s| (s.slot.clone(), s.cardinality.clone()))

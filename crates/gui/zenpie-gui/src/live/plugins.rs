@@ -247,8 +247,13 @@ impl Live {
                     .any(|p| p.entry.id == id && p.entry.slots.iter().any(|s| s.slot == "agent"))
         };
         for map in [&self.local_icons, &self.catalog_icons] {
-            for (id, svg) in map {
-                if is_agent(id) && zenpie_gui_model::matrix::canonical_agent_id(id) == target {
+            let mut ids: Vec<&String> = map.keys().collect();
+            zenpie_x::sort::sort_by(&mut ids, |a, b| a.cmp(b));
+            for id in ids {
+                if is_agent(id)
+                    && zenpie_gui_model::matrix::canonical_agent_id(id) == target
+                    && let Some(svg) = map.get(id)
+                {
                     return Some(svg.as_str());
                 }
             }
@@ -435,14 +440,21 @@ impl Live {
             }
             (!words.is_empty()).then_some(words)
         };
-        for (id, svg) in &self.local_icons {
-            if let Some(words) = collect_words(id) {
+        let mut local_ids: Vec<&String> = self.local_icons.keys().collect();
+        zenpie_x::sort::sort_by(&mut local_ids, |a, b| a.cmp(b));
+        for id in local_ids {
+            if let Some(words) = collect_words(id)
+                && let Some(svg) = self.local_icons.get(id)
+            {
                 out.push((words, svg.as_str()));
             }
         }
-        for (id, svg) in &self.catalog_icons {
+        let mut catalog_ids: Vec<&String> = self.catalog_icons.keys().collect();
+        zenpie_x::sort::sort_by(&mut catalog_ids, |a, b| a.cmp(b));
+        for id in catalog_ids {
             if !self.local_icons.contains_key(id)
                 && let Some(words) = collect_words(id)
+                && let Some(svg) = self.catalog_icons.get(id)
             {
                 out.push((words, svg.as_str()));
             }

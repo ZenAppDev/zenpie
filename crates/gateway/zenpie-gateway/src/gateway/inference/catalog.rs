@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -231,9 +231,9 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
     let router_cfg = crate::gateway::state::effective_router_config(s);
     let peer_catalogs = s.peers.catalogs();
 
-    let mut provider_labels: BTreeMap<(&str, &str), &str> = BTreeMap::new();
-    let mut provider_only_labels: BTreeMap<&str, &str> = BTreeMap::new();
-    let mut provider_only_plugins: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut provider_labels: HashMap<(&str, &str), &str> = HashMap::new();
+    let mut provider_only_labels: HashMap<&str, &str> = HashMap::new();
+    let mut provider_only_plugins: HashMap<&str, &str> = HashMap::new();
     let mut pm_by_key: std::collections::HashMap<(&str, &str), &zenpie_api::ProviderModelsEntry> =
         std::collections::HashMap::with_capacity(pm_snap.providers.len());
     let disabled_routes: std::collections::HashSet<&str> = router_cfg
@@ -242,9 +242,9 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
         .filter(|r| !r.enabled)
         .map(|r| r.name.as_str())
         .collect();
-    let mut model_meta: BTreeMap<(&str, &str, &str), &ProviderModelItem> = BTreeMap::new();
-    let mut model_id_index: BTreeMap<&str, Vec<(&str, &str, &str, &ProviderModelItem)>> =
-        BTreeMap::new();
+    let mut model_meta: HashMap<(&str, &str, &str), &ProviderModelItem> = HashMap::new();
+    let mut model_id_index: HashMap<&str, Vec<(&str, &str, &str, &ProviderModelItem)>> =
+        HashMap::new();
     for entry in &pm_snap.providers {
         pm_by_key.insert((&entry.plugin_id, &entry.provider_id), entry);
         if entry.status == ProviderModelFetchStatus::Unconfigured {
@@ -270,7 +270,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
     }
 
     let mut out = Vec::new();
-    let mut seen_ids = BTreeSet::new();
+    let mut seen_ids = HashSet::new();
 
     if let Ok(Value::Array(items)) =
         ask_router(s, json!({"op": "list-models", "agent": agent})).await
@@ -641,7 +641,7 @@ fn build_federation_mcp_catalog(
     cfg: &GatewayConfig,
     entries: Vec<CatalogEntry>,
 ) -> (Vec<FederationMcpTool>, Vec<FederationMcpService>) {
-    let mut server_meta: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    let mut server_meta: HashMap<String, (String, Option<String>)> = HashMap::new();
     if let Some(mcp_pid) = crate::gateway::mcp_servers::find_mcp_plugin_id_readonly(s, cfg) {
         let settings = cfg.settings(&mcp_pid, crate::gateway::mcp_servers::MODULE);
         for item in settings
@@ -673,7 +673,7 @@ fn build_federation_mcp_catalog(
     let mut plugin_ids = s.active_slot_plugin_ids(zenpie_host::Slot::Tools);
     plugin_ids.sort();
     plugin_ids.dedup();
-    let plugin_labels: BTreeMap<String, String> = s
+    let plugin_labels: HashMap<String, String> = s
         .plugin_display_meta_map(&plugin_ids)
         .into_iter()
         .map(|(id, (name, _))| {
@@ -684,7 +684,7 @@ fn build_federation_mcp_catalog(
 
     let mut local_tools = Vec::new();
     let mut services: Vec<FederationMcpService> = Vec::new();
-    let mut svc_index: BTreeMap<String, usize> = BTreeMap::new();
+    let mut svc_index: HashMap<String, usize> = HashMap::new();
 
     for e in entries
         .into_iter()
@@ -1204,7 +1204,7 @@ pub(crate) async fn detailed_models_for_admin(
         }
     };
     let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
     for m in local_models(s, &caller, agent).await {
         let (_, translated) = proto_reach(
             &m.protocols,

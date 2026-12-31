@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -98,8 +98,8 @@ fn clean_traffic_model(raw: Option<&str>) -> Option<String> {
 fn collect_traffic_agents(
     traces: &[RequestTrace],
     in_flight: &[InFlightRequest],
-) -> BTreeMap<String, Option<String>> {
-    let mut seen = BTreeMap::new();
+) -> HashMap<String, Option<String>> {
+    let mut seen = HashMap::new();
     let mut record = |agent: Option<&str>, model: Option<String>| {
         let Some(raw) = agent.filter(|s| is_meaningful_agent_slug(s)) else {
             return;
@@ -204,7 +204,7 @@ fn build_agent_items(
     api_agents: &[AgentRowDto],
     router: Option<&RouterConfigDto>,
     model_policy: Option<&ModelPolicyDto>,
-    traffic_agents: &BTreeMap<String, Option<String>>,
+    traffic_agents: &HashMap<String, Option<String>>,
     locale: Locale,
 ) -> Vec<TrayAgentItem> {
     let default_route = router
@@ -216,7 +216,7 @@ fn build_agent_items(
         .unwrap_or_else(|| tray_text(locale, TrayKey::SnapshotDefaultModel).into());
     let global_cap = model_policy.and_then(|mp| mp.global_max_context_tokens);
     let mut rows = Vec::new();
-    let mut included = BTreeSet::new();
+    let mut included = HashSet::new();
 
     for dto in api_agents {
         let agent_id = canonical_agent_key(&dto.plugin_id);
@@ -254,12 +254,15 @@ fn build_agent_items(
         ));
     }
 
-    for (agent_id, traffic_model) in traffic_agents {
+    let mut traffic_ids: Vec<&String> = traffic_agents.keys().collect();
+    zenpie_x::sort::sort_by(&mut traffic_ids, |a, b| a.cmp(b));
+    for agent_id in traffic_ids {
         if agent_id.is_empty() || !included.insert(agent_id.clone()) {
             continue;
         }
         let plugin_id = format!("agent-{agent_id}");
         let name = resolve_agent_label(agent_id);
+        let traffic_model = traffic_agents.get(agent_id).cloned().flatten();
         rows.push(make_agent_row(
             AgentRowMeta {
                 default_route: &default_route,
@@ -271,7 +274,7 @@ fn build_agent_items(
                 icon_svg: None,
                 model_support: AgentModelSupport::Sync,
                 policy_model: None,
-                traffic_model: traffic_model.clone(),
+                traffic_model,
                 synced: true,
                 mode_label: tray_text(locale, TrayKey::SnapshotTrafficConnected).into(),
             },

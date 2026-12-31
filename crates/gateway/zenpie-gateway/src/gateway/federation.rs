@@ -4,9 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::gateway::Json;
-use axum::Router;
-use axum::extract::{Path as UrlPath, State};
-use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use zenpie_api::{
     AddPeerRequest, FederationCatalog, NetworkZone, PeerHealth, PeerInfo, UpdatePeerRequest,
@@ -16,7 +13,8 @@ use zenpie_core::config::{GatewayConfig, PeerRecord, validate_peer_url};
 use zenpie_core::crypto::generate_secret;
 use zenpie_x::json::{Value, json};
 
-use super::admin::AdminError;
+use super::admin::rpc::{DispatchMatch, RpcRequest, try_dispatch};
+use super::admin::{AdminError, ok_admin};
 use super::{GatewayError, Shared};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -846,38 +844,42 @@ pub(crate) async fn peer_probe_loop(shared: Arc<Shared>) {
 
 type R<T> = Result<Json<T>, AdminError>;
 
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(paths::PEERS, get(list_peers).post(add_peer))
-        .route(
-            "/api/v1/peers/{id}",
-            axum::routing::put(update_peer).delete(remove_peer),
-        )
-        .route("/api/v1/peers/{id}/probe", post(probe_peer))
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match (method, segs) {
+        ("GET", ["peers"]) => ok_admin(list_peers(req.shared()).await),
+        ("POST", ["peers"]) => ok_admin(add_peer(req.shared(), try_dispatch!(req.json())).await),
+        (_, ["peers"]) => DispatchMatch::MethodNotAllowed,
+        ("PUT", ["peers", id]) => {
+            ok_admin(update_peer(req.shared(), (*id).to_string(), try_dispatch!(req.json())).await)
+        }
+        ("DELETE", ["peers", id]) => ok_admin(remove_peer(req.shared(), (*id).to_string()).await),
+        (_, ["peers", _]) => DispatchMatch::MethodNotAllowed,
+        ("POST", ["peers", id, "probe"]) => {
+            ok_admin(probe_peer(req.shared(), (*id).to_string()).await)
+        }
+        (_, ["peers", _, "probe"]) => DispatchMatch::MethodNotAllowed,
+        _ => DispatchMatch::NotFound,
+    }
 }
 
-async fn list_peers(State(s): State<Arc<Shared>>) -> R<Vec<PeerInfo>> {
+async fn list_peers(s: Arc<Shared>) -> R<Vec<PeerInfo>> {
     Ok(Json(s.list_peers()))
 }
 
-async fn add_peer(State(s): State<Arc<Shared>>, Json(req): Json<AddPeerRequest>) -> R<PeerInfo> {
+async fn add_peer(s: Arc<Shared>, req: AddPeerRequest) -> R<PeerInfo> {
     Ok(Json(s.add_peer(req).await?))
 }
 
-async fn update_peer(
-    State(s): State<Arc<Shared>>,
-    UrlPath(id): UrlPath<String>,
-    Json(req): Json<UpdatePeerRequest>,
-) -> R<PeerInfo> {
+async fn update_peer(s: Arc<Shared>, id: String, req: UpdatePeerRequest) -> R<PeerInfo> {
     Ok(Json(s.update_peer(&id, req).await?))
 }
 
-async fn remove_peer(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+async fn remove_peer(s: Arc<Shared>, id: String) -> R<Value> {
     s.remove_peer(&id)?;
     Ok(Json(json!({"ok": true})))
 }
 
-async fn probe_peer(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<PeerInfo> {
+async fn probe_peer(s: Arc<Shared>, id: String) -> R<PeerInfo> {
     Ok(Json(s.probe_peer(&id).await?))
 }
 

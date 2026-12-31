@@ -11,10 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::gateway::Json;
-use axum::Router;
-use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::post;
 use zenpie_api::{
     McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse, McpOAuthFinishRequest,
     McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo,
@@ -30,6 +27,7 @@ use super::{
     MODULE, invalid, invoke_mcp_ui_action, map_action_err, map_plan_rejection, pool_snapshot_lists,
     resolve_mcp_plugin_id,
 };
+use crate::gateway::admin::rpc::{DispatchMatch, RpcRequest, RpcResult, finish_admin};
 use crate::gateway::admin::{AdminError, AdminResult, redact_quota_message};
 use crate::gateway::state::lock;
 use crate::gateway::{GatewayError, Shared};
@@ -129,14 +127,37 @@ pub(super) fn normalize_server_url(raw: &str) -> String {
     trimmed.to_string()
 }
 
-pub(super) fn routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(
-            "/api/v1/mcp/servers/{id}/oauth/authorize",
-            post(oauth_authorize),
-        )
-        .route("/api/v1/mcp/servers/{id}/oauth/finish", post(oauth_finish))
-        .route("/api/v1/mcp/servers/{id}/oauth/logout", post(oauth_logout))
+#[inline(never)]
+pub(super) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match segs {
+        ["mcp", "servers", id, "oauth", "authorize"] => match method {
+            "POST" => DispatchMatch::Handled(oauth_authorize(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["mcp", "servers", id, "oauth", "finish"] => match method {
+            "POST" => DispatchMatch::Handled(oauth_finish(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["mcp", "servers", id, "oauth", "logout"] => match method {
+            "POST" => DispatchMatch::Handled(oauth_logout(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        _ => DispatchMatch::NotFound,
+    }
+}
+
+async fn oauth_authorize(id: &str, req: &RpcRequest) -> RpcResult {
+    let body: McpOAuthAuthorizeRequest = req.json()?;
+    finish_admin(oauth_authorize_impl(req.shared(), id.to_string(), body).await)
+}
+
+async fn oauth_finish(id: &str, req: &RpcRequest) -> RpcResult {
+    let body: McpOAuthFinishRequest = req.json()?;
+    finish_admin(oauth_finish_impl(req.shared(), id.to_string(), body).await)
+}
+
+async fn oauth_logout(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(oauth_logout_impl(req.shared(), id.to_string()).await)
 }
 
 pub(crate) fn now_unix_secs(s: &Shared) -> u64 {
@@ -502,10 +523,10 @@ fn hydrate_server_info(
         .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{server_id}`")))
 }
 
-async fn oauth_authorize(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-    Json(req): Json<McpOAuthAuthorizeRequest>,
+async fn oauth_authorize_impl(
+    s: Arc<Shared>,
+    id: String,
+    req: McpOAuthAuthorizeRequest,
 ) -> AdminResult<McpOAuthAuthorizeResponse> {
     let plugin_id = resolve_mcp_plugin_id(&s, None)?;
     let redirect_uri = validate_loopback_redirect_uri(&req.redirect_uri)?;
@@ -645,10 +666,10 @@ async fn oauth_authorize(
     }
 }
 
-async fn oauth_finish(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-    Json(req): Json<McpOAuthFinishRequest>,
+async fn oauth_finish_impl(
+    s: Arc<Shared>,
+    id: String,
+    req: McpOAuthFinishRequest,
 ) -> AdminResult<McpOAuthFinishResponse> {
     let plugin_id = resolve_mcp_plugin_id(&s, None)?;
     let auth_id = req.auth_id.trim();
@@ -817,10 +838,7 @@ async fn oauth_finish(
     }
 }
 
-async fn oauth_logout(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-) -> AdminResult<McpOAuthLogoutResponse> {
+async fn oauth_logout_impl(s: Arc<Shared>, id: String) -> AdminResult<McpOAuthLogoutResponse> {
     let plugin_id = resolve_mcp_plugin_id(&s, None)?;
     let lock_arc = server_refresh_lock(&s, &plugin_id, &id);
     let _guard = lock_arc.lock().await;

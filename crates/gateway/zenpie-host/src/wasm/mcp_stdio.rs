@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
 #[cfg(windows)]
@@ -146,7 +146,7 @@ impl StdioRequest {
             "stdio args 数量、长度或字符无效",
         )?;
         check(self.env.len() <= MAX_ENV, "stdio env 数量超过上限")?;
-        let mut seen = BTreeSet::new();
+        let mut seen = HashSet::new();
         for (name, value) in &self.env {
             check(
                 valid_env_name(name) && value.len() <= MAX_TEXT_BYTES && !value.contains('\0'),
@@ -535,12 +535,12 @@ impl LiveSession {
 type SessionSlot = Arc<tokio::sync::Mutex<Option<LiveSession>>>;
 
 struct StdioPool {
-    slots: Mutex<BTreeMap<String, SessionSlot>>,
+    slots: Mutex<HashMap<String, SessionSlot>>,
     reaper_running: AtomicBool,
 }
 
 static STDIO_POOL: LazyLock<StdioPool> = LazyLock::new(|| StdioPool {
-    slots: Mutex::new(BTreeMap::new()),
+    slots: Mutex::new(HashMap::new()),
     reaper_running: AtomicBool::new(false),
 });
 

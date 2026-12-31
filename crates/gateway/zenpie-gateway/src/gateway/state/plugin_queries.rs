@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use zenpie_api::PluginState;
 use zenpie_host::Slot;
@@ -64,7 +64,7 @@ impl Shared {
     }
 
     pub(crate) fn enabled_slot_plugin_ids(&self, slot: Slot) -> BTreeSet<String> {
-        let active: BTreeSet<String> = self.config().active_plugins.iter().cloned().collect();
+        let active: HashSet<String> = self.config().active_plugins.iter().cloned().collect();
         lock(&self.plugins)
             .iter()
             .filter(|(id, rec)| rec.has_slot(slot) && active.contains(*id))
@@ -106,9 +106,9 @@ impl Shared {
     pub(crate) fn plugin_display_meta_map(
         &self,
         plugin_ids: &[String],
-    ) -> BTreeMap<String, (String, String)> {
+    ) -> HashMap<String, (String, String)> {
         let map = lock(&self.plugins);
-        let mut out = BTreeMap::new();
+        let mut out = HashMap::new();
         for id in plugin_ids {
             if let Some(rec) = map.get(id)
                 && let Some(m) = rec.effective_manifest()

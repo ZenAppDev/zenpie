@@ -2,7 +2,7 @@ mod keypool;
 mod local_probe;
 mod storage;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -147,7 +147,7 @@ pub trait SettingsProvider: Send + Sync + 'static {
 
 #[derive(Debug, Default)]
 pub struct MemorySettings {
-    values: Mutex<BTreeMap<(String, String), Value>>,
+    values: Mutex<HashMap<(String, String), Value>>,
 }
 
 impl MemorySettings {

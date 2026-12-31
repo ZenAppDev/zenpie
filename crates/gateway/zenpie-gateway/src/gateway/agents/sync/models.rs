@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use zenpie_api::agent_sync::{
     cap_model_limits, collect_known_pure_passthrough_ids, evaluate_router_models,
@@ -29,7 +29,7 @@ fn non_empty<'a>(s: &'a str, fb: &'a str) -> &'a str {
     if s.trim().is_empty() { fb } else { s }
 }
 
-fn push_uniq(seen: &mut BTreeSet<String>, out: &mut Vec<String>, raw: &str) {
+fn push_uniq(seen: &mut HashSet<String>, out: &mut Vec<String>, raw: &str) {
     let t = raw.trim();
     if !t.is_empty() && !seen.contains(t) {
         seen.insert(t.to_string());
@@ -106,12 +106,12 @@ pub fn merge_gateway_models(
     live_models: &[String],
     router_settings: Option<&Value>,
 ) -> Vec<String> {
-    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    let (mut seen, mut out) = (HashSet::new(), Vec::new());
     let pt = collect_known_pure_passthrough_ids(router_settings, None);
     let def_route = router_settings
         .and_then(|s| sfield(s, "default_route"))
         .filter(|s| !pt.contains(*s));
-    let (mut rnames, mut redundant, mut fallback) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
+    let (mut rnames, mut redundant, mut fallback) = (HashSet::new(), HashSet::new(), Vec::new());
     if let Some(obj) = router_settings.and_then(Value::as_object) {
         for name in routes_of(router_settings).filter_map(|r| sfield(r, "name")) {
             rnames.insert(name);
@@ -168,7 +168,7 @@ fn direct_provider_models(
     keypools: Option<&[PoolStatus]>,
     active_plugins: Option<&BTreeSet<String>>,
 ) -> Vec<String> {
-    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    let (mut seen, mut out) = (HashSet::new(), Vec::new());
     for e in pm
         .providers
         .iter()
@@ -306,12 +306,12 @@ pub fn build_agent_model_details(
         .map(|r| collect_inactive_route_ids(r, provider_models, None, None))
         .unwrap_or_default();
     let has_cat = provider_models.is_some_and(|pm| !pm.providers.is_empty());
-    let live_map: BTreeMap<&str, &InferenceModelItem> =
+    let live_map: HashMap<&str, &InferenceModelItem> =
         live_items.iter().map(|i| (i.id.as_str(), i)).collect();
 
-    let mut p_labels: BTreeMap<&str, &str> = BTreeMap::new();
-    let mut pm_pair: BTreeMap<(&str, &str), CatRef<'_>> = BTreeMap::new();
-    let mut pm_bare: BTreeMap<&str, Vec<CatRef<'_>>> = BTreeMap::new();
+    let mut p_labels: HashMap<&str, &str> = HashMap::new();
+    let mut pm_pair: HashMap<(&str, &str), CatRef<'_>> = HashMap::new();
+    let mut pm_bare: HashMap<&str, Vec<CatRef<'_>>> = HashMap::new();
     for e in provider_models
         .into_iter()
         .flat_map(|pm| &pm.providers)
@@ -331,8 +331,8 @@ pub fn build_agent_model_details(
         }
     }
 
-    let mut r_cands: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
-    let mut r_ovrs: BTreeMap<&str, RouteOverride> = BTreeMap::new();
+    let mut r_cands: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
+    let mut r_ovrs: HashMap<&str, RouteOverride> = HashMap::new();
     for r in routes_of(router_settings) {
         let Some(name) = sfield(r, "name") else {
             continue;

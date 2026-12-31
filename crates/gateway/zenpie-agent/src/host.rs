@@ -1,7 +1,7 @@
 mod discovery_ops;
 mod lifecycle;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
@@ -179,9 +179,9 @@ pub struct LocalHost {
     pub(super) executor: SyncExecutor,
     pub(super) ledger: Arc<Mutex<TrustLedger>>,
     pub(super) active: Mutex<BTreeSet<String>>,
-    pub(super) records: Mutex<BTreeMap<String, Record>>,
-    pub(super) agent_probe_paths: Mutex<BTreeMap<String, Vec<String>>>,
-    pub(super) agent_detections: Mutex<BTreeMap<String, (bool, Option<String>)>>,
+    pub(super) records: Mutex<HashMap<String, Record>>,
+    pub(super) agent_probe_paths: Mutex<HashMap<String, Vec<String>>>,
+    pub(super) agent_detections: Mutex<HashMap<String, (bool, Option<String>)>>,
     pub(super) refresh_lock: tokio::sync::Mutex<()>,
     pub(super) settings: Arc<LocalSettings>,
     pub(super) plugin_transport: Arc<ReqwestTransport>,
@@ -190,7 +190,7 @@ pub struct LocalHost {
     pub(super) settings_io_lock: Mutex<()>,
     pub(super) sync_state: Mutex<AgentSyncStateFile>,
     pub(super) http: RwLock<zenpie_x::http::Client>,
-    pub(super) staged: Mutex<BTreeMap<String, Staged>>,
+    pub(super) staged: Mutex<HashMap<String, Staged>>,
     pub(super) host_policy: HostPolicy,
 }
 
@@ -198,7 +198,11 @@ impl fmt::Debug for LocalHost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalHost")
             .field("data_dir", &self.data_dir)
-            .field("plugins", &lock(&self.records).keys().collect::<Vec<_>>())
+            .field("plugins", &{
+                let mut ids: Vec<String> = lock(&self.records).keys().cloned().collect();
+                ids.sort();
+                ids
+            })
             .finish_non_exhaustive()
     }
 }
@@ -264,7 +268,10 @@ impl LocalHost {
             agents,
         };
         let host_policy = HostPolicy::default();
-        let staged = discovery::load_valid_staged(&dirs.state, &host_policy);
+        let staged: HashMap<String, Staged> =
+            discovery::load_valid_staged(&dirs.state, &host_policy)
+                .into_iter()
+                .collect();
         let net_cfg = zenpie_x::proxy::load_network_config(&dirs).ok();
         let http_policy = HttpPolicy::default();
         let plugin_net = zenpie_core::net::NetConfig {
@@ -297,9 +304,9 @@ impl LocalHost {
             loader,
             ledger,
             active: Mutex::new(active),
-            records: Mutex::new(BTreeMap::new()),
-            agent_probe_paths: Mutex::new(BTreeMap::new()),
-            agent_detections: Mutex::new(BTreeMap::new()),
+            records: Mutex::new(HashMap::new()),
+            agent_probe_paths: Mutex::new(HashMap::new()),
+            agent_detections: Mutex::new(HashMap::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
             settings,
             saved_settings: Mutex::new(saved),
@@ -669,12 +676,17 @@ impl LocalHost {
         }
         {
             let records = lock(&self.records);
-            if let Some(id) = records.iter().find_map(|(id, r)| {
-                r.candidate
-                    .as_ref()
-                    .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Skills))
-                    .then(|| id.clone())
-            }) {
+            if let Some(id) = records
+                .iter()
+                .filter(|(_, r)| {
+                    r.candidate
+                        .as_ref()
+                        .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Skills))
+                })
+                .map(|(id, _)| id)
+                .min()
+                .cloned()
+            {
                 return Some(id);
             }
         }
@@ -748,7 +760,7 @@ impl LocalHost {
                     .chain(scan.incompatible.into_iter().map(|(p, _)| p.manifest))
                     .collect()
             } else {
-                records
+                let mut manifests: Vec<Manifest> = records
                     .values()
                     .filter_map(|r| {
                         r.candidate
@@ -756,7 +768,9 @@ impl LocalHost {
                             .map(|c| c.manifest.clone())
                             .or_else(|| r.rejected_manifest.clone())
                     })
-                    .collect()
+                    .collect();
+                zenpie_x::sort::sort_by(&mut manifests, |a, b| a.id.cmp(&b.id));
+                manifests
             }
         };
 
@@ -877,12 +891,17 @@ impl LocalHost {
     }
 
     pub fn active_skills_plugin(&self) -> Option<String> {
-        lock(&self.records).iter().find_map(|(id, r)| {
-            let c = r.candidate.as_ref()?;
-            (r.state == LocalState::Active
-                && c.manifest.modules.iter().any(|m| m.slot == Slot::Skills))
-            .then(|| id.clone())
-        })
+        lock(&self.records)
+            .iter()
+            .filter(|(_, r)| {
+                r.state == LocalState::Active
+                    && r.candidate
+                        .as_ref()
+                        .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Skills))
+            })
+            .map(|(id, _)| id)
+            .min()
+            .cloned()
     }
 
     pub fn skills_hub(&self) -> Option<String> {

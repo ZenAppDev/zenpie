@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -63,8 +63,8 @@ pub(crate) struct ProviderQuotaCache {
     ttl_secs: u64,
     configured: Mutex<Option<CachedQuota>>,
     all: Mutex<Option<CachedQuota>>,
-    remotes: Mutex<BTreeMap<String, CachedRemoteQuota>>,
-    backoffs: Mutex<BTreeMap<QuotaProviderKey, QuotaBackoff>>,
+    remotes: Mutex<HashMap<String, CachedRemoteQuota>>,
+    backoffs: Mutex<HashMap<QuotaProviderKey, QuotaBackoff>>,
     last_accessed_secs: AtomicU64,
     generation: AtomicU64,
     remote_generation: AtomicU64,
@@ -86,8 +86,8 @@ impl ProviderQuotaCache {
             ttl_secs,
             configured: Mutex::new(None),
             all: Mutex::new(None),
-            remotes: Mutex::new(BTreeMap::new()),
-            backoffs: Mutex::new(BTreeMap::new()),
+            remotes: Mutex::new(HashMap::new()),
+            backoffs: Mutex::new(HashMap::new()),
             last_accessed_secs: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             remote_generation: AtomicU64::new(0),

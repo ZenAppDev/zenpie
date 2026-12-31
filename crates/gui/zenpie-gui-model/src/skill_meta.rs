@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, RwLock};
 
 pub use zenpie_api::{SkillOriginKind, SkillOriginMeta};
@@ -15,14 +15,14 @@ pub fn friendly_tool_label(raw: &str) -> String {
     }
 }
 
-static SKILL_META_CACHE: LazyLock<RwLock<BTreeMap<String, SkillOriginMeta>>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+static SKILL_META_CACHE: LazyLock<RwLock<HashMap<String, SkillOriginMeta>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 
 pub fn sync_from_api_map(entries: BTreeMap<String, SkillOriginMeta>) {
     let mut cache = SKILL_META_CACHE
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *cache = entries;
+    *cache = entries.into_iter().collect();
 }
 
 pub fn cached_skill_meta(_plugin_id: &str, skill_id: &str) -> SkillOriginMeta {

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, RwLock};
 
 use zenpie_agent::{LocalHost, LocalState};
@@ -10,7 +10,7 @@ use zenpie_x::json::{Value, json};
 #[derive(Default)]
 struct GlobalAgentLabelState {
     registry: AgentLabelRegistry,
-    queried_wasm_plugins: BTreeMap<String, Option<String>>,
+    queried_wasm_plugins: HashMap<String, Option<String>>,
 }
 
 static GLOBAL_AGENT_LABELS: LazyLock<RwLock<GlobalAgentLabelState>> =
@@ -95,8 +95,8 @@ pub(crate) async fn refresh_from_local_host_async(host: &LocalHost) {
         .into_iter()
         .filter(|p| p.slots.iter().any(|s| s == "agent"))
         .collect();
-    let installed_ids: BTreeSet<String> = installed_agents.iter().map(|p| p.id.clone()).collect();
-    let active_wasm_ids: BTreeSet<String> = installed_agents
+    let installed_ids: HashSet<String> = installed_agents.iter().map(|p| p.id.clone()).collect();
+    let active_wasm_ids: HashSet<String> = installed_agents
         .iter()
         .filter(|p| p.state == LocalState::Active && p.kind == "wasm")
         .map(|p| p.id.clone())

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{PluginState, ProviderDescriptorInfo, WorkspaceBootstrapDto, WorkspaceMonitorDto};
@@ -20,12 +20,12 @@ struct BootstrapMetaTargets {
 fn apply_bootstrap_sync(
     dto: WorkspaceBootstrapDto,
     tx: &UnboundedSender<Update>,
-) -> (u64, String, bool, BTreeSet<String>, BootstrapMetaTargets) {
+) -> (u64, String, bool, HashSet<String>, BootstrapMetaTargets) {
     let revision = dto.status.revision;
     let version = dto.status.version.clone();
     let safe_mode = dto.status.safe_mode;
     let active_gateway_skills = has_active_gateway_skills_plugin(&dto.plugins);
-    let active_ids: BTreeSet<String> = dto
+    let active_ids: HashSet<String> = dto
         .inflight
         .iter()
         .filter(|f| !f.phase.is_terminal() && !f.request_id.trim().is_empty())
@@ -244,7 +244,7 @@ pub(crate) async fn apply_bootstrap_dto(
     admin: &AdminClient,
     dto: WorkspaceBootstrapDto,
     tx: &UnboundedSender<Update>,
-) -> (u64, String, bool, BTreeSet<String>) {
+) -> (u64, String, bool, HashSet<String>) {
     let (revision, version, safe_mode, active_ids, targets) = apply_bootstrap_sync(dto, tx);
     fetch_bootstrap_curated_meta(admin, targets, tx).await;
     (revision, version, safe_mode, active_ids)
@@ -253,8 +253,8 @@ pub(crate) async fn apply_bootstrap_dto(
 pub(crate) fn apply_monitor_dto(
     dto: WorkspaceMonitorDto,
     tx: &UnboundedSender<Update>,
-) -> BTreeSet<String> {
-    let active_ids: BTreeSet<String> = dto
+) -> HashSet<String> {
+    let active_ids: HashSet<String> = dto
         .inflight
         .iter()
         .filter(|f| !f.phase.is_terminal() && !f.request_id.trim().is_empty())

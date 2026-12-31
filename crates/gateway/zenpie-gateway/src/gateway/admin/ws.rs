@@ -1,16 +1,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::extract::{Request as AxumRequest, State};
-use axum::http::header::{CONNECTION, CONTENT_TYPE, UPGRADE};
-use axum::http::{HeaderValue, Method, Request, StatusCode, Uri};
+use axum::http::header::{CONNECTION, UPGRADE};
+use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use hyper_util::rt::TokioIo;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Semaphore, mpsc};
-use tower::ServiceExt;
 use zenpie_api::{
     ADMIN_PROTOCOL_VERSION, ApiError, Event, WS_MAX_FRAME_BYTES, WS_SUBPROTOCOL, WsClientFrame,
     WsServerFrame, decode_ws_client_frame, encode_ws_server_frame,
@@ -29,7 +27,6 @@ const OUT_CHANNEL_CAP: usize = 256;
 #[derive(Clone)]
 pub(super) struct WsState {
     pub(super) shared: Arc<Shared>,
-    pub(super) rpc_router: Router,
 }
 
 pub(super) async fn upgrade(
@@ -236,12 +233,12 @@ async fn handle_socket(
                         }
                         continue;
                     };
-                    let router = state.rpc_router.clone();
+                    let shared = Arc::clone(&state.shared);
                     let tx = out_tx.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
                         let msg =
-                            dispatch_ws_rpc(router, id, http_method, uri, body, peer_locality)
+                            dispatch_ws_rpc(shared, id, http_method, uri, body, peer_locality)
                                 .await;
                         let _ = tx.send(msg).await;
                     });
@@ -260,45 +257,42 @@ async fn handle_socket(
 }
 
 pub(super) async fn dispatch_ws_rpc(
-    router: Router,
+    shared: Arc<Shared>,
     id: u64,
     http_method: Method,
     uri: Uri,
     body: Vec<u8>,
     peer_locality: PeerLocality,
 ) -> WsMessage {
-    let mut builder = Request::builder().method(http_method.clone()).uri(uri);
-    if !body.is_empty() {
-        builder = builder.header(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    let (status, bytes) = super::dispatch_rpc(
+        shared,
+        &http_method,
+        uri.path(),
+        uri.query(),
+        body,
+        peer_locality,
+    )
+    .await;
+    if bytes.len() > WS_MAX_FRAME_BYTES {
+        return api_error_response(
+            id,
+            502,
+            "body_too_large",
+            "response body exceeds frame limit",
+        );
     }
-    match builder.body(Body::from(body)) {
-        Ok(mut req) => {
-            req.extensions_mut().insert(peer_locality);
-            match router.oneshot(req).await {
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    match to_bytes(resp.into_body(), WS_MAX_FRAME_BYTES).await {
-                        Ok(bytes) => {
-                            let frame = WsServerFrame::Response {
-                                id,
-                                status,
-                                body: bytes.to_vec(),
-                            };
-                            let encoded = encode_ws_server_frame(&frame);
-                            let packed = if encoded.len() > 16 * 1024 {
-                                tokio::task::spawn_blocking(move || pack_wire(encoded))
-                                    .await
-                                    .unwrap_or_default()
-                            } else {
-                                pack_wire(encoded)
-                            };
-                            WsMessage::Binary(packed)
-                        }
-                        Err(e) => api_error_response(id, 502, "body_too_large", e.to_string()),
-                    }
-                }
-            }
-        }
-        Err(e) => api_error_response(id, 400, "invalid_request", e.to_string()),
-    }
+    let frame = WsServerFrame::Response {
+        id,
+        status,
+        body: bytes,
+    };
+    let encoded = encode_ws_server_frame(&frame);
+    let packed = if encoded.len() > 16 * 1024 {
+        tokio::task::spawn_blocking(move || pack_wire(encoded))
+            .await
+            .unwrap_or_default()
+    } else {
+        pack_wire(encoded)
+    };
+    WsMessage::Binary(packed)
 }

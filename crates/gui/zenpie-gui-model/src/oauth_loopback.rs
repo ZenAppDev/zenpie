@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -186,7 +186,7 @@ impl OAuthLoopbackHandle {
 
 #[derive(Default)]
 pub(crate) struct OAuthLoopbackManager {
-    sessions: Mutex<BTreeMap<String, oneshot::Sender<()>>>,
+    sessions: Mutex<HashMap<String, oneshot::Sender<()>>>,
 }
 
 impl OAuthLoopbackManager {
@@ -194,7 +194,7 @@ impl OAuthLoopbackManager {
         Self::default()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, oneshot::Sender<()>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, oneshot::Sender<()>>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

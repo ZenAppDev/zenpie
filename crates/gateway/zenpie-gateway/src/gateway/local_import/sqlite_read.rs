@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
@@ -156,7 +156,7 @@ impl SqliteImage {
         max_payload_bytes: usize,
         on_row: &mut dyn FnMut(Option<i64>, Vec<CellValue>) -> Result<ControlFlow<()>, String>,
     ) -> Result<(), String> {
-        let mut visited = BTreeSet::new();
+        let mut visited = HashSet::new();
         let _ = self.visit_page(root_page, 0, max_payload_bytes, &mut visited, on_row)?;
         Ok(())
     }
@@ -185,7 +185,7 @@ impl SqliteImage {
         page_no: u32,
         depth: usize,
         max_payload_bytes: usize,
-        visited: &mut BTreeSet<u32>,
+        visited: &mut HashSet<u32>,
         on_row: &mut dyn FnMut(Option<i64>, Vec<CellValue>) -> Result<ControlFlow<()>, String>,
     ) -> Result<ControlFlow<()>, String> {
         if depth > MAX_BTREE_DEPTH {
@@ -352,7 +352,7 @@ impl SqliteImage {
         let mut out = Vec::with_capacity(payload_len);
         out.extend_from_slice(local);
         let mut next_page = u32_be(ptr, 0);
-        let mut seen = BTreeSet::new();
+        let mut seen = HashSet::new();
         let chunk_cap = u - 4;
         while out.len() < payload_len {
             if next_page == 0 {
@@ -647,7 +647,7 @@ fn read_sqlite_kv_once(
     };
     let key_idx = find_col(query.key_column, "键列")?;
     let val_idx = find_col(query.value_column, "值列")?;
-    let wanted: BTreeSet<&str> = query.keys.iter().map(String::as_str).collect();
+    let wanted: HashSet<&str> = query.keys.iter().map(String::as_str).collect();
     let mut found = BTreeMap::new();
     image.scan_btree(
         root_page,

@@ -4,18 +4,15 @@ pub mod sync;
 
 use std::sync::Arc;
 
-use axum::Router;
-use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post, put};
 use zenpie_agent::{ChangeGroup, ChangeKind, LocalState};
 use zenpie_api::{
     AgentContextCapRequest, AgentFileChangeDto, AgentLabelEntry, AgentLaunchCmdResponse,
     AgentPreviewChangesRequest, AgentPreviewChangesResponse, AgentProbePendingRequest,
     AgentProbePendingResponse, AgentRollbackRequest, AgentRollbackResponse, AgentRowDto,
-    AgentSyncPolicy, SaveAgentPolicyResponse, paths,
+    AgentSyncPolicy, SaveAgentPolicyResponse,
 };
-use zenpie_x::json::{Value, json};
+use zenpie_x::json::json;
 
 use self::sync::{
     AgentOwnershipMode, ManualLaunchCommandInput, build_manual_launch_command,
@@ -25,8 +22,8 @@ use self::sync::{
     prune_agent_keys_for_plugin, resolve_rules_support, save_agent_sync_policy,
 };
 use super::Shared;
-use super::admin::{AdminError, AdminResult};
-use super::state::PeerLocality;
+use super::admin::AdminError;
+use super::admin::rpc::{DispatchMatch, RpcRequest, RpcResult, finish_admin};
 use crate::gateway::Json;
 
 fn local_inference_url(s: &Shared) -> String {
@@ -109,56 +106,72 @@ pub(crate) fn build_agent_labels(s: &Shared) -> Vec<AgentLabelEntry> {
     labels::to_api_entries()
 }
 
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(paths::AGENTS, get(list_agents))
-        .route(paths::AGENTS_REDETECT, post(redetect_agents))
-        .route(paths::AGENTS_LABELS, get(list_agent_labels))
-        .route("/api/v1/agents/{plugin_id}/policy", put(save_policy))
-        .route(
-            "/api/v1/agents/{plugin_id}/probe-pending",
-            post(probe_pending),
-        )
-        .route(
-            "/api/v1/agents/{plugin_id}/preview-changes",
-            post(preview_changes),
-        )
-        .route("/api/v1/agents/{plugin_id}/rollback", post(rollback_agent))
-        .route("/api/v1/agents/{plugin_id}/launch-cmd", get(launch_cmd))
-        .route(
-            "/api/v1/agents/{agent_id}/context-cap",
-            put(set_context_cap),
-        )
+#[inline(never)]
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match segs {
+        ["agents"] => match method {
+            "GET" => DispatchMatch::Handled(list_agents(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["agents", "redetect"] => match method {
+            "POST" => DispatchMatch::Handled(redetect_agents(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["agents", "labels"] => match method {
+            "GET" => DispatchMatch::Handled(list_agent_labels(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["agents", plugin_id, "policy"] => match method {
+            "PUT" => DispatchMatch::Handled(save_policy(plugin_id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["agents", plugin_id, "probe-pending"] => match method {
+            "POST" => DispatchMatch::Handled(probe_pending(plugin_id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["agents", plugin_id, "preview-changes"] => match method {
+            "POST" => DispatchMatch::Handled(preview_changes(plugin_id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["agents", plugin_id, "rollback"] => match method {
+            "POST" => DispatchMatch::Handled(rollback_agent(plugin_id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["agents", plugin_id, "launch-cmd"] => match method {
+            "GET" => DispatchMatch::Handled(launch_cmd(plugin_id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["agents", agent_id, "context-cap"] => match method {
+            "PUT" => DispatchMatch::Handled(set_context_cap(agent_id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        _ => DispatchMatch::NotFound,
+    }
 }
 
-async fn list_agents(State(s): State<Arc<Shared>>) -> Json<Vec<AgentRowDto>> {
-    Json(build_agent_rows(&s))
+async fn list_agents(req: &RpcRequest) -> RpcResult {
+    finish_admin(Ok(Json(build_agent_rows(&req.shared()))))
 }
 
-async fn redetect_agents(
-    State(s): State<Arc<Shared>>,
-    peer: PeerLocality,
-) -> AdminResult<Vec<AgentRowDto>> {
-    let host = s.require_local_host(peer)?;
+async fn redetect_agents(req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let host = s.require_local_host(req.peer_locality)?;
     let h = Arc::clone(&host);
     let _ = tokio::task::spawn_blocking(move || h.redetect_agents()).await;
     let rows = build_agent_rows(&s);
     s.emit("agents.updated", json!({"redetected": true}));
-    Ok(Json(rows))
+    finish_admin(Ok(Json(rows)))
 }
 
-async fn list_agent_labels(State(s): State<Arc<Shared>>) -> Json<Vec<AgentLabelEntry>> {
-    Json(build_agent_labels(&s))
+async fn list_agent_labels(req: &RpcRequest) -> RpcResult {
+    finish_admin(Ok(Json(build_agent_labels(&req.shared()))))
 }
 
-async fn save_policy(
-    State(s): State<Arc<Shared>>,
-    peer: PeerLocality,
-    Path(plugin_id): Path<String>,
-    Json(policy): Json<AgentSyncPolicy>,
-) -> AdminResult<SaveAgentPolicyResponse> {
-    let host = s.require_local_host(peer)?;
-    let saved = save_agent_sync_policy(&s.dirs.config, &plugin_id, policy.clone())
+async fn save_policy(plugin_id: &str, req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let host = s.require_local_host(req.peer_locality)?;
+    let policy: AgentSyncPolicy = req.json()?;
+    let saved = save_agent_sync_policy(&s.dirs.config, plugin_id, policy.clone())
         .map_err(|e| AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e))?;
     let _ = saved;
     let mut snapshot = None;
@@ -168,13 +181,13 @@ async fn save_policy(
         let inf_url = local_inference_url(&s);
         if policy.mode == AgentOwnershipMode::Private {
             if let Ok(preview) =
-                plan_agent_stop_takeover(&host, &s.dirs.data, &plugin_id, None, None).await
+                plan_agent_stop_takeover(&host, &s.dirs.data, plugin_id, None, None).await
                 && !preview.is_empty()
             {
                 let digest = preview.digest.clone();
                 if let Ok(snap) = host.apply(&preview, &digest) {
                     snapshot = Some(snap);
-                    clear_takeover_baseline(&s.dirs.data, &plugin_id);
+                    clear_takeover_baseline(&s.dirs.data, plugin_id);
                     notice = "已停止接管并恢复原有配置".into();
                 }
             }
@@ -185,19 +198,18 @@ async fn save_policy(
                 &s.dirs.config,
                 &s.dirs.data,
                 &inf_url,
-                &plugin_id,
+                plugin_id,
                 &policy,
             )
             .await
             {
                 Ok(preview) if !preview.is_empty() => {
-                    let _ = capture_takeover_baseline_if_needed(&s.dirs.data, &plugin_id, &preview);
+                    let _ = capture_takeover_baseline_if_needed(&s.dirs.data, plugin_id, &preview);
                     let digest = preview.digest.clone();
                     match host.apply(&preview, &digest) {
                         Ok(snap) => {
-                            let _ =
-                                prune_agent_keys_for_plugin(&s, &host, &s.dirs.data, &plugin_id)
-                                    .await;
+                            let _ = prune_agent_keys_for_plugin(&s, &host, &s.dirs.data, plugin_id)
+                                .await;
                             snapshot = Some(snap);
                             notice = "已保存并同步到本机 AI 工具".into();
                         }
@@ -218,20 +230,17 @@ async fn save_policy(
     let rows = build_agent_rows(&s);
     s.emit("agent_policies.updated", json!({"plugin_id": plugin_id}));
     s.emit("agents.updated", json!({"plugin_id": plugin_id}));
-    Ok(Json(SaveAgentPolicyResponse {
+    finish_admin(Ok(Json(SaveAgentPolicyResponse {
         rows,
         snapshot,
         notice,
-    }))
+    })))
 }
 
-async fn probe_pending(
-    State(s): State<Arc<Shared>>,
-    peer: PeerLocality,
-    Path(plugin_id): Path<String>,
-    Json(req): Json<AgentProbePendingRequest>,
-) -> AdminResult<AgentProbePendingResponse> {
-    let host = s.require_local_host(peer)?;
+async fn probe_pending(plugin_id: &str, req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let host = s.require_local_host(req.peer_locality)?;
+    let body: AgentProbePendingRequest = req.json()?;
     let inf_url = local_inference_url(&s);
     let has_changes = probe_agent_sync_has_changes(
         &s,
@@ -239,21 +248,18 @@ async fn probe_pending(
         &s.dirs.config,
         &s.dirs.data,
         &inf_url,
-        &plugin_id,
-        &req.policy,
+        plugin_id,
+        &body.policy,
     )
     .await
     .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "probe_error", e))?;
-    Ok(Json(AgentProbePendingResponse { has_changes }))
+    finish_admin(Ok(Json(AgentProbePendingResponse { has_changes })))
 }
 
-async fn preview_changes(
-    State(s): State<Arc<Shared>>,
-    peer: PeerLocality,
-    Path(plugin_id): Path<String>,
-    Json(req): Json<AgentPreviewChangesRequest>,
-) -> AdminResult<AgentPreviewChangesResponse> {
-    let host = s.require_local_host(peer)?;
+async fn preview_changes(plugin_id: &str, req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let host = s.require_local_host(req.peer_locality)?;
+    let body: AgentPreviewChangesRequest = req.json()?;
     let _guard = s.agent_autosync_lock.lock().await;
     let inf_url = local_inference_url(&s);
     let preview = preview_agent_changes(
@@ -262,9 +268,9 @@ async fn preview_changes(
         &s.dirs.config,
         &s.dirs.data,
         &inf_url,
-        &plugin_id,
-        &req.policy,
-        req.applied,
+        plugin_id,
+        &body.policy,
+        body.applied,
     )
     .await
     .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "preview_error", e))?;
@@ -292,20 +298,17 @@ async fn preview_changes(
             }
         })
         .collect();
-    Ok(Json(AgentPreviewChangesResponse {
+    finish_admin(Ok(Json(AgentPreviewChangesResponse {
         agent: preview.agent,
         changes,
-    }))
+    })))
 }
 
-async fn rollback_agent(
-    State(s): State<Arc<Shared>>,
-    peer: PeerLocality,
-    Path(plugin_id): Path<String>,
-    Json(req): Json<AgentRollbackRequest>,
-) -> AdminResult<AgentRollbackResponse> {
-    let host = s.require_local_host(peer)?;
-    let snap = req.snapshot;
+async fn rollback_agent(plugin_id: &str, req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let host = s.require_local_host(req.peer_locality)?;
+    let body: AgentRollbackRequest = req.json()?;
+    let snap = body.snapshot;
     let h = Arc::clone(&host);
     tokio::task::spawn_blocking(move || h.rollback(&snap))
         .await
@@ -316,20 +319,17 @@ async fn rollback_agent(
         "agents.updated",
         json!({"plugin_id": plugin_id, "rollback": true}),
     );
-    Ok(Json(AgentRollbackResponse {
+    finish_admin(Ok(Json(AgentRollbackResponse {
         rows,
         notice: "已回滚到上次快照".into(),
-    }))
+    })))
 }
 
-async fn launch_cmd(
-    State(s): State<Arc<Shared>>,
-    peer: PeerLocality,
-    Path(plugin_id): Path<String>,
-) -> AdminResult<AgentLaunchCmdResponse> {
-    let _ = s.require_local_host(peer)?;
-    let agent_id = labels::canonical_agent_key(&plugin_id);
-    let display_name = labels::resolve_agent_label(&plugin_id);
+async fn launch_cmd(plugin_id: &str, req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let _ = s.require_local_host(req.peer_locality)?;
+    let agent_id = labels::canonical_agent_key(plugin_id);
+    let display_name = labels::resolve_agent_label(plugin_id);
     let exe = std::env::current_exe().ok();
     let in_path = exe.as_deref().is_some_and(|e| {
         zenpie_x::cli_install::inspect(zenpie_x::cli_install::GATEWAY_CLI_NAME, Some(e)).dir_in_path
@@ -341,18 +341,16 @@ async fn launch_cmd(
         is_windows: cfg!(target_os = "windows"),
     })
     .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "launch_cmd_error", e))?;
-    Ok(Json(AgentLaunchCmdResponse {
+    finish_admin(Ok(Json(AgentLaunchCmdResponse {
         display_name,
         command,
-    }))
+    })))
 }
 
-async fn set_context_cap(
-    State(s): State<Arc<Shared>>,
-    Path(agent_id): Path<String>,
-    Json(req): Json<AgentContextCapRequest>,
-) -> AdminResult<Value> {
-    let key = zenpie_api::canonical_agent_policy_key(&agent_id);
+async fn set_context_cap(agent_id: &str, req: &RpcRequest) -> RpcResult {
+    let s = req.shared();
+    let body: AgentContextCapRequest = req.json()?;
+    let key = zenpie_api::canonical_agent_policy_key(agent_id);
     if key.is_empty() {
         return Err(AdminError::new(
             StatusCode::BAD_REQUEST,
@@ -361,7 +359,7 @@ async fn set_context_cap(
         ));
     }
     let mut edit = s.begin_config_edit("models.policy_updated");
-    match req.cap {
+    match body.cap {
         Some(v) if v > 0 => {
             edit.config
                 .model_policy
@@ -377,5 +375,5 @@ async fn set_context_cap(
     }
     edit.commit()?;
     s.emit("models.policy_updated", json!({"agent_id": key}));
-    Ok(Json(json!({"ok": true})))
+    finish_admin(Ok(Json(json!({"ok": true}))))
 }

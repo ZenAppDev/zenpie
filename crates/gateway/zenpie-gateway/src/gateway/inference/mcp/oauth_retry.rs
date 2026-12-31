@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ const CATALOG_CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_CATALOG_CACHE_ENTRIES: usize = 128;
 const MAX_CONCURRENT_SERVER_DISCOVER: usize = 4;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct McpCatalogKey {
     mcp_epoch: u64,
     provider_models_epoch: u64,
@@ -51,7 +51,7 @@ struct CachedCatalog {
 
 #[derive(Debug, Default)]
 pub(crate) struct McpCatalogCache {
-    entries: BTreeMap<McpCatalogKey, CachedCatalog>,
+    entries: HashMap<McpCatalogKey, CachedCatalog>,
 }
 
 impl McpCatalogCache {
@@ -149,7 +149,7 @@ fn select_fanout_server_ids_from_settings(
 ) -> Option<Vec<String>> {
     let servers = settings.get("servers")?.as_array()?;
     let assignments = assignments_of(settings);
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
     let mut visible_ids = Vec::new();
     let mut rpc_count = 0usize;
 
@@ -224,7 +224,7 @@ fn build_catalog_key(
     server_ids: Option<&[String]>,
 ) -> McpCatalogKey {
     let (local_ok, include_dynamic, include_peers, skip_reflected_and_peers) = flags;
-    let mut tools_map: BTreeMap<String, u64> = s
+    let mut tools_map: HashMap<String, u64> = s
         .bus
         .active_multi_generations(Slot::Tools)
         .into_iter()
@@ -232,12 +232,14 @@ fn build_catalog_key(
     for id in active_tools_plugins(s) {
         tools_map.entry(id).or_insert(0);
     }
+    let mut tools_plugins: Vec<(String, u64)> = tools_map.into_iter().collect();
+    zenpie_x::sort::sort_by(&mut tools_plugins, |a, b| a.0.cmp(&b.0));
     McpCatalogKey {
         mcp_epoch: s.mcp_cache_epoch.load(Ordering::Acquire),
         provider_models_epoch: s.provider_models.epoch(),
         peers_epoch: s.peers.epoch(),
         mcp_plugin: s.bus.active(Slot::Mcp).map(|r| (r.plugin_id, r.generation)),
-        tools_plugins: tools_map.into_iter().collect(),
+        tools_plugins,
         local_ok,
         caller_key_id: caller.key_id.clone(),
         agent: agent.map(str::to_string),
@@ -301,7 +303,7 @@ async fn discover_catalog_with_oauth_retry(
     if auth_expired.is_empty() {
         return Ok(items);
     }
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
     let mut refreshed_ids = Vec::new();
     for (sid, stale_hash) in auth_expired {
         if seen.insert(sid.clone()) && try_refresh_after_401(s, &sid, stale_hash.as_deref()).await {
@@ -339,7 +341,7 @@ async fn discover_catalog_with_oauth_retry(
                 .is_some_and(|srv| refreshed_ids.iter().any(|sid| sid == srv));
             !(matches_refreshed_id || matches_refreshed_srv)
         });
-        let mut existing_ids: BTreeSet<String> = items
+        let mut existing_ids: HashSet<String> = items
             .iter()
             .filter_map(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
             .collect();
@@ -403,7 +405,7 @@ pub(super) async fn local_mcp_catalog_scoped(
             .collect());
     }
 
-    let reflected_index: BTreeMap<(&str, &str), &ReflectedTool> = reflected
+    let reflected_index: HashMap<(&str, &str), &ReflectedTool> = reflected
         .iter()
         .map(|t| ((t.plugin_id.as_str(), t.name.as_str()), t))
         .collect();

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -357,7 +357,7 @@ pub(super) fn import_local_files(
     local_updates: &BTreeMap<String, Vec<u8>>,
     path_ctx: &PathContext,
 ) -> Result<(Vec<String>, Vec<String>), SyncError> {
-    let (mut applied, mut pending, mut skill_bytes) = (Vec::new(), BTreeSet::new(), 0usize);
+    let (mut applied, mut pending, mut skill_bytes) = (Vec::new(), HashSet::new(), 0usize);
     for (rel, bytes) in local_updates {
         if !rel.starts_with("local/") || is_hard_excluded(rel) {
             continue;
@@ -396,14 +396,16 @@ pub(super) fn import_local_files(
         }
         applied.push(rel.clone());
     }
-    Ok((applied, pending.into_iter().collect()))
+    let mut pending: Vec<String> = pending.into_iter().collect();
+    zenpie_x::sort::sort_by(&mut pending, |a, b| a.cmp(b));
+    Ok((applied, pending))
 }
 
 pub(super) fn delete_local_files(
     s: &Shared,
     local_deletions: &[String],
 ) -> Result<(Vec<String>, Vec<String>), SyncError> {
-    let (mut applied, mut pending) = (Vec::new(), BTreeSet::new());
+    let (mut applied, mut pending) = (Vec::new(), HashSet::new());
     let skills_root = skills_local_dir(s);
     for rel in local_deletions {
         if !rel.starts_with("local/") || is_hard_excluded(rel) {
@@ -439,7 +441,9 @@ pub(super) fn delete_local_files(
         }
         applied.push(rel.clone());
     }
-    Ok((applied, pending.into_iter().collect()))
+    let mut pending: Vec<String> = pending.into_iter().collect();
+    zenpie_x::sort::sort_by(&mut pending, |a, b| a.cmp(b));
+    Ok((applied, pending))
 }
 
 fn prune_empty_skill_dirs(skills_root: &Path, skill_dir: &Path, start: Option<&Path>) {
@@ -458,7 +462,7 @@ fn prune_empty_skill_dirs(skills_root: &Path, skill_dir: &Path, start: Option<&P
     }
 }
 
-fn collect_installed_agents(s: &Shared, out: &mut BTreeSet<String>) {
+fn collect_installed_agents(s: &Shared, out: &mut HashSet<String>) {
     let scan = zenpie_host::scan_root(&s.dirs.plugins(), &zenpie_host::HostPolicy::default());
     out.extend(
         scan.plugins
@@ -476,7 +480,7 @@ fn collect_installed_agents(s: &Shared, out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_profile_agents(s: &Shared, profile: &Value, out: &mut BTreeSet<String>) {
+fn collect_profile_agents(s: &Shared, profile: &Value, out: &mut HashSet<String>) {
     let before = out.len();
     out.extend(
         profile
@@ -493,7 +497,7 @@ fn collect_profile_agents(s: &Shared, profile: &Value, out: &mut BTreeSet<String
     }
 }
 
-fn collect_policy_agents(policies_doc: &Value, out: &mut BTreeSet<String>) {
+fn collect_policy_agents(policies_doc: &Value, out: &mut HashSet<String>) {
     if let Some(map) = policies_doc.get("policies").and_then(Value::as_object) {
         out.extend(
             map.keys()
@@ -623,7 +627,7 @@ fn import_skills_manifest(
     s: &Shared,
     bytes: &[u8],
     path_ctx: &PathContext,
-    pending: &mut BTreeSet<String>,
+    pending: &mut HashSet<String>,
 ) -> Result<(), SyncError> {
     let val = parse_json_slice(bytes, SKILLS_MANIFEST_PATH)?;
     let ctx = PathContext {
@@ -824,7 +828,7 @@ pub(super) fn extract_pending_agent_active(
     else {
         return Vec::new();
     };
-    let pending: BTreeSet<&str> = pending_install.iter().map(String::as_str).collect();
+    let pending: HashSet<&str> = pending_install.iter().map(String::as_str).collect();
     v.get("agent_active")
         .and_then(Value::as_array)
         .into_iter()

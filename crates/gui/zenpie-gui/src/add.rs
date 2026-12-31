@@ -5,7 +5,7 @@
 pub mod bundle;
 pub mod disk;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -97,47 +97,57 @@ pub struct UiRisk {
 }
 
 pub fn risks_of(name: &str, findings: &[Finding]) -> Vec<UiRisk> {
-    let mut by_reason: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut by_reason: HashMap<&str, Vec<String>> = HashMap::new();
     for finding in findings {
         let files = by_reason.entry(finding.reason).or_default();
         if !files.contains(&finding.path) {
             files.push(finding.path.clone());
         }
     }
-    by_reason
+    let mut reasons: Vec<&str> = by_reason.keys().copied().collect();
+    zenpie_x::sort::sort_by(&mut reasons, |a, b| a.cmp(b));
+    reasons
         .into_iter()
-        .map(|(reason, files)| UiRisk {
-            name: name.into(),
-            text: host_plural(
-                HostKey::AddRiskFilesOne,
-                HostKey::AddRiskFilesOther,
-                files.len() as u64,
-                &[("reason", reason)],
-            ),
-            files,
+        .filter_map(|reason| {
+            let files = by_reason.remove(reason)?;
+            Some(UiRisk {
+                name: name.into(),
+                text: host_plural(
+                    HostKey::AddRiskFilesOne,
+                    HostKey::AddRiskFilesOther,
+                    files.len() as u64,
+                    &[("reason", reason)],
+                ),
+                files,
+            })
         })
         .collect()
 }
 
 pub fn risks_of_dto(name: &str, findings: &[SkillFindingDto]) -> Vec<UiRisk> {
-    let mut by_reason: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut by_reason: HashMap<&str, Vec<String>> = HashMap::new();
     for finding in findings {
         let files = by_reason.entry(finding.reason.as_str()).or_default();
         if !files.contains(&finding.path) {
             files.push(finding.path.clone());
         }
     }
-    by_reason
+    let mut reasons: Vec<&str> = by_reason.keys().copied().collect();
+    zenpie_x::sort::sort_by(&mut reasons, |a, b| a.cmp(b));
+    reasons
         .into_iter()
-        .map(|(reason, files)| UiRisk {
-            name: name.into(),
-            text: host_plural(
-                HostKey::AddRiskFilesOne,
-                HostKey::AddRiskFilesOther,
-                files.len() as u64,
-                &[("reason", reason)],
-            ),
-            files,
+        .filter_map(|reason| {
+            let files = by_reason.remove(reason)?;
+            Some(UiRisk {
+                name: name.into(),
+                text: host_plural(
+                    HostKey::AddRiskFilesOne,
+                    HostKey::AddRiskFilesOther,
+                    files.len() as u64,
+                    &[("reason", reason)],
+                ),
+                files,
+            })
         })
         .collect()
 }

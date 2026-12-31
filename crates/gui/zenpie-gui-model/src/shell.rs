@@ -541,7 +541,7 @@ impl NavModel {
             a.slot.cmp(&b.slot).then(a.plugin_id.cmp(&b.plugin_id))
         });
         let (mut seen, mut ignored, mut extra) =
-            (std::collections::BTreeSet::new(), Vec::new(), Vec::new());
+            (std::collections::HashSet::new(), Vec::new(), Vec::new());
         let mut skills_label = host_t(HostKey::ShellSlotSkills).to_string();
         for cap in caps {
             if !seen.insert(cap.slot.as_str()) {

@@ -1,6 +1,6 @@
 //! Vendors: who can serve models, with which keys, and which of their models are open.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::time::Instant;
 
 use zenpie_api::{
@@ -22,7 +22,7 @@ use super::plugins::{ANY_ADDRESS, NewPlugin};
 use super::{Live, PENDING_FOR, Target};
 
 /// A vendor's identity: the plugin that talks to it, and its name inside that plugin.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VendorId {
     pub plugin: String,
     pub id: String,
@@ -523,7 +523,7 @@ impl Live {
         if name.trim().is_empty() {
             return Err(host_t(HostKey::VendorEnterName).into());
         }
-        let taken: BTreeSet<&str> = self
+        let taken: HashSet<&str> = self
             .descriptors
             .iter()
             .map(|d| d.provider_id.as_str())
@@ -545,7 +545,7 @@ impl Live {
         let Some(row) = self.vendor_row(at) else {
             return Vec::new();
         };
-        let open: BTreeSet<String> = row
+        let open: HashSet<String> = row
             .models
             .iter()
             .filter(|m| if models.contains(&m.id) { on } else { m.on })
@@ -567,7 +567,9 @@ impl Live {
             .is_some_and(|e| e.selection_mode == "allowlist");
         if picked && !closed.is_empty() {
             request.mode = "allowlist".into();
-            request.enabled = open.iter().cloned().collect();
+            let mut enabled: Vec<String> = open.iter().cloned().collect();
+            zenpie_x::sort::sort_by(&mut enabled, |a, b| a.cmp(b));
+            request.enabled = enabled;
         } else {
             request.disabled = closed;
         }
@@ -624,9 +626,9 @@ impl Live {
     /// Keep the order vendors appeared in, and forget what the backend has now done.
     pub(super) fn settle_vendors(&mut self) {
         let (known, keyed, keyless_known): (
-            BTreeSet<VendorId>,
-            BTreeSet<VendorId>,
-            BTreeSet<VendorId>,
+            HashSet<VendorId>,
+            HashSet<VendorId>,
+            HashSet<VendorId>,
         ) = (
             self.descriptors.iter().map(VendorId::of).collect(),
             self.descriptors
@@ -646,7 +648,7 @@ impl Live {
                 .collect(),
         );
         let address_plugin = self.address_plugin.clone();
-        let keys: BTreeSet<u64> = self
+        let keys: HashSet<u64> = self
             .pools
             .iter()
             .flat_map(|p| p.keys.iter().map(|k| k.id))
@@ -807,7 +809,7 @@ fn problem_text(error: &str) -> String {
     text.into()
 }
 
-fn free_id(from: &str, taken: &BTreeSet<&str>) -> String {
+fn free_id(from: &str, taken: &HashSet<&str>) -> String {
     let mut slug = String::new();
     for c in from.to_lowercase().chars().take(48) {
         if c.is_ascii_alphanumeric() {

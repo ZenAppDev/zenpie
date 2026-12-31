@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -57,7 +57,7 @@ pub(crate) struct PluginEnv {
 pub(crate) struct CallScope {
     pub(crate) ctx: CallContext,
     pub(crate) bodies: Arc<Mutex<BodyTable>>,
-    pub(crate) leased_keys: Arc<Mutex<BTreeMap<String, String>>>,
+    pub(crate) leased_keys: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) returned: bool,
 }
 

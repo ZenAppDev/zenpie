@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,7 +35,7 @@ pub(in crate::session) enum BgWorkerMsg {
         health: RemoteHealthEntry,
         safe_mode: bool,
         revision: u64,
-        active_inflight: BTreeSet<String>,
+        active_inflight: HashSet<String>,
         notice: Option<String>,
         error: Option<String>,
     },
@@ -44,15 +44,15 @@ pub(in crate::session) enum BgWorkerMsg {
         local_peers: Vec<PeerInfo>,
         local_conn: InstanceConnectionState,
         local_version: Option<String>,
-        remote_health: BTreeMap<String, RemoteHealthEntry>,
+        remote_health: HashMap<String, RemoteHealthEntry>,
     },
     MonitorFinished {
         ws_gen: u64,
-        active_inflight: Option<BTreeSet<String>>,
+        active_inflight: Option<HashSet<String>>,
     },
     InFlightReconciled {
         ws_gen: u64,
-        active_inflight: BTreeSet<String>,
+        active_inflight: HashSet<String>,
     },
     FullRefreshFinished {
         ws_gen: u64,
@@ -126,7 +126,7 @@ fn send_bootstrap_err(p: &SwitchJobParams, err_msg: String) {
         },
         safe_mode: false,
         revision: 0,
-        active_inflight: BTreeSet::new(),
+        active_inflight: HashSet::new(),
         notice: None,
         error,
     });

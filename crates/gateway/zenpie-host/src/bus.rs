@@ -2,7 +2,7 @@ mod context;
 mod error;
 mod route;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -38,15 +38,15 @@ const fn exclusive_slot_index(slot: Slot) -> Option<usize> {
 
 pub struct SlotBus {
     routes: [ArcSwapOption<Route>; EXCLUSIVE_SLOTS.len()],
-    multi_routes: RwLock<BTreeMap<Slot, BTreeMap<String, Arc<Route>>>>,
-    grants: RwLock<BTreeMap<String, BTreeSet<Slot>>>,
+    multi_routes: RwLock<HashMap<Slot, HashMap<String, Arc<Route>>>>,
+    grants: RwLock<HashMap<String, HashSet<Slot>>>,
     max_hops: usize,
     next_generation: AtomicU64,
 }
 
 impl fmt::Debug for SlotBus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let active: BTreeMap<Slot, Option<ActiveRoute>> = EXCLUSIVE_SLOTS
+        let active: Vec<(Slot, Option<ActiveRoute>)> = EXCLUSIVE_SLOTS
             .into_iter()
             .map(|slot| (slot, self.active(slot)))
             .collect();
@@ -71,8 +71,8 @@ impl SlotBus {
     pub fn with_max_hops(max_hops: usize) -> Self {
         Self {
             routes: std::array::from_fn(|_| ArcSwapOption::empty()),
-            multi_routes: RwLock::new(BTreeMap::new()),
-            grants: RwLock::new(BTreeMap::new()),
+            multi_routes: RwLock::new(HashMap::new()),
+            grants: RwLock::new(HashMap::new()),
             max_hops,
             next_generation: AtomicU64::new(0),
         }
@@ -166,16 +166,20 @@ impl SlotBus {
     }
 
     pub fn active_multi(&self, slot: Slot) -> Vec<String> {
-        self.multi_routes
+        let mut ids: Vec<String> = self
+            .multi_routes
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&slot)
             .map(|by_plugin| by_plugin.keys().cloned().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        zenpie_x::sort::sort_by(&mut ids, |a, b| a.cmp(b));
+        ids
     }
 
     pub fn active_multi_generations(&self, slot: Slot) -> Vec<(String, u64)> {
-        self.multi_routes
+        let mut out: Vec<(String, u64)> = self
+            .multi_routes
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&slot)
@@ -185,7 +189,9 @@ impl SlotBus {
                     .map(|(id, route)| (id.clone(), route.generation))
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        zenpie_x::sort::sort_by(&mut out, |(a, _), (b, _)| a.cmp(b));
+        out
     }
 
     fn resolve_exclusive(

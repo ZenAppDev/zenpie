@@ -1,7 +1,7 @@
 pub(in crate::session) mod startup;
 mod switch;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -155,7 +155,7 @@ pub struct WorkspaceRuntime {
     pub active_workspace: WorkspaceTarget,
     pub active: Option<ActiveGateway>,
     pub managed_nodes: Vec<DesktopNodeRecord>,
-    pub remote_health: BTreeMap<String, RemoteHealthEntry>,
+    pub remote_health: HashMap<String, RemoteHealthEntry>,
     pub gui_ota: GuiOtaManager,
     pub last_gateway_ota: Option<OtaSnapshot>,
     pub oauth_loopback: Arc<OAuthLoopbackManager>,
@@ -570,7 +570,7 @@ pub async fn run(
         active_workspace: WorkspaceTarget::Local,
         active: initial_active,
         managed_nodes,
-        remote_health: BTreeMap::new(),
+        remote_health: HashMap::new(),
         gui_ota,
         last_gateway_ota: None,
         oauth_loopback: Arc::new(OAuthLoopbackManager::new()),
@@ -735,7 +735,7 @@ pub async fn run(
         spawn_initial_managed_probes(&rt.managed_nodes, &probe_tx);
     }
 
-    let mut active_inflight_ids: BTreeSet<String> = BTreeSet::new();
+    let mut active_inflight_ids: HashSet<String> = HashSet::new();
 
     loop {
         let local_intentionally_stopped = rt.active_workspace.is_local() && rt.local_daemon_stopped;
@@ -865,7 +865,7 @@ pub async fn run(
                             if let Some(admin) = rt.active_admin().cloned() {
                                 let (wgen, tx_c, bg_tx) = (Arc::clone(&rt.workspace_gen), tx.clone(), rt.bg_tx.clone());
                                 tokio::spawn(async move {
-                                    let mut ids = BTreeSet::new();
+                                    let mut ids = HashSet::new();
                                     super::runtime_views::reconcile_inflight_snapshot(&admin, &mut ids, &tx_c).await;
                                     if wgen.load(Ordering::Acquire) == ws_gen {
                                         let _ = bg_tx.send(BgWorkerMsg::InFlightReconciled { ws_gen, active_inflight: ids });

@@ -1,6 +1,6 @@
 mod adopt;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -99,7 +99,7 @@ pub fn extract_agent_skill_roots(
         label.to_string()
     };
 
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
     let mut roots = Vec::new();
     for raw in &manifest.capabilities.agent_paths {
         let Some(dir) = expand_agent_skills_virtual_path(raw, home_dir, config_dir) else {
@@ -124,7 +124,7 @@ pub(crate) fn external_skill_roots(
     let global_agents_dir = home_dir.join(".agents").join("skills");
     let local_pool_dir = data_dir.join("skills").join(LOCAL_SKILLS_SUBDIR);
 
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
     seen.insert(canonical_or_self(&global_agents_dir));
     let local_pool_key = canonical_or_self(&local_pool_dir);
 
@@ -254,7 +254,7 @@ fn find_skill_md_path(dir: &Path) -> Option<PathBuf> {
 }
 
 struct DirWalk {
-    visited: BTreeSet<PathBuf>,
+    visited: HashSet<PathBuf>,
     is_empty: bool,
     count: usize,
     bytes: u64,
@@ -337,7 +337,7 @@ fn inspect_skill_dir_bounded(dir: &Path) -> (bool, usize, u64) {
     if is_link_path(dir, &meta) || !meta.is_dir() {
         return (false, 0, 0);
     }
-    let mut visited = BTreeSet::new();
+    let mut visited = HashSet::new();
     if let Ok(canon) = fs::canonicalize(dir) {
         visited.insert(canon);
     }
@@ -531,7 +531,7 @@ pub fn scan_external_skills_with_roots(
     registered_ids: &BTreeSet<String>,
 ) -> Result<Vec<ExternalSkill>, HostError> {
     let roots = external_skill_roots(home_dir, data_dir, agent_roots);
-    let mut merged: BTreeMap<PathBuf, ExternalSkill> = BTreeMap::new();
+    let mut merged: HashMap<PathBuf, ExternalSkill> = HashMap::new();
     let mut broken: Vec<ExternalSkill> = Vec::new();
 
     for root in &roots {
@@ -779,7 +779,7 @@ pub fn remove_external_skill_under_roots(
         return Err(err("未指定要删除的外部技能路径"));
     }
     let roots = external_skill_roots(home_dir, data_dir, agent_roots);
-    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut validated: Vec<(PathBuf, bool)> = Vec::new();
 
     for raw_path in paths {

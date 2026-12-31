@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::hash::Hash;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -166,10 +167,12 @@ pub struct CapabilityDelta {
 
 impl CapabilityDelta {
     pub fn added(trusted: &Capabilities, actual: &Capabilities) -> Self {
-        fn new_items<T: Ord + Clone>(old: &[T], new: &[T]) -> Vec<T> {
-            let old: BTreeSet<&T> = old.iter().collect();
-            let fresh: BTreeSet<&T> = new.iter().filter(|x| !old.contains(x)).collect();
-            fresh.into_iter().cloned().collect()
+        fn new_items<T: Ord + Hash + Clone>(old: &[T], new: &[T]) -> Vec<T> {
+            let old: HashSet<&T> = old.iter().collect();
+            let fresh: HashSet<&T> = new.iter().filter(|x| !old.contains(x)).collect();
+            let mut fresh: Vec<T> = fresh.into_iter().cloned().collect();
+            fresh.sort();
+            fresh
         }
         Self {
             http_allow_hosts: new_items(&trusted.http_allow_hosts, &actual.http_allow_hosts),
@@ -327,12 +330,12 @@ pub fn gate(
     ledger: &TrustLedger,
     host_version: Version,
 ) -> GateReport {
-    let mut id_count: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut id_count: HashMap<&str, usize> = HashMap::new();
     for candidate in candidates {
         *id_count.entry(candidate.id()).or_default() += 1;
     }
 
-    let mut claims: BTreeMap<Slot, BTreeSet<&str>> = BTreeMap::new();
+    let mut claims: HashMap<Slot, HashSet<&str>> = HashMap::new();
     for candidate in candidates {
         let id = candidate.id();
         if !active.contains(id) || id_count.get(id).copied() != Some(1) {
@@ -344,11 +347,16 @@ pub fn gate(
             }
         }
     }
-    let conflicts: BTreeMap<Slot, Vec<String>> = claims
+    let mut conflicts: Vec<(Slot, Vec<String>)> = claims
         .into_iter()
         .filter(|(_, ids)| ids.len() > 1)
-        .map(|(slot, ids)| (slot, ids.into_iter().map(str::to_string).collect()))
+        .map(|(slot, ids)| {
+            let mut ids: Vec<String> = ids.into_iter().map(str::to_string).collect();
+            ids.sort();
+            (slot, ids)
+        })
         .collect();
+    conflicts.sort_by_key(|(a, _)| *a);
 
     let entries = candidates
         .iter()
@@ -370,8 +378,8 @@ pub fn gate(
 
 fn decide(
     candidate: &Candidate,
-    id_count: &BTreeMap<&str, usize>,
-    conflicts: &BTreeMap<Slot, Vec<String>>,
+    id_count: &HashMap<&str, usize>,
+    conflicts: &[(Slot, Vec<String>)],
     active: &BTreeSet<String>,
     ledger: &TrustLedger,
     host_version: Version,

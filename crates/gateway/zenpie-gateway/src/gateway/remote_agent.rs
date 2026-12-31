@@ -4,13 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 
 use crate::gateway::Json;
-use axum::Router;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{delete, get};
 use zenpie_api::{
     AgentPoliciesDto, AgentRulesDto, Assignment, RemoteSkillMarkdownResponse, RemoteSkillSummary,
-    RemoteSkillsResponse, paths,
+    RemoteSkillsResponse,
 };
 use zenpie_host::Slot;
 use zenpie_x::json::{Value, json};
@@ -18,6 +16,7 @@ use zenpie_x::sync::{canonical_json_bytes, normalize_lf};
 use zenpie_x::{atomic_write, atomic_write_restricted};
 
 use super::Shared;
+use super::admin::rpc::{DispatchMatch, RpcRequest, RpcResult, finish_admin};
 use super::admin::{AdminError, AdminResult};
 
 const MAX_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -58,18 +57,55 @@ where
     .map_err(|e| internal_err(format!("执行后台 IO 任务失败：{e}")))?
 }
 
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new()
-        .route(
-            paths::AGENT_RULES,
-            get(get_agent_rules).put(put_agent_rules),
-        )
-        .route(
-            paths::AGENT_POLICIES,
-            get(get_agent_policies).put(put_agent_policies),
-        )
-        .route("/api/v1/skills/{id}", delete(delete_skill))
-        .route("/api/v1/skills/{id}/markdown", get(get_skill_markdown))
+#[inline(never)]
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match segs {
+        ["agent-rules"] => match method {
+            "GET" => DispatchMatch::Handled(get_agent_rules_route(req).await),
+            "PUT" => DispatchMatch::Handled(put_agent_rules_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["agent-policies"] => match method {
+            "GET" => DispatchMatch::Handled(get_agent_policies_route(req).await),
+            "PUT" => DispatchMatch::Handled(put_agent_policies_route(req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["skills", id] => match method {
+            "DELETE" => DispatchMatch::Handled(delete_skill_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        ["skills", id, "markdown"] => match method {
+            "GET" => DispatchMatch::Handled(get_skill_markdown_route(id, req).await),
+            _ => DispatchMatch::MethodNotAllowed,
+        },
+        _ => DispatchMatch::NotFound,
+    }
+}
+
+async fn get_agent_rules_route(req: &RpcRequest) -> RpcResult {
+    finish_admin(get_agent_rules(State(req.shared())).await)
+}
+
+async fn get_agent_policies_route(req: &RpcRequest) -> RpcResult {
+    finish_admin(get_agent_policies(State(req.shared())).await)
+}
+
+async fn put_agent_rules_route(req: &RpcRequest) -> RpcResult {
+    let body: AgentRulesDto = req.json()?;
+    finish_admin(put_agent_rules_impl(req.shared(), body).await)
+}
+
+async fn put_agent_policies_route(req: &RpcRequest) -> RpcResult {
+    let body: AgentPoliciesDto = req.json()?;
+    finish_admin(put_agent_policies_impl(req.shared(), body).await)
+}
+
+async fn delete_skill_route(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(delete_skill_impl(req.shared(), id.to_string()).await)
+}
+
+async fn get_skill_markdown_route(id: &str, req: &RpcRequest) -> RpcResult {
+    finish_admin(get_skill_markdown_impl(req.shared(), id.to_string()).await)
 }
 
 fn bad_req(msg: impl Into<String>) -> AdminError {
@@ -163,10 +199,7 @@ pub(crate) async fn get_agent_rules(State(s): State<Arc<Shared>>) -> AdminResult
     .await
 }
 
-async fn put_agent_rules(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<AgentRulesDto>,
-) -> AdminResult<AgentRulesDto> {
+async fn put_agent_rules_impl(s: Arc<Shared>, req: AgentRulesDto) -> AdminResult<AgentRulesDto> {
     let normalized = String::from_utf8_lossy(&normalize_lf(&req.content)).into_owned();
     let bytes_len = normalized.len();
     let saved = run_io_write(&s, move |s| {
@@ -194,9 +227,9 @@ pub(crate) async fn get_agent_policies(
     .await
 }
 
-async fn put_agent_policies(
-    State(s): State<Arc<Shared>>,
-    Json(mut req): Json<AgentPoliciesDto>,
+async fn put_agent_policies_impl(
+    s: Arc<Shared>,
+    mut req: AgentPoliciesDto,
 ) -> AdminResult<AgentPoliciesDto> {
     req.schema_version = 1;
     for id in req.policies.keys() {
@@ -542,9 +575,9 @@ fn target_skill_candidate_rel_dirs(s: &Shared, id: &str) -> Vec<String> {
     candidate_rel_dirs
 }
 
-async fn get_skill_markdown(
-    State(s): State<Arc<Shared>>,
-    AxumPath(id): AxumPath<String>,
+async fn get_skill_markdown_impl(
+    s: Arc<Shared>,
+    id: String,
 ) -> AdminResult<RemoteSkillMarkdownResponse> {
     if !is_valid_skill_id(&id) {
         return Err(bad_req(format!("非法的技能 ID `{id}`")));
@@ -584,10 +617,7 @@ async fn get_skill_markdown(
     .await
 }
 
-async fn delete_skill(
-    State(s): State<Arc<Shared>>,
-    AxumPath(id): AxumPath<String>,
-) -> AdminResult<RemoteSkillsResponse> {
+async fn delete_skill_impl(s: Arc<Shared>, id: String) -> AdminResult<RemoteSkillsResponse> {
     if !is_valid_skill_id(&id) {
         return Err(bad_req(format!("非法的技能 ID `{id}`")));
     }

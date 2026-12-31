@@ -206,7 +206,7 @@ struct SkillRefEntry {
 
 #[derive(Debug, Clone, Default)]
 pub struct SkillRefTable {
-    tokens: BTreeMap<String, SkillRefEntry>,
+    tokens: HashMap<String, SkillRefEntry>,
 }
 
 impl SkillRefTable {
@@ -446,7 +446,7 @@ fn walk_source_dir(
     rel_prefix: &str,
     depth: usize,
     budget: &mut WalkBudget<'_>,
-    out: &mut BTreeMap<String, DesiredSkillFile>,
+    out: &mut HashMap<String, DesiredSkillFile>,
 ) -> Result<(), SyncError> {
     if depth > MAX_SOURCE_DIR_DEPTH {
         return Err(SyncError::Denied("受管技能源目录嵌套层级超过上限".into()));
@@ -568,7 +568,7 @@ impl super::SyncExecutor {
         target: &str,
         files: &BTreeMap<String, String>,
     ) -> Result<(), SyncError> {
-        let mut desired = BTreeMap::new();
+        let mut desired = HashMap::new();
         for (rel, content) in files {
             if !is_safe_target_rel_path(rel) {
                 return Err(SyncError::Denied(format!("Skill 文件路径 {rel:?} 不合法")));
@@ -596,7 +596,7 @@ impl super::SyncExecutor {
         mounts: &BTreeMap<String, String>,
         files: &BTreeMap<String, String>,
     ) -> Result<(), SyncError> {
-        let mut desired = BTreeMap::new();
+        let mut desired = HashMap::new();
         let mut total_files = 0usize;
         let mut total_bytes = 0u64;
 
@@ -648,7 +648,7 @@ impl super::SyncExecutor {
         agent: &str,
         name: &str,
         target: &str,
-        desired: BTreeMap<String, DesiredSkillFile>,
+        desired: HashMap<String, DesiredSkillFile>,
     ) -> Result<(), SyncError> {
         if !safe_token(name) {
             return Err(SyncError::Denied(format!("Skill 名称 {name:?} 不合法")));
@@ -735,7 +735,12 @@ impl super::SyncExecutor {
         }
 
         let mut hashes = BTreeMap::new();
-        for (rel, item) in &desired {
+        let mut desired_keys: Vec<&String> = desired.keys().collect();
+        desired_keys.sort_unstable();
+        for rel in desired_keys {
+            let Some(item) = desired.get(rel) else {
+                continue;
+            };
             let (after_sha, after_bytes, after_binary, source_real, inline_after) = match item {
                 DesiredSkillFile::Inline(text) => (
                     sha256_hex(text.as_bytes()),

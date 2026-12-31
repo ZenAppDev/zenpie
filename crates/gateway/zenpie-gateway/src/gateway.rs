@@ -800,6 +800,11 @@ where
 
 pub(crate) struct Query<T>(pub(crate) T);
 
+pub(crate) fn decode_query<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
+    let pairs = parse_query_pairs(raw);
+    T::deserialize(QueryDeserializer::new(pairs)).map_err(|e| e.0)
+}
+
 #[inline(never)]
 fn parse_query_pairs(raw: &str) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = Vec::new();

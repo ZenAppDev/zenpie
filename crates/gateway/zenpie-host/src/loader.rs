@@ -1,6 +1,6 @@
 mod metadata_cache;
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -144,7 +144,7 @@ struct Shared {
     bus: Arc<SlotBus>,
     services: HostServices,
     guard: Option<Arc<CrashGuard>>,
-    modules: Mutex<BTreeMap<(String, u32), WeakModule>>,
+    modules: Mutex<HashMap<(String, u32), WeakModule>>,
     metadata_cache: MetadataCache,
     metadata_flights: zenpie_x::SingleFlight<Value>,
     ephemeral_probe_gate: tokio::sync::Semaphore,
@@ -153,7 +153,7 @@ struct Shared {
 
 pub struct Loader {
     shared: Arc<Shared>,
-    plugins: Mutex<BTreeMap<String, Loaded>>,
+    plugins: Mutex<HashMap<String, Loaded>>,
     next_generation: Mutex<u64>,
     drain_limit: Duration,
 }
@@ -291,13 +291,13 @@ impl Loader {
                 bus,
                 services,
                 guard: None,
-                modules: Mutex::new(BTreeMap::new()),
+                modules: Mutex::new(HashMap::new()),
                 metadata_cache: MetadataCache::in_memory(),
                 metadata_flights: zenpie_x::SingleFlight::default(),
                 ephemeral_probe_gate: tokio::sync::Semaphore::new(1),
                 allocator_collect_hook: None,
             }),
-            plugins: Mutex::new(BTreeMap::new()),
+            plugins: Mutex::new(HashMap::new()),
             next_generation: Mutex::new(0),
             drain_limit: DEFAULT_DRAIN_LIMIT,
         }
@@ -335,7 +335,7 @@ impl Loader {
     }
 
     pub fn loaded(&self) -> Vec<LoadedInfo> {
-        lock_m(&self.plugins)
+        let mut out: Vec<LoadedInfo> = lock_m(&self.plugins)
             .iter()
             .map(|(id, l)| LoadedInfo {
                 id: id.clone(),
@@ -343,15 +343,19 @@ impl Loader {
                 sha256: l.sha256.clone(),
                 instantiated: l.cell.initialized(),
             })
-            .collect()
+            .collect();
+        zenpie_x::sort::sort_by(&mut out, |a, b| a.id.cmp(&b.id));
+        out
     }
 
     pub fn loaded_for_slot(&self, slot: Slot) -> Vec<String> {
-        lock_m(&self.plugins)
+        let mut out: Vec<String> = lock_m(&self.plugins)
             .iter()
             .filter(|(_, l)| l.manifest.modules.iter().any(|m| m.slot == slot))
             .map(|(id, _)| id.clone())
-            .collect()
+            .collect();
+        zenpie_x::sort::sort_by(&mut out, |a, b| a.cmp(b));
+        out
     }
 
     pub fn capabilities(&self, plugin_id: &str) -> Option<crate::Capabilities> {

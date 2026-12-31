@@ -3,8 +3,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::gateway::Json;
-use crate::gateway::Query;
-use axum::extract::State;
 use axum::http::StatusCode;
 use serde::Deserialize;
 use zenpie_api::{
@@ -432,9 +430,7 @@ fn active_provider_plugins(s: &Shared) -> Vec<(String, String)> {
     list
 }
 
-pub(super) async fn list_providers(
-    State(s): State<Arc<Shared>>,
-) -> Json<Vec<ProviderCapabilityInfo>> {
+pub(super) async fn list_providers(s: Arc<Shared>) -> Json<Vec<ProviderCapabilityInfo>> {
     let cfg = s.config();
     let futs = active_provider_plugins(&s)
         .into_iter()
@@ -505,8 +501,8 @@ pub(super) async fn list_providers(
 }
 
 pub(super) async fn put_provider_protocol(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<UpdateProviderProtocolRequest>,
+    s: Arc<Shared>,
+    req: UpdateProviderProtocolRequest,
 ) -> AdminResult<Value> {
     let plugin_id = req.plugin_id.trim();
     let provider_id = req.provider_id.trim();
@@ -940,8 +936,8 @@ async fn fetch_remote_node_quota(
 }
 
 pub(super) async fn providers_quota(
-    State(s): State<Arc<Shared>>,
-    Query(query): Query<ProvidersQuotaQuery>,
+    s: Arc<Shared>,
+    query: ProvidersQuotaQuery,
 ) -> Json<ProviderQuotaResponse> {
     let now = zenpie_x::now_unix_secs();
     if !query.include_remotes {
@@ -1138,8 +1134,8 @@ async fn refresh_remote_provider_quota(
 }
 
 pub(super) async fn refresh_provider_quota(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<RefreshProviderQuotaRequest>,
+    s: Arc<Shared>,
+    req: RefreshProviderQuotaRequest,
 ) -> AdminResult<ProviderQuotaEntry> {
     let plugin_id = req.plugin_id.trim().to_string();
     let provider_id = req.provider_id.trim().to_string();

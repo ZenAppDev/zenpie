@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use crate::gateway::Query;
 use axum::extract::State;
 use serde::Deserialize;
 use zenpie_api::{PluginState, UsageSummaryQuery, WorkspaceBootstrapDto, WorkspaceMonitorDto};
@@ -38,8 +37,8 @@ fn active_slot_plugin_id(plugins: &[zenpie_api::PluginInfo], slot_name: &str) ->
 }
 
 pub(super) async fn workspace_bootstrap(
-    State(s): State<Arc<Shared>>,
-    Query(q): Query<WorkspaceQuery>,
+    s: Arc<Shared>,
+    q: WorkspaceQuery,
 ) -> Json<WorkspaceBootstrapDto> {
     let mut status = s.status_snapshot();
     let plugins = s.plugin_infos();
@@ -73,38 +72,38 @@ pub(super) async fn workspace_bootstrap(
                 &active,
             );
             tokio::join!(
-                keypools(State(Arc::clone(&s))),
-                list_providers(State(Arc::clone(&s))),
+                keypools(Arc::clone(&s)),
+                list_providers(Arc::clone(&s)),
                 async { pm },
-                get_web_search_policy(State(Arc::clone(&s))),
+                get_web_search_policy(Arc::clone(&s)),
                 mcp_servers::list_servers(State(Arc::clone(&s))),
                 tools_reflect::list_reflected_tools(State(Arc::clone(&s))),
             )
         },
         async {
             tokio::join!(
-                get_router(State(Arc::clone(&s))),
-                router_status(State(Arc::clone(&s))),
-                list_api_keys(State(Arc::clone(&s))),
-                list_admin_keys(State(Arc::clone(&s))),
-                list_zone_profiles(State(Arc::clone(&s))),
-                get_model_policy(State(Arc::clone(&s))),
+                get_router(Arc::clone(&s)),
+                router_status(Arc::clone(&s)),
+                list_api_keys(Arc::clone(&s)),
+                list_admin_keys(Arc::clone(&s)),
+                list_zone_profiles(Arc::clone(&s)),
+                get_model_policy(Arc::clone(&s)),
             )
         },
         async {
             tokio::join!(
-                get_network(State(Arc::clone(&s))),
-                get_pipeline(State(Arc::clone(&s))),
-                get_protocol(State(Arc::clone(&s))),
+                get_network(Arc::clone(&s)),
+                get_pipeline(Arc::clone(&s)),
+                get_protocol(Arc::clone(&s)),
                 storage_stats_cached(&s),
                 sync::sync_status(&s),
-                requests_inflight(State(Arc::clone(&s))),
+                requests_inflight(Arc::clone(&s)),
             )
         },
         async {
             tokio::join!(
-                logs(State(Arc::clone(&s))),
-                list_log_files(State(Arc::clone(&s))),
+                logs(Arc::clone(&s)),
+                list_log_files(Arc::clone(&s)),
                 remote_agent::get_agent_rules(State(Arc::clone(&s))),
                 remote_agent::get_agent_policies(State(Arc::clone(&s))),
                 async {
@@ -203,8 +202,8 @@ pub(super) async fn workspace_bootstrap(
 }
 
 pub(super) async fn workspace_monitor(
-    State(s): State<Arc<Shared>>,
-    Query(q): Query<WorkspaceQuery>,
+    s: Arc<Shared>,
+    q: WorkspaceQuery,
 ) -> Json<WorkspaceMonitorDto> {
     let mut status = s.status_snapshot();
     status.skills_enabled = status.skills_enabled || s.has_active_slot(Slot::Skills);
@@ -224,10 +223,10 @@ pub(super) async fn workspace_monitor(
         usage_budget,
         flow_metrics,
     ) = tokio::join!(
-        keypools(State(Arc::clone(&s))),
-        logs(State(Arc::clone(&s))),
-        get_pipeline(State(Arc::clone(&s))),
-        requests_inflight(State(Arc::clone(&s))),
+        keypools(Arc::clone(&s)),
+        logs(Arc::clone(&s)),
+        get_pipeline(Arc::clone(&s)),
+        requests_inflight(Arc::clone(&s)),
         async {
             let mut list = pipeline::usage_plugin::usage_list_request_traces(&s, None, 120).await;
             list.retain(|t| t.via.is_empty());

@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::gateway::Json;
-use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use zenpie_api::{
@@ -23,7 +22,7 @@ fn new_id(prefix: &str) -> Result<String, GatewayError> {
     Ok(raw.chars().take(prefix.len() + 1 + 10).collect())
 }
 
-pub(super) async fn list_admin_keys(State(s): State<Arc<Shared>>) -> Json<Vec<KeySummary>> {
+pub(super) async fn list_admin_keys(s: Arc<Shared>) -> Json<Vec<KeySummary>> {
     Json(
         s.config()
             .admin_keys
@@ -57,8 +56,8 @@ pub(crate) fn create_admin_key(s: &Shared, label: &str) -> Result<NewKeyResponse
 }
 
 pub(super) async fn add_admin_key(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<NewKeyRequest>,
+    s: Arc<Shared>,
+    req: NewKeyRequest,
 ) -> AdminResult<NewKeyResponse> {
     Ok(Json(create_admin_key(&s, &req.label)?))
 }
@@ -105,15 +104,12 @@ pub(crate) fn delete_admin_key(s: &Shared, id: &str, allow_last: bool) -> Result
     edit.commit()
 }
 
-pub(super) async fn remove_admin_key(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-) -> AdminResult<Value> {
+pub(super) async fn remove_admin_key(s: Arc<Shared>, id: String) -> AdminResult<Value> {
     delete_admin_key(&s, &id, false)?;
     Ok(Json(json!({"ok": true})))
 }
 
-pub(super) async fn list_api_keys(State(s): State<Arc<Shared>>) -> Json<Vec<KeySummary>> {
+pub(super) async fn list_api_keys(s: Arc<Shared>) -> Json<Vec<KeySummary>> {
     Json(
         s.config()
             .api_keys
@@ -274,10 +270,7 @@ pub(crate) fn delete_api_key(s: &Shared, id: &str) -> Result<(), GatewayError> {
     edit.commit()
 }
 
-pub(super) async fn add_api_key(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<NewKeyRequest>,
-) -> AdminResult<NewKeyResponse> {
+pub(super) async fn add_api_key(s: Arc<Shared>, req: NewKeyRequest) -> AdminResult<NewKeyResponse> {
     let zones = req
         .allowed_zones
         .iter()
@@ -296,10 +289,7 @@ pub(super) async fn add_api_key(
     )?))
 }
 
-pub(super) async fn remove_api_key(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-) -> AdminResult<Value> {
+pub(super) async fn remove_api_key(s: Arc<Shared>, id: String) -> AdminResult<Value> {
     delete_api_key(&s, &id)?;
     Ok(Json(json!({"ok": true})))
 }
@@ -345,7 +335,7 @@ pub(crate) fn pool_key_statuses(
         .collect())
 }
 
-pub(super) async fn keypools(State(s): State<Arc<Shared>>) -> AdminResult<Vec<PoolStatus>> {
+pub(super) async fn keypools(s: Arc<Shared>) -> AdminResult<Vec<PoolStatus>> {
     let cfg = s.config();
     let mut out = Vec::new();
     for (plugin, pools) in &cfg.keypools {
@@ -363,9 +353,11 @@ pub(super) async fn keypools(State(s): State<Arc<Shared>>) -> AdminResult<Vec<Po
 }
 
 pub(super) async fn update_pool_key(
-    State(s): State<Arc<Shared>>,
-    Path((plugin, pool, key_id)): Path<(String, String, u64)>,
-    Json(req): Json<UpdatePoolKeyRequest>,
+    s: Arc<Shared>,
+    plugin: String,
+    pool: String,
+    key_id: u64,
+    req: UpdatePoolKeyRequest,
 ) -> AdminResult<Value> {
     if let Some(secret) = req.secret.as_deref()
         && secret.trim().is_empty()
@@ -405,9 +397,10 @@ pub(super) async fn update_pool_key(
 }
 
 pub(super) async fn add_pool_key(
-    State(s): State<Arc<Shared>>,
-    Path((plugin, pool)): Path<(String, String)>,
-    Json(req): Json<AddPoolKeyRequest>,
+    s: Arc<Shared>,
+    plugin: String,
+    pool: String,
+    req: AddPoolKeyRequest,
 ) -> AdminResult<Value> {
     let key = s.key.clone();
     let mut edit = s.begin_config_edit("keypool.changed");
@@ -432,8 +425,10 @@ pub(super) async fn add_pool_key(
 }
 
 pub(super) async fn remove_pool_key(
-    State(s): State<Arc<Shared>>,
-    Path((plugin, pool, key)): Path<(String, String, u64)>,
+    s: Arc<Shared>,
+    plugin: String,
+    pool: String,
+    key: u64,
 ) -> AdminResult<Value> {
     let mut edit = s.begin_config_edit("keypool.changed");
     let pool_emptied = {
@@ -481,9 +476,10 @@ pub(super) struct StrategyReq {
 }
 
 pub(super) async fn set_strategy(
-    State(s): State<Arc<Shared>>,
-    Path((plugin, pool)): Path<(String, String)>,
-    Json(req): Json<StrategyReq>,
+    s: Arc<Shared>,
+    plugin: String,
+    pool: String,
+    req: StrategyReq,
 ) -> AdminResult<Value> {
     let mut edit = s.begin_config_edit("keypool.changed");
     edit.config
@@ -597,9 +593,10 @@ pub(super) struct AuthorizeReq {
 }
 
 pub(super) async fn authorize(
-    State(s): State<Arc<Shared>>,
-    Path((plugin, provider)): Path<(String, String)>,
-    Json(req): Json<AuthorizeReq>,
+    s: Arc<Shared>,
+    plugin: String,
+    provider: String,
+    req: AuthorizeReq,
 ) -> AdminResult<Value> {
     let mut value = call_provider(
         &s,
@@ -686,9 +683,10 @@ pub(crate) async fn finish_provider_inner(
 }
 
 pub(super) async fn finish(
-    State(s): State<Arc<Shared>>,
-    Path((plugin, provider)): Path<(String, String)>,
-    Json(req): Json<FinishReq>,
+    s: Arc<Shared>,
+    plugin: String,
+    provider: String,
+    req: FinishReq,
 ) -> AdminResult<Value> {
     finish_provider_inner(
         &s,

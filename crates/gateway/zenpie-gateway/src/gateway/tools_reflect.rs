@@ -1,17 +1,17 @@
 use std::sync::Arc;
 
 use crate::gateway::Json;
-use axum::Router;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use axum::routing::get;
-use zenpie_api::{NetworkZone, ReflectedToolInfo, ReflectedToolsResponse, paths};
+use zenpie_api::{NetworkZone, ReflectedToolInfo, ReflectedToolsResponse};
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_host::wasm::unwrap_result;
 use zenpie_host::{Cardinality, Slot};
 use zenpie_x::json::{Value, json};
 
 use super::Shared;
+use super::admin::ok_json;
+use super::admin::rpc::{DispatchMatch, RpcRequest};
 use super::inference::{CONTROL_BUDGET, Caller};
 use super::provider_models::{active_provider_plugins, effective_entry_pool};
 
@@ -491,6 +491,10 @@ pub(crate) async fn invoke_ui_action(
     ))
 }
 
-pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
-    Router::new().route(paths::MCP_TOOLS, get(list_reflected_tools))
+pub(crate) async fn dispatch_admin(method: &str, segs: &[&str], req: &RpcRequest) -> DispatchMatch {
+    match (method, segs) {
+        ("GET", ["mcp", "tools"]) => ok_json(list_reflected_tools(State(req.shared())).await.0),
+        (_, ["mcp", "tools"]) => DispatchMatch::MethodNotAllowed,
+        _ => DispatchMatch::NotFound,
+    }
 }

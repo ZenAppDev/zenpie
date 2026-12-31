@@ -89,7 +89,7 @@ pub async fn fetch_custom_provider_presets(
             .or_else(|| root.get("templates"))
             .and_then(zenpie_x::json::Value::as_array);
         if let Some(arr) = extra_raw {
-            let mut seen: std::collections::BTreeSet<String> = meta
+            let mut seen: std::collections::HashSet<String> = meta
                 .builtins
                 .iter()
                 .chain(meta.templates.iter())

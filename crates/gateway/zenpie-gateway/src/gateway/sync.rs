@@ -5,7 +5,7 @@ mod local_agent_settings;
 mod plugin_transport;
 mod snapshot;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ use zenpie_x::sync::{
 };
 use zenpie_x::{atomic_write, atomic_write_restricted, now_unix_secs, remove_if_exists};
 
-pub(crate) use self::http::admin_routes;
+pub(crate) use self::http::dispatch_admin;
 use self::local::{
     delete_local_files, effective_base_hashes, export_local_files, extract_pending_agent_active,
     filter_remote_for_scope, has_local_domain_data, import_local_files, parse_remote_manifest,
@@ -374,7 +374,7 @@ fn build_manifest_timestamps(
 ) -> BTreeMap<String, u64> {
     let prev_ts = remote_manifest.map(|m| &m.file_updated_at);
     let prev_updated_at = remote_manifest.map_or(0, |m| m.updated_at);
-    let local_set: BTreeSet<&str> = local_ahead.iter().map(String::as_str).collect();
+    let local_set: HashSet<&str> = local_ahead.iter().map(String::as_str).collect();
     let local_ts = |p: &String| {
         local_updated_at
             .get(p)
@@ -988,7 +988,7 @@ async fn apply_remote_ahead_files(
     }
 
     let mut applied_files = Vec::new();
-    let mut pending_agents: BTreeSet<String> = state.pending_sync_agents.iter().cloned().collect();
+    let mut pending_agents: HashSet<String> = state.pending_sync_agents.iter().cloned().collect();
     if !local_updates.is_empty() {
         let (done, pending) =
             import_local_files(s, &local_updates, &PathContext::current(&s.dirs, None))?;
@@ -1005,7 +1005,9 @@ async fn apply_remote_ahead_files(
             .map_err(|e| SyncError::Io(e.to_string()))?;
         applied_files.push("gateway/plugin-sources.toml".into());
     }
-    state.pending_sync_agents = pending_agents.into_iter().collect();
+    let mut pending_sync_agents: Vec<String> = pending_agents.into_iter().collect();
+    zenpie_x::sort::sort_by(&mut pending_sync_agents, |a, b| a.cmp(b));
+    state.pending_sync_agents = pending_sync_agents;
 
     if !gw_files.is_empty() || !secrets_to_apply.is_empty() {
         let had_desired = gw_files.contains_key("gateway/plugins-desired.json");

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 
 use zenpie_decl::LoadMode;
 use zenpie_host::Slot;
@@ -157,8 +157,8 @@ fn matches_query(query: &str, e: &CatalogEntry) -> bool {
 
 fn lookup_authorized_idx(
     item: &Value,
-    by_id: &BTreeMap<&str, usize>,
-    by_name: &BTreeMap<&str, Vec<usize>>,
+    by_id: &HashMap<&str, usize>,
+    by_name: &HashMap<&str, Vec<usize>>,
 ) -> Option<usize> {
     if let Some(id) = item
         .get("id")
@@ -180,13 +180,13 @@ fn validate_find_response<'a>(
     resp: &Value,
     dynamic_entries: &[&'a CatalogEntry],
 ) -> ProgressiveFindPlan<'a> {
-    let mut by_id = BTreeMap::new();
-    let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut by_id = HashMap::new();
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
     for (idx, e) in dynamic_entries.iter().enumerate() {
         by_id.insert(e.id.as_str(), idx);
         by_name.entry(e.name.as_str()).or_default().push(idx);
     }
-    let mut seen_hits = BTreeSet::new();
+    let mut seen_hits = HashSet::new();
     let mut hits = Vec::new();
     for item in resp
         .get("hits")
@@ -203,7 +203,7 @@ fn validate_find_response<'a>(
         }
     }
     let collect = |field: &str| {
-        let mut seen = BTreeSet::new();
+        let mut seen = HashSet::new();
         resp.get(field)
             .and_then(Value::as_array)
             .into_iter()

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 pub use zenpie_api::agent_sync::{
     available_agent_models_with_keypools, collect_known_pure_passthrough_ids,
@@ -39,7 +39,7 @@ fn sfield<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-fn push_uniq(seen: &mut BTreeSet<String>, out: &mut Vec<String>, raw: &str) {
+fn push_uniq(seen: &mut HashSet<String>, out: &mut Vec<String>, raw: &str) {
     let t = raw.trim();
     if !t.is_empty() && !seen.contains(t) {
         seen.insert(t.to_string());
@@ -74,12 +74,12 @@ pub fn merge_gateway_models(
     live_models: &[String],
     router_settings: Option<&Value>,
 ) -> Vec<String> {
-    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    let (mut seen, mut out) = (HashSet::new(), Vec::new());
     let pt = collect_known_pure_passthrough_ids(router_settings, None);
     let def_route = router_settings
         .and_then(|s| sfield(s, "default_route"))
         .filter(|s| !pt.contains(*s));
-    let (mut rnames, mut redundant, mut fallback) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
+    let (mut rnames, mut redundant, mut fallback) = (HashSet::new(), HashSet::new(), Vec::new());
     if let Some(obj) = router_settings.and_then(Value::as_object) {
         for name in routes_of(router_settings).filter_map(|r| sfield(r, "name")) {
             rnames.insert(name);

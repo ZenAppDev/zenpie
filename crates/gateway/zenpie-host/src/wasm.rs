@@ -6,7 +6,7 @@ mod net;
 mod services;
 mod validate;
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -380,7 +380,7 @@ impl Drop for CancelOnDrop {
 pub struct CallOutput {
     pub value: Option<Value>,
     bodies: Arc<Mutex<BodyTable>>,
-    leased_keys: Arc<Mutex<BTreeMap<String, String>>>,
+    leased_keys: Arc<Mutex<HashMap<String, String>>>,
     _cancel: Option<CancelOnDrop>,
 }
 
@@ -667,7 +667,7 @@ impl WasmPlugin {
             args
         };
         let bodies = Arc::new(Mutex::new(table));
-        let leased_keys = Arc::new(Mutex::new(BTreeMap::new()));
+        let leased_keys = Arc::new(Mutex::new(HashMap::new()));
         inst.store.data_mut().scope = Some(CallScope {
             ctx: inner_ctx,
             bodies: Arc::clone(&bodies),

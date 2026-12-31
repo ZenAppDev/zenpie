@@ -6,7 +6,7 @@
 mod extensions;
 mod vendors;
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -52,11 +52,11 @@ struct PendingUndo {
 struct State {
     live: Live,
     last_error: Option<String>,
-    undos: BTreeMap<String, PendingUndo>,
+    undos: HashMap<String, PendingUndo>,
     /// What the last pasted text held.
     found: Vec<Found>,
     oauth_loopback: Option<vendors::ActiveLoopback>,
-    pending_host_grants: BTreeMap<String, vendors::PendingHostGrant>,
+    pending_host_grants: HashMap<String, vendors::PendingHostGrant>,
 }
 
 pub struct AppActor {
@@ -114,10 +114,10 @@ impl AppActor {
             state: Mutex::new(State {
                 live: Live::default(),
                 last_error: None,
-                undos: BTreeMap::new(),
+                undos: HashMap::new(),
                 found: Vec::new(),
                 oauth_loopback: None,
-                pending_host_grants: BTreeMap::new(),
+                pending_host_grants: HashMap::new(),
             }),
             commands,
             app,
@@ -489,7 +489,9 @@ impl AppActor {
                     let _ = tx.send(());
                 }
             }
-            st.undos.keys().cloned().collect()
+            let mut tokens: Vec<String> = st.undos.keys().cloned().collect();
+            zenpie_x::sort::sort_by(&mut tokens, |a, b| a.cmp(b));
+            tokens
         };
         self.lock_state().found.clear();
         for token in tokens {
@@ -1285,13 +1287,17 @@ fn parse_plugin_host(host: &str) -> PluginHost {
 
 fn snapshot_locked(st: &State) -> UiSnapshot {
     let now = Instant::now();
-    let pending_undos = st
-        .undos
-        .iter()
-        .map(|(token, item)| UiUndoNotice {
-            token: token.clone(),
-            label: item.label.clone(),
-            remaining_ms: item.expires_at.saturating_duration_since(now).as_millis() as u64,
+    let mut tokens: Vec<&String> = st.undos.keys().collect();
+    zenpie_x::sort::sort_by(&mut tokens, |a, b| a.cmp(b));
+    let pending_undos = tokens
+        .into_iter()
+        .filter_map(|token| {
+            let item = st.undos.get(token)?;
+            Some(UiUndoNotice {
+                token: token.clone(),
+                label: item.label.clone(),
+                remaining_ms: item.expires_at.saturating_duration_since(now).as_millis() as u64,
+            })
         })
         .collect();
     UiSnapshot::from_live(&st.live, st.last_error.clone(), pending_undos)

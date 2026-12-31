@@ -4,6 +4,7 @@ mod keys;
 pub(crate) mod provider_oauth;
 mod providers;
 mod quota_cache;
+pub(crate) mod rpc;
 mod ws;
 
 use std::sync::Arc;
@@ -11,11 +12,11 @@ use std::time::Duration;
 
 use crate::gateway::Json;
 use axum::Router;
-use axum::extract::{Path, Request, State};
-use axum::http::StatusCode;
+use axum::extract::{Request, State};
+use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::get;
 use zenpie_api::{
     ADMIN_HEADER, ADMIN_PROTOCOL_VERSION, ApiError, ConfirmRequest, GatewayCapabilities, Status,
     extract_ws_auth_subprotocol, paths,
@@ -26,12 +27,12 @@ use zenpie_host::wasm::{CallError, unwrap_result};
 use zenpie_x::json::{Value, json};
 
 use self::config_routes::{
-    add_zone_profile, clear_cache, clear_logs, flush_observer, get_grants, get_model_policy,
-    get_network, get_pipeline, get_protocol, get_router, get_web_search_policy, list_log_files,
-    list_zone_profiles, put_grants, put_model_policy, put_network, put_pipeline, put_protocol,
-    put_router, put_web_search_policy, remove_zone_profile, requests, requests_inflight,
-    storage_stats, tail_log_file, test_network, update_zone_profile, usage_budget, usage_clear,
-    usage_list_traces, usage_summary, usage_trace_detail, usage_trace_preview,
+    add_zone_profile, clear_cache, clear_logs, flush_observer, get_model_policy, get_network,
+    get_pipeline, get_protocol, get_router, get_web_search_policy, list_log_files,
+    list_zone_profiles, put_model_policy, put_network, put_pipeline, put_protocol, put_router,
+    put_web_search_policy, remove_zone_profile, requests, requests_inflight, storage_stats,
+    tail_log_file, test_network, update_zone_profile, usage_budget, usage_clear, usage_list_traces,
+    usage_summary, usage_trace_detail, usage_trace_preview,
 };
 pub(crate) use self::keys::{
     ApiKeySpec, bootstrap_initial_key_records, create_admin_key, create_api_key, delete_admin_key,
@@ -55,6 +56,7 @@ use self::providers::{
 };
 pub(crate) use self::quota_cache::{ProviderQuotaCache, background_quota_refresh_loop};
 use super::{GatewayError, Shared, discovery};
+use crate::gateway::state::PeerLocality;
 
 #[derive(Debug)]
 pub(crate) struct AdminError(StatusCode, String, String);
@@ -101,12 +103,10 @@ impl From<GatewayError> for AdminError {
 pub(crate) type AdminResult<T> = Result<Json<T>, AdminError>;
 
 pub(crate) fn router(shared: Arc<Shared>) -> Router {
-    let api_rpc = rpc_router(Arc::clone(&shared));
     let ws_route = Router::new()
         .route(paths::WS, get(ws::upgrade))
         .with_state(ws::WsState {
             shared: Arc::clone(&shared),
-            rpc_router: api_rpc,
         })
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
@@ -117,115 +117,475 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .merge(ws_route)
 }
 
-pub(super) fn rpc_router(shared: Arc<Shared>) -> Router {
-    Router::new()
-        .route(paths::STATUS, get(status))
-        .route(
-            paths::WORKSPACE_BOOTSTRAP,
-            get(bootstrap::workspace_bootstrap),
-        )
-        .route(paths::WORKSPACE_MONITOR, get(bootstrap::workspace_monitor))
-        .route(paths::PLUGINS, get(plugins))
-        .route("/api/v1/plugins/{id}/confirm", post(confirm))
-        .route("/api/v1/plugins/{id}/enable", post(enable))
-        .route("/api/v1/plugins/{id}/disable", post(disable))
-        .route("/api/v1/plugins/{id}/reload", post(reload))
-        .route("/api/v1/plugins/{id}/ui/{method}", post(ui_call))
-        .route(
-            "/api/v1/plugins/{id}/settings/{module}",
-            get(get_settings).put(put_settings),
-        )
-        .route(
-            "/api/v1/plugins/{id}/granted-hosts",
-            get(get_grants).put(put_grants),
-        )
-        .route(paths::ADMIN_KEYS, get(list_admin_keys).post(add_admin_key))
-        .route("/api/v1/admin-keys/{id}", delete(remove_admin_key))
-        .route(paths::API_KEYS, get(list_api_keys).post(add_api_key))
-        .route("/api/v1/api-keys/{id}", delete(remove_api_key))
-        .route(paths::KEYPOOLS, get(keypools))
-        .route("/api/v1/keypools/{plugin}/{pool}/keys", post(add_pool_key))
-        .route(
-            "/api/v1/keypools/{plugin}/{pool}/keys/{key}",
-            put(update_pool_key).delete(remove_pool_key),
-        )
-        .route(
-            "/api/v1/keypools/{plugin}/{pool}/strategy",
-            put(set_strategy),
-        )
-        .route(paths::PROVIDERS, get(list_providers))
-        .route(paths::PROVIDER_PROTOCOL, put(put_provider_protocol))
-        .route(paths::PROVIDERS_QUOTA, get(providers_quota))
-        .route(paths::PROVIDERS_QUOTA_REFRESH, post(refresh_provider_quota))
-        .route(
-            "/api/v1/providers/{plugin}/{provider}/authorize",
-            post(authorize),
-        )
-        .route("/api/v1/providers/{plugin}/{provider}/finish", post(finish))
-        .route(paths::SHUTDOWN, post(shutdown))
-        .route(paths::LOGS_FILES, get(list_log_files))
-        .route(paths::LOGS_TAIL, get(tail_log_file))
-        .route(paths::LOGS_CLEAR, post(clear_logs))
-        .route(paths::MODELS_DETAILED, get(models_detailed))
-        .route(
-            paths::MODELS_POLICY,
-            get(get_model_policy).put(put_model_policy),
-        )
-        .route(paths::NETWORK, get(get_network).put(put_network))
-        .route(paths::NETWORK_TEST, post(test_network))
-        .route(paths::STORAGE, get(storage_stats))
-        .route(paths::STORAGE_CLEAR_CACHE, post(clear_cache))
-        .route(paths::REQUESTS, get(requests))
-        .route(paths::REQUESTS_INFLIGHT, get(requests_inflight))
-        .route(paths::USAGE_SUMMARY, get(usage_summary))
-        .route(paths::USAGE_TRACES, get(usage_list_traces))
-        .route("/api/v1/usage/traces/{id}", get(usage_trace_detail))
-        .route(
-            "/api/v1/usage/traces/{id}/preview",
-            get(usage_trace_preview),
-        )
-        .route(paths::USAGE_BUDGET, get(usage_budget))
-        .route(paths::USAGE_CLEAR, post(usage_clear))
-        .route(
-            paths::ZONE_PROFILES,
-            get(list_zone_profiles).post(add_zone_profile),
-        )
-        .route(
-            "/api/v1/zone-profiles/{id}",
-            put(update_zone_profile).delete(remove_zone_profile),
-        )
-        .route(paths::PIPELINE, get(get_pipeline).put(put_pipeline))
-        .route(paths::PROTOCOL, get(get_protocol).put(put_protocol))
-        .route(paths::ROUTER, get(get_router).put(put_router))
-        .route(
-            paths::WEB_SEARCH_POLICY,
-            get(get_web_search_policy).put(put_web_search_policy),
-        )
-        .route("/api/v1/observers/{id}/flush", post(flush_observer))
-        .route(
-            "/api/v1/plugins/{id}/curated-meta/{kind}",
-            get(plugin_curated_meta),
-        )
-        .merge(discovery::admin_routes())
-        .merge(super::agents::admin_routes())
-        .merge(super::federation::admin_routes())
-        .merge(super::hub::admin_routes())
-        .merge(super::local_import::admin_routes())
-        .merge(super::matrix::admin_routes())
-        .merge(super::ota::admin_routes())
-        .merge(super::remote_agent::admin_routes())
-        .merge(super::skills_hub::admin_routes())
-        .merge(super::sync::admin_routes())
-        .merge(super::system::admin_routes())
-        .merge(super::mcp_registry::routes())
-        .merge(super::mcp_servers::routes())
-        .merge(super::tools_reflect::admin_routes())
-        .merge(super::provider_models::admin_routes())
-        .route_layer(middleware::from_fn_with_state(
-            Arc::clone(&shared),
-            super::state::activity::track_admin_activity,
-        ))
-        .with_state(shared)
+#[inline(never)]
+pub(crate) async fn dispatch_rpc(
+    shared: Arc<Shared>,
+    method: &Method,
+    path: &str,
+    query: Option<&str>,
+    body: Vec<u8>,
+    peer_locality: PeerLocality,
+) -> (u16, Vec<u8>) {
+    let _activity = super::state::activity::enter_admin_activity(&shared, method, path);
+    let Some(owned_segs) = (match rpc::decode_path_segments(path) {
+        Ok(segs) => segs,
+        Err(err) => return rpc::encode_admin_error(err),
+    }) else {
+        return rpc::empty_status(StatusCode::NOT_FOUND);
+    };
+    let req = rpc::RpcRequest {
+        shared,
+        query: query.map(str::to_owned),
+        body,
+        peer_locality,
+    };
+    let segs: Vec<&str> = owned_segs.iter().map(String::as_str).collect();
+    let method = method.as_str();
+    if let Some(done) = take_dispatch(dispatch_core_admin(method, &segs, &req).await) {
+        return done;
+    }
+    if let Some(done) = take_dispatch(discovery::dispatch_admin(method, &segs, &req).await) {
+        return done;
+    }
+    if let Some(done) = take_dispatch(super::agents::dispatch_admin(method, &segs, &req).await) {
+        return done;
+    }
+    if let Some(done) = take_dispatch(super::federation::dispatch_admin(method, &segs, &req).await)
+    {
+        return done;
+    }
+    if let Some(done) = take_dispatch(super::hub::dispatch_admin(method, &segs, &req).await) {
+        return done;
+    }
+    if let Some(done) =
+        take_dispatch(super::local_import::dispatch_admin(method, &segs, &req).await)
+    {
+        return done;
+    }
+    if let Some(done) = take_dispatch(super::matrix::dispatch_admin(method, &segs, &req).await) {
+        return done;
+    }
+    if let Some(done) = take_dispatch(super::ota::dispatch_admin(method, &segs, &req).await) {
+        return done;
+    }
+    if let Some(done) = take_dispatch(super::skills_hub::dispatch_admin(method, &segs, &req).await)
+    {
+        return done;
+    }
+    if let Some(done) =
+        take_dispatch(super::remote_agent::dispatch_admin(method, &segs, &req).await)
+    {
+        return done;
+    }
+    if let Some(done) = take_dispatch(super::sync::dispatch_admin(method, &segs, &req).await) {
+        return done;
+    }
+    if let Some(done) = take_dispatch(super::system::dispatch_admin(method, &segs, &req).await) {
+        return done;
+    }
+    if let Some(done) =
+        take_dispatch(super::mcp_registry::dispatch_admin(method, &segs, &req).await)
+    {
+        return done;
+    }
+    if let Some(done) = take_dispatch(super::mcp_servers::dispatch_admin(method, &segs, &req).await)
+    {
+        return done;
+    }
+    if let Some(done) =
+        take_dispatch(super::tools_reflect::dispatch_admin(method, &segs, &req).await)
+    {
+        return done;
+    }
+    if let Some(done) =
+        take_dispatch(super::provider_models::dispatch_admin(method, &segs, &req).await)
+    {
+        return done;
+    }
+    rpc::empty_status(StatusCode::NOT_FOUND)
+}
+
+fn take_dispatch(outcome: rpc::DispatchMatch) -> Option<(u16, Vec<u8>)> {
+    match outcome {
+        rpc::DispatchMatch::Handled(Ok(res)) => Some((res.status.as_u16(), res.body)),
+        rpc::DispatchMatch::Handled(Err(err)) => Some(rpc::encode_admin_error(err)),
+        rpc::DispatchMatch::MethodNotAllowed => {
+            Some(rpc::empty_status(StatusCode::METHOD_NOT_ALLOWED))
+        }
+        rpc::DispatchMatch::NotFound => None,
+    }
+}
+
+pub(super) fn handled(result: rpc::RpcResult) -> rpc::DispatchMatch {
+    rpc::DispatchMatch::Handled(result)
+}
+
+pub(super) fn ok_json<T: serde::Serialize>(value: T) -> rpc::DispatchMatch {
+    rpc::DispatchMatch::Handled(rpc::RpcResponse::json(&value))
+}
+
+pub(super) fn ok_admin<T: serde::Serialize>(res: AdminResult<T>) -> rpc::DispatchMatch {
+    rpc::DispatchMatch::Handled(rpc::finish_admin(res))
+}
+
+fn bad_path_param(raw: &str) -> AdminError {
+    AdminError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_path",
+        format!("无效路径参数 `{raw}`"),
+    )
+}
+
+macro_rules! rpc_try {
+    ($expr:expr) => {
+        match $expr {
+            Ok(value) => value,
+            Err(err) => return handled(Err(err)),
+        }
+    };
+}
+
+async fn dispatch_core_admin(
+    method: &str,
+    segs: &[&str],
+    req: &rpc::RpcRequest,
+) -> rpc::DispatchMatch {
+    match segs {
+        ["status"] => match method {
+            "GET" => ok_json(status(req.shared()).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["workspace", "bootstrap"] => match method {
+            "GET" => ok_json(
+                bootstrap::workspace_bootstrap(req.shared(), rpc_try!(req.query()))
+                    .await
+                    .0,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["workspace", "monitor"] => match method {
+            "GET" => ok_json(
+                bootstrap::workspace_monitor(req.shared(), rpc_try!(req.query()))
+                    .await
+                    .0,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins"] => match method {
+            "GET" => ok_json(plugins(req.shared()).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "confirm"] => match method {
+            "POST" => {
+                ok_admin(confirm(req.shared(), (*id).to_string(), rpc_try!(req.json())).await)
+            }
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "enable"] => match method {
+            "POST" => ok_admin(enable(req.shared(), (*id).to_string()).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "disable"] => match method {
+            "POST" => ok_admin(disable(req.shared(), (*id).to_string()).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "reload"] => match method {
+            "POST" => ok_admin(reload(req.shared(), (*id).to_string()).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "ui", method_name] => match method {
+            "POST" => ok_admin(
+                ui_call(
+                    req.shared(),
+                    (*id).to_string(),
+                    (*method_name).to_string(),
+                    rpc_try!(req.json()),
+                )
+                .await,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "settings", module] => match method {
+            "GET" => ok_json(
+                get_settings(req.shared(), (*id).to_string(), (*module).to_string())
+                    .await
+                    .0,
+            ),
+            "PUT" => ok_admin(
+                put_settings(
+                    req.shared(),
+                    (*id).to_string(),
+                    (*module).to_string(),
+                    rpc_try!(req.json()),
+                )
+                .await,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "granted-hosts"] => match method {
+            "GET" => ok_json(
+                config_routes::get_grants(req.shared(), (*id).to_string())
+                    .await
+                    .0,
+            ),
+            "PUT" => ok_admin(
+                config_routes::put_grants(req.shared(), (*id).to_string(), rpc_try!(req.json()))
+                    .await,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["plugins", id, "curated-meta", kind] => match method {
+            "GET" => ok_admin(
+                plugin_curated_meta(
+                    req.shared(),
+                    (*id).to_string(),
+                    (*kind).to_string(),
+                    rpc_try!(req.query()),
+                )
+                .await,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["admin-keys"] => match method {
+            "GET" => ok_json(list_admin_keys(req.shared()).await.0),
+            "POST" => ok_admin(add_admin_key(req.shared(), rpc_try!(req.json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["admin-keys", id] => match method {
+            "DELETE" => ok_admin(remove_admin_key(req.shared(), (*id).to_string()).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["api-keys"] => match method {
+            "GET" => ok_json(list_api_keys(req.shared()).await.0),
+            "POST" => ok_admin(add_api_key(req.shared(), rpc_try!(req.json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["api-keys", id] => match method {
+            "DELETE" => ok_admin(remove_api_key(req.shared(), (*id).to_string()).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["keypools"] => match method {
+            "GET" => ok_admin(keypools(req.shared()).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["keypools", plugin, pool, "keys"] => match method {
+            "POST" => ok_admin(
+                add_pool_key(
+                    req.shared(),
+                    (*plugin).to_string(),
+                    (*pool).to_string(),
+                    rpc_try!(req.json()),
+                )
+                .await,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["keypools", plugin, pool, "keys", key] => match method {
+            "PUT" => {
+                let key_id = match key.parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return handled(Err(bad_path_param(key))),
+                };
+                ok_admin(
+                    update_pool_key(
+                        req.shared(),
+                        (*plugin).to_string(),
+                        (*pool).to_string(),
+                        key_id,
+                        rpc_try!(req.json()),
+                    )
+                    .await,
+                )
+            }
+            "DELETE" => {
+                let key_id = match key.parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return handled(Err(bad_path_param(key))),
+                };
+                ok_admin(
+                    remove_pool_key(
+                        req.shared(),
+                        (*plugin).to_string(),
+                        (*pool).to_string(),
+                        key_id,
+                    )
+                    .await,
+                )
+            }
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["keypools", plugin, pool, "strategy"] => match method {
+            "PUT" => ok_admin(
+                set_strategy(
+                    req.shared(),
+                    (*plugin).to_string(),
+                    (*pool).to_string(),
+                    rpc_try!(req.json()),
+                )
+                .await,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["providers"] => match method {
+            "GET" => ok_json(list_providers(req.shared()).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["providers", "protocol"] => match method {
+            "PUT" => ok_admin(put_provider_protocol(req.shared(), rpc_try!(req.json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["providers", "quota"] => match method {
+            "GET" => ok_json(providers_quota(req.shared(), rpc_try!(req.query())).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["providers", "quota", "refresh"] => match method {
+            "POST" => ok_admin(refresh_provider_quota(req.shared(), rpc_try!(req.json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["providers", plugin, provider, "authorize"] => match method {
+            "POST" => ok_admin(
+                authorize(
+                    req.shared(),
+                    (*plugin).to_string(),
+                    (*provider).to_string(),
+                    rpc_try!(req.json()),
+                )
+                .await,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["providers", plugin, provider, "finish"] => match method {
+            "POST" => ok_admin(
+                finish(
+                    req.shared(),
+                    (*plugin).to_string(),
+                    (*provider).to_string(),
+                    rpc_try!(req.json()),
+                )
+                .await,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["shutdown"] => match method {
+            "POST" => ok_json(shutdown(req.shared()).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["logs", "files"] => match method {
+            "GET" => ok_json(list_log_files(req.shared()).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["logs", "tail"] => match method {
+            "GET" => ok_admin(tail_log_file(req.shared(), rpc_try!(req.query())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["logs", "clear"] => match method {
+            "POST" => ok_admin(clear_logs(req.shared()).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["models", "detailed"] => match method {
+            "GET" => ok_json(models_detailed(req.shared()).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["models", "policy"] => match method {
+            "GET" => ok_json(get_model_policy(req.shared()).await.0),
+            "PUT" => ok_admin(put_model_policy(req.shared(), rpc_try!(req.json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["network"] => match method {
+            "GET" => ok_admin(get_network(req.shared()).await),
+            "PUT" => ok_admin(put_network(req.shared(), rpc_try!(req.json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["network", "test"] => match method {
+            "POST" => ok_admin(test_network(req.shared(), rpc_try!(req.opt_json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["storage"] => match method {
+            "GET" => ok_json(storage_stats(req.shared()).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["storage", "clear-cache"] => match method {
+            "POST" => ok_admin(clear_cache(req.shared()).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["requests"] => match method {
+            "GET" => ok_json(requests(req.shared(), rpc_try!(req.query())).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["requests", "inflight"] => match method {
+            "GET" => ok_json(requests_inflight(req.shared()).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["usage", "summary"] => match method {
+            "GET" => ok_json(usage_summary(req.shared(), rpc_try!(req.query())).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["usage", "traces"] => match method {
+            "GET" => ok_json(
+                usage_list_traces(req.shared(), rpc_try!(req.query()))
+                    .await
+                    .0,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["usage", "traces", id] => match method {
+            "GET" => ok_json(usage_trace_detail(req.shared(), (*id).to_string()).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["usage", "traces", id, "preview"] => match method {
+            "GET" => ok_json(
+                usage_trace_preview(req.shared(), (*id).to_string(), rpc_try!(req.query()))
+                    .await
+                    .0,
+            ),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["usage", "budget"] => match method {
+            "GET" => ok_json(usage_budget(req.shared(), rpc_try!(req.query())).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["usage", "clear"] => match method {
+            "POST" => ok_json(usage_clear(req.shared()).await.0),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["zone-profiles"] => match method {
+            "GET" => ok_json(list_zone_profiles(req.shared()).await.0),
+            "POST" => ok_admin(add_zone_profile(req.shared(), rpc_try!(req.json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["zone-profiles", id] => match method {
+            "PUT" => ok_admin(
+                update_zone_profile(req.shared(), (*id).to_string(), rpc_try!(req.json())).await,
+            ),
+            "DELETE" => ok_admin(remove_zone_profile(req.shared(), (*id).to_string()).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["pipeline"] => match method {
+            "GET" => ok_json(get_pipeline(req.shared()).await.0),
+            "PUT" => ok_admin(put_pipeline(req.shared(), rpc_try!(req.json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["protocol"] => match method {
+            "GET" => ok_json(get_protocol(req.shared()).await.0),
+            "PUT" => ok_admin(put_protocol(req.shared(), rpc_try!(req.json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["router"] => match method {
+            "GET" => ok_json(get_router(req.shared()).await.0),
+            "PUT" => ok_admin(put_router(req.shared(), rpc_try!(req.json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["web-search", "policy"] => match method {
+            "GET" => ok_json(get_web_search_policy(req.shared()).await.0),
+            "PUT" => ok_admin(put_web_search_policy(req.shared(), rpc_try!(req.json())).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        ["observers", id, "flush"] => match method {
+            "POST" => ok_admin(flush_observer(req.shared(), (*id).to_string()).await),
+            _ => rpc::DispatchMatch::MethodNotAllowed,
+        },
+        _ => rpc::DispatchMatch::NotFound,
+    }
 }
 
 pub(super) fn admin_key_hash_valid(shared: &Shared, key_hash: &str) -> bool {
@@ -307,43 +667,35 @@ impl Shared {
     }
 }
 
-async fn status(State(s): State<Arc<Shared>>) -> Json<Status> {
+async fn status(s: Arc<Shared>) -> Json<Status> {
     Json(s.status_snapshot())
 }
 
-async fn plugins(State(s): State<Arc<Shared>>) -> Json<Vec<zenpie_api::PluginInfo>> {
+async fn plugins(s: Arc<Shared>) -> Json<Vec<zenpie_api::PluginInfo>> {
     Json(s.plugin_infos())
 }
 
-async fn confirm(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-    Json(req): Json<ConfirmRequest>,
-) -> AdminResult<Value> {
+async fn confirm(s: Arc<Shared>, id: String, req: ConfirmRequest) -> AdminResult<Value> {
     s.confirm_plugin(&id, &req.expected_sha256).await?;
     Ok(Json(json!({"ok": true})))
 }
 
-async fn enable(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
+async fn enable(s: Arc<Shared>, id: String) -> AdminResult<Value> {
     s.set_enabled(&id, true).await?;
     Ok(Json(json!({"ok": true})))
 }
 
-async fn disable(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
+async fn disable(s: Arc<Shared>, id: String) -> AdminResult<Value> {
     s.set_enabled(&id, false).await?;
     Ok(Json(json!({"ok": true})))
 }
 
-async fn reload(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
+async fn reload(s: Arc<Shared>, id: String) -> AdminResult<Value> {
     s.reload_plugin(&id).await?;
     Ok(Json(json!({"ok": true})))
 }
 
-async fn ui_call(
-    State(s): State<Arc<Shared>>,
-    Path((id, method)): Path<(String, String)>,
-    Json(args): Json<Value>,
-) -> AdminResult<Value> {
+async fn ui_call(s: Arc<Shared>, id: String, method: String, args: Value) -> AdminResult<Value> {
     if !["describe", "render-view", "invoke-action"].contains(&method.as_str()) {
         return Err(AdminError::new(
             StatusCode::NOT_FOUND,
@@ -390,10 +742,7 @@ async fn ui_call(
     Ok(Json(value))
 }
 
-async fn get_settings(
-    State(s): State<Arc<Shared>>,
-    Path((id, module)): Path<(String, String)>,
-) -> Json<Value> {
+async fn get_settings(s: Arc<Shared>, id: String, module: String) -> Json<Value> {
     if s.is_local_plugin(&id)
         && let Some(host) = &s.local_host
     {
@@ -406,9 +755,10 @@ async fn get_settings(
 }
 
 async fn put_settings(
-    State(s): State<Arc<Shared>>,
-    Path((id, module)): Path<(String, String)>,
-    Json(value): Json<Value>,
+    s: Arc<Shared>,
+    id: String,
+    module: String,
+    value: Value,
 ) -> AdminResult<Value> {
     if !value.is_object() {
         return Err(AdminError::new(
@@ -459,7 +809,7 @@ async fn put_settings(
     Ok(Json(json!({"ok": true, "revision": s.revision()})))
 }
 
-async fn shutdown(State(s): State<Arc<Shared>>) -> Json<Value> {
+async fn shutdown(s: Arc<Shared>) -> Json<Value> {
     s.request_shutdown();
     Json(json!({"ok": true}))
 }
@@ -547,9 +897,10 @@ pub(crate) async fn invoke_plugin_action_any(
 }
 
 async fn plugin_curated_meta(
-    State(s): State<Arc<Shared>>,
-    Path((id, kind)): Path<(String, String)>,
-    crate::gateway::Query(q): crate::gateway::Query<CuratedMetaQuery>,
+    s: Arc<Shared>,
+    id: String,
+    kind: String,
+    q: CuratedMetaQuery,
 ) -> AdminResult<Value> {
     match kind.as_str() {
         "mcp_curated" => Ok(Json(
@@ -597,9 +948,7 @@ pub(crate) async fn build_detailed_models(s: &Shared) -> Vec<zenpie_api::Inferen
     super::inference::catalog::detailed_models_for_admin(s, None).await
 }
 
-async fn models_detailed(
-    State(s): State<Arc<Shared>>,
-) -> Json<Vec<zenpie_api::InferenceModelItem>> {
+async fn models_detailed(s: Arc<Shared>) -> Json<Vec<zenpie_api::InferenceModelItem>> {
     Json(build_detailed_models(&s).await)
 }
 
@@ -693,9 +1042,10 @@ mod tests {
         });
 
         put_settings(
-            State(Arc::clone(&gw.shared)),
-            Path(("router-basic".into(), "default".into())),
-            Json(payload),
+            Arc::clone(&gw.shared),
+            "router-basic".into(),
+            "default".into(),
+            payload,
         )
         .await
         .expect("put_settings succeeds with sanitized flags");
@@ -744,9 +1094,10 @@ mod tests {
             ]
         });
         let err = put_settings(
-            State(Arc::clone(&gw.shared)),
-            Path(("router-basic".into(), "default".into())),
-            Json(bad_effort),
+            Arc::clone(&gw.shared),
+            "router-basic".into(),
+            "default".into(),
+            bad_effort,
         )
         .await;
         assert!(
@@ -757,39 +1108,10 @@ mod tests {
 
     #[tokio::test]
     async fn c1_non_loopback_admin_peer_rejected_on_local_host_routes() {
-        use axum::body::Body;
-        use axum::extract::ConnectInfo;
-        use axum::http::{HeaderValue, Request as HttpRequest};
+        use crate::gateway::state::PeerLocality;
         use std::net::SocketAddr;
-        use tower::ServiceExt;
 
         let gw = crate::gateway::state::test_support::new_test_gateway_local("admin-c1-loopback");
-        let remote_addr: SocketAddr = "192.168.1.50:54321".parse().expect("parse remote addr");
-
-        let router = super::super::local_import::admin_routes().with_state(Arc::clone(&gw.shared));
-        let mut req = HttpRequest::builder()
-            .method("POST")
-            .uri(paths::LOCAL_IMPORT_PROBE)
-            .header("content-type", "application/json")
-            .header("x-forwarded-for", HeaderValue::from_static("127.0.0.1"))
-            .header("x-real-ip", HeaderValue::from_static("127.0.0.1"))
-            .body(Body::from(
-                r#"{"plugin_id":"p","authorize_response":{"local_import":{"sources":[]}}}"#,
-            ))
-            .expect("build local import req");
-        req.extensions_mut().insert(ConnectInfo(remote_addr));
-
-        let resp = router
-            .oneshot(req)
-            .await
-            .expect("oneshot local import route");
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "non-loopback admin peer must be rejected with 403 even on non-headless gateway"
-        );
-
-        use crate::gateway::state::PeerLocality;
         let addr = |s: &str| s.parse::<SocketAddr>().expect("parse addr");
         assert!(PeerLocality::from_addr(addr("127.0.0.1:1234")).is_loopback());
         assert!(PeerLocality::from_addr(addr("[::1]:1234")).is_loopback());
@@ -798,32 +1120,23 @@ mod tests {
         assert!(!PeerLocality::from_addr(addr("[2001:db8::1]:1234")).is_loopback());
         assert!(!PeerLocality::from_addr(addr("[::ffff:192.168.1.50]:1234")).is_loopback());
 
-        let rpc_router = Router::new()
-            .merge(super::super::local_import::admin_routes())
-            .merge(super::super::skills_hub::admin_routes())
-            .merge(super::super::agents::admin_routes())
-            .with_state(Arc::clone(&gw.shared));
         for (method, path, body) in [
             (
-                axum::http::Method::POST,
+                Method::POST,
                 paths::LOCAL_IMPORT_PROBE,
                 br#"{"plugin_id":"p","authorize_response":{"local_import":{"sources":[]}}}"#
                     .to_vec(),
             ),
-            (axum::http::Method::GET, paths::SKILLS_EXTERNAL, Vec::new()),
+            (Method::GET, paths::SKILLS_EXTERNAL, Vec::new()),
+            (Method::POST, paths::AGENTS_REDETECT, b"{}".to_vec()),
             (
-                axum::http::Method::POST,
-                paths::AGENTS_REDETECT,
-                b"{}".to_vec(),
-            ),
-            (
-                axum::http::Method::PUT,
+                Method::PUT,
                 "/api/v1/agents/agent-claude/policy",
                 b"{}".to_vec(),
             ),
         ] {
             let msg = ws::dispatch_ws_rpc(
-                rpc_router.clone(),
+                Arc::clone(&gw.shared),
                 1,
                 method,
                 path.parse().expect("parse uri"),
@@ -849,9 +1162,9 @@ mod tests {
         }
 
         let msg = ws::dispatch_ws_rpc(
-            rpc_router.clone(),
+            Arc::clone(&gw.shared),
             2,
-            axum::http::Method::POST,
+            Method::POST,
             paths::LOCAL_IMPORT_PROBE.parse().expect("parse uri"),
             br#"{"plugin_id":"p","authorize_response":{}}"#.to_vec(),
             PeerLocality::LOOPBACK,

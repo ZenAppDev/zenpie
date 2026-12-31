@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use zenpie_api::{SyncBackendUiHints, SyncTestResult};
@@ -445,7 +445,7 @@ pub(super) async fn plan_merge(
     let b = backend
         .filter(|b| b.plan_merge)
         .ok_or(SyncError::PluginNotInstalled)?;
-    let all_keys: BTreeSet<&str> = input
+    let all_keys: HashSet<&str> = input
         .base_hashes
         .keys()
         .chain(input.local_files.keys())
