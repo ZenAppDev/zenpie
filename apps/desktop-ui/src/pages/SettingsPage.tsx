@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -13,10 +13,12 @@ import { Button } from '@/components/panelui/button';
 import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { BrandLogo } from '../art';
-import { Line, Notice, Seg, Sub } from '../components/shared';
+import { Facts, Line, Notice, Seg, Sub } from '../components/shared';
 import { installGatewayLabel, localGatewayText } from '../format';
 import { useI18n } from '../i18n';
 import type { LocalePreference, UiOtaComponentState, UiOtaPrefs, UiSnapshot } from '../types';
+
+const splitHosts = (list: string) => [...new Set(list.split(/[,，\s]+/).filter(Boolean))];
 
 export type SettingsSection = 'plugins' | 'network' | 'sync' | 'general';
 
@@ -105,7 +107,7 @@ function PluginsSection({
       {snapshot.plugins.length > 0 ? (
         <div className="divide-y border-y">
           {snapshot.plugins.map((p) => (
-            <div key={`${p.host}:${p.id}`} className="flex min-h-14 items-center justify-between gap-3 py-2">
+            <div key={`${p.host}:${p.id}`} className="flex min-h-[52px] items-center justify-between gap-3 py-1.5">
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 <span className="grid size-7 shrink-0 place-items-center">
                   <BrandLogo hint={p.name} icon={p.icon} w={20} marks={snapshot.marks} />
@@ -181,6 +183,64 @@ function PluginsSection({
   );
 }
 
+/** The addresses that skip the proxy, as chips. Editing takes their place in the same row. */
+function NoProxyList({ value, disabled, onSave }: { value: string; disabled: boolean; onSave: (hosts: string) => void }) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState<string | null>(null);
+  const hosts = splitHosts(value);
+  const save = () => {
+    if (draft === null) return;
+    const next = splitHosts(draft).join(',');
+    if (next !== hosts.join(',')) onSave(next);
+    setDraft(null);
+  };
+  return (
+    <div data-t="no-proxy" className="flex min-h-[52px] items-start gap-3 px-4 py-2">
+      <span className="shrink-0 pt-1.5 text-[13px] text-muted-foreground">{t('settings.network.noProxy')}</span>
+      {draft === null ? (
+        <>
+          <ul className="flex min-w-0 flex-1 flex-wrap gap-1.5 pt-1">
+            {hosts.map((host) => (
+              <li key={host} title={host} className="max-w-full truncate rounded-md bg-secondary px-2 font-mono text-[12px] leading-6 text-secondary-foreground/80">
+                {host}
+              </li>
+            ))}
+            {hosts.length === 0 ? <li className="text-[13px] leading-6 text-muted-foreground">{t('settings.network.noProxyEmpty')}</li> : null}
+          </ul>
+          <Button size="sm" variant="ghost" data-t="net-no-proxy-edit" disabled={disabled} className="-mr-2.5 text-muted-foreground" onClick={() => setDraft(hosts.join(', '))}>
+            {t('settings.network.noProxyEdit')}
+          </Button>
+        </>
+      ) : (
+        <>
+          <Input
+            autoFocus
+            data-t="net-no-proxy"
+            aria-label={t('settings.network.noProxy')}
+            placeholder="127.0.0.1, localhost"
+            value={draft}
+            className="min-w-0 flex-1 font-mono text-[13px]"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'Enter') save();
+              if (e.key === 'Escape') setDraft(null);
+            }}
+          />
+          <div className="-mr-2.5 flex shrink-0 gap-1">
+            <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
+              {t('common.cancel')}
+            </Button>
+            <Button size="sm" variant="secondary" data-t="net-no-proxy-save" onClick={save}>
+              {t('common.save')}
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function NetworkSection({
   snapshot,
   onLoad,
@@ -238,10 +298,32 @@ function NetworkSection({
   const isCustomMode = mode.startsWith('profile:');
   const resolvedTarget = isCustomMode ? `profile:${activeProfileId}` : mode;
 
+  const sourceName = (source: string) =>
+    source === 'direct'
+      ? t('settings.network.mode.direct')
+      : source === 'system'
+        ? t('settings.network.mode.system')
+        : source === 'env'
+          ? t('settings.network.mode.env')
+          : source.startsWith('profile') || source === 'custom'
+            ? t('settings.network.mode.custom')
+            : source;
+
   const handleSave = () => {
     setDirty(false);
     setSyncedSig(netSig);
     onSave(resolvedTarget, noProxy, isCustomMode ? proxyUrl : null);
+    showSavedTip();
+  };
+
+  /** Saves the list alone: a proxy mode that was picked but not saved stays as it is. */
+  const saveNoProxy = (hosts: string) => {
+    setNoProxy(hosts);
+    onSave(netMode, hosts, netMode.startsWith('profile:') ? netProxyUrl : null);
+    showSavedTip();
+  };
+
+  const showSavedTip = () => {
     setSavedTip(true);
     if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
     savedTimerRef.current = window.setTimeout(() => {
@@ -286,36 +368,19 @@ function NetworkSection({
             />
           </Line>
         ) : null}
-        <Line n={t('settings.network.noProxy')}>
-          <Input
-            data-t="net-no-proxy"
-            aria-label={t('settings.network.noProxy')}
-            placeholder="127.0.0.1,localhost"
-            value={noProxy}
-            onChange={(e) => {
-              setNoProxy(e.target.value);
-              setDirty(true);
-            }}
-            className="max-w-md font-mono text-[13px]"
-          />
-        </Line>
-        {net?.effectiveSource ? (
-          <Line n={t('settings.network.effective')}>
-            <span className="text-[13px] text-muted-foreground">
-              {net.effectiveSource === 'direct'
-                ? t('settings.network.mode.direct')
-                : net.effectiveSource === 'system'
-                  ? t('settings.network.mode.system')
-                  : net.effectiveSource === 'env'
-                    ? t('settings.network.mode.env')
-                    : net.effectiveSource.startsWith('profile') || net.effectiveSource === 'custom'
-                      ? t('settings.network.mode.custom')
-                      : net.effectiveSource}
-              {net.effectiveProxy ? ` · ${net.effectiveProxy}` : ''}
-            </span>
-          </Line>
-        ) : null}
         </div>
+        {net?.effectiveSource ? (
+          <Facts
+            items={[
+              { label: t('settings.network.effective'), value: sourceName(net.effectiveSource) },
+              { label: t('settings.network.proxyUrl'), value: net.effectiveProxy || t('settings.network.noProxyUrl') },
+              ...(net.testResult?.ok && net.testResult.latencyMs != null
+                ? [{ label: t('settings.sync.latency'), value: `${net.testResult.latencyMs} ms` }]
+                : []),
+            ]}
+          />
+        ) : null}
+        {mode === 'direct' ? null : <NoProxyList value={noProxy} disabled={!net} onSave={saveNoProxy} />}
       </section>
 
       <div className="flex flex-wrap items-center gap-2.5 pt-2">
@@ -428,9 +493,38 @@ function SyncSection({
   };
 
   const bannerError = formError ?? pairing.connectError ?? pairing.probeError;
+  const activeServer = ws.servers.find((srv) => srv.id === ws.active);
+  const offline = snapshot.service !== 'connected' && snapshot.service !== 'connecting';
 
   return (
     <div className="space-y-4">
+      <Facts
+        items={[
+          {
+            label: t('settings.sync.currentNode'),
+            value: ws.active === 'local' ? t('settings.sync.localService') : (activeServer?.name ?? ws.active),
+          },
+          activeServer?.latencyMs != null && !offline
+            ? { label: t('settings.sync.latency'), value: `${activeServer.latencyMs} ms` }
+            : {
+                label: t('settings.sync.connection'),
+                value: offline
+                  ? t('workspace.status.disconnected')
+                  : snapshot.service === 'connecting'
+                    ? t('workspace.status.connecting')
+                    : t('workspace.status.connected'),
+                tone: offline ? ('danger' as const) : undefined,
+              },
+          {
+            label: t('settings.sync.statusLabel'),
+            value: !sync
+              ? t('settings.sync.notInstalled')
+              : sync.enabled
+                ? t('settings.sync.pending', { local: sync.localAhead, remote: sync.remoteAhead })
+                : t('settings.sync.statusDisabled'),
+          },
+        ]}
+      />
       <section>
         <SectionHeader
           first
@@ -580,7 +674,7 @@ function SyncSection({
         ) : null}
 
         <div className="divide-y border-y">
-          <div className="flex min-h-14 items-center justify-between gap-3 py-2">
+          <div className="flex min-h-[52px] items-center justify-between gap-3 py-1.5">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="font-medium">{t('settings.sync.localService')}</span>
@@ -604,7 +698,7 @@ function SyncSection({
             const isActiveSrv = ws.active === srv.id;
             const confirming = confirmRemoveWsId === srv.id;
             return (
-              <div key={srv.id} className="flex min-h-14 items-center justify-between gap-3 py-2">
+              <div key={srv.id} className="flex min-h-[52px] items-center justify-between gap-3 py-1.5">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="truncate font-medium" title={srv.name}>
@@ -677,42 +771,22 @@ function SyncSection({
         <Sub>{t('settings.sync.gitTitle')}</Sub>
         {sync ? (
           <div className="space-y-2.5">
-            <Line n={t('settings.sync.statusLabel')}>
-              <span className="text-[13px] text-muted-foreground">
-                {sync.enabled
-                  ? t('settings.sync.statusEnabled', {
-                      repo: hideAccounts ? '••••' : sync.remoteUrl || t('settings.sync.configuredRepo'),
-                      branch: sync.branch,
-                    })
-                  : t('settings.sync.statusDisabled')}
-              </span>
-            </Line>
             {sync.enabled ? (
               <>
-                <Line n={t('settings.sync.diffLabel')}>
-                  <span className="flex flex-wrap gap-x-3 text-[13px] text-muted-foreground tabular-nums">
-                    <span>
-                      {plural(sync.localAhead, {
-                        one: 'settings.sync.localAheadOne',
-                        other: 'settings.sync.localAheadOther',
-                      })}
-                    </span>
-                    <span>
-                      {plural(sync.remoteAhead, {
-                        one: 'settings.sync.remoteAheadOne',
-                        other: 'settings.sync.remoteAheadOther',
-                      })}
-                    </span>
-                    {sync.conflicts > 0 ? (
-                      <span className="text-destructive">
-                        {plural(sync.conflicts, {
-                          one: 'settings.sync.conflictsOne',
-                          other: 'settings.sync.conflictsOther',
-                        })}
-                      </span>
-                    ) : null}
-                  </span>
-                </Line>
+                <p className="truncate text-[13px] text-muted-foreground">
+                  {t('settings.sync.statusEnabled', {
+                    repo: hideAccounts ? '••••' : sync.remoteUrl || t('settings.sync.configuredRepo'),
+                    branch: sync.branch,
+                  })}
+                </p>
+                {sync.conflicts > 0 ? (
+                  <Notice tone="danger">
+                    {plural(sync.conflicts, {
+                      one: 'settings.sync.conflictsOne',
+                      other: 'settings.sync.conflictsOther',
+                    })}
+                  </Notice>
+                ) : null}
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button size="sm" variant="secondary" onClick={() => onSyncAction('fetch')}>
                     {t('settings.sync.fetch')}
@@ -725,7 +799,9 @@ function SyncSection({
                   </Button>
                 </div>
               </>
-            ) : null}
+            ) : (
+              <p className="text-[13px] text-muted-foreground">{t('settings.sync.statusDisabled')}</p>
+            )}
             {!sync.gitAvailable ? (
               <Notice tone="warn">{t('settings.sync.gitMissing')}</Notice>
             ) : null}
@@ -773,7 +849,7 @@ function UpdateComponentRow({
   const targetVer = comp?.readyVersion ?? comp?.availableVersion ?? '';
 
   return (
-    <div className="flex min-h-14 items-center justify-between gap-3 py-2.5">
+    <div className="flex min-h-[52px] items-center justify-between gap-3 py-2">
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium">{title}</span>
@@ -876,6 +952,34 @@ function UpdateComponentRow({
               : (emptyVersionLabel ?? t('settings.ota.status.notReady'))}
           </span>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** The last row of the update card. It opens inside the card, so the settings stay with what they are about. */
+function UpdatePolicy({ summary, children }: { summary: string; children: ReactNode }) {
+  const { t } = useI18n();
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <button
+        type="button"
+        data-t="fold:update-policy"
+        aria-expanded={open}
+        aria-controls={id}
+        className="-mx-4 flex min-h-11 w-[calc(100%+2rem)] items-center gap-3 px-4 text-left transition-colors hover:bg-accent/60"
+        onClick={() => setOpen(!open)}
+      >
+        <span className="shrink-0 font-medium whitespace-nowrap">{t('settings.ota.prefs.title')}</span>
+        <span className="ml-auto min-w-0 truncate text-[13px] text-muted-foreground">{summary}</span>
+        <ChevronDownIcon className={`size-4 shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
+      </button>
+      <div id={id} className="card-fold" data-open={open ? '' : undefined} inert={!open}>
+        <div className="min-h-0 overflow-clip">
+          <div className="border-t border-border/60">{children}</div>
+        </div>
       </div>
     </div>
   );
@@ -997,15 +1101,6 @@ function GeneralSection({
           />
           <span className="text-[13px] text-muted-foreground">{t('settings.general.reduceMotionDesc')}</span>
         </Line>
-        <Line n={t('settings.general.privacy')}>
-          <Switch
-            data-t="set-hide-accounts"
-            checked={prefs.hideAccounts}
-            aria-label={t('settings.general.hideAccountsAria')}
-            onCheckedChange={(on) => onSavePrefs({ hideAccounts: on })}
-          />
-          <span className="text-[13px] text-muted-foreground">{t('settings.general.hideAccountsDesc')}</span>
-        </Line>
       </div>
 
       <Sub>{isRemote ? t('settings.general.systemRemote') : t('settings.general.system')}</Sub>
@@ -1065,6 +1160,15 @@ function GeneralSection({
             </span>
           </Line>
         ) : null}
+        <Line n={t('settings.general.privacy')}>
+          <Switch
+            data-t="set-hide-accounts"
+            checked={prefs.hideAccounts}
+            aria-label={t('settings.general.hideAccountsAria')}
+            onCheckedChange={(on) => onSavePrefs({ hideAccounts: on })}
+          />
+          <span className="text-[13px] text-muted-foreground">{t('settings.general.hideAccountsDesc')}</span>
+        </Line>
       </div>
       </section>
 
@@ -1106,7 +1210,7 @@ function GeneralSection({
           }
         />
 
-      <div className="divide-y border-y">
+      <div data-t="update-status" className="divide-y divide-border/60 overflow-clip rounded-xl bg-secondary/40 px-4 pt-1">
         <UpdateComponentRow
           title={t('settings.ota.component.desktop')}
           version={guiVer || null}
@@ -1140,86 +1244,94 @@ function GeneralSection({
             onRetry={onOtaCheck}
           />
         )}
+        <UpdatePolicy
+          summary={t(autoCheckAndDownload && !ota.autoDisabled ? 'settings.ota.prefs.summaryAuto' : 'settings.ota.prefs.summaryManual', {
+            channel:
+              otaPrefs.channel === 'prerelease'
+                ? t('settings.ota.prefs.channelPrerelease')
+                : t('settings.ota.prefs.channelStable'),
+          })}
+        >
+          <Line n={t('settings.ota.prefs.channel')}>
+            <Seg
+              label={t('settings.ota.prefs.channel')}
+              t="ota-channel"
+              disabled={busyOta}
+              v={otaPrefs.channel}
+              opts={[
+                ['stable', t('settings.ota.prefs.channelStable')],
+                ['prerelease', t('settings.ota.prefs.channelPrerelease')],
+              ]}
+              on={(v) => onOtaSetPrefs({ channel: v === 'prerelease' ? 'prerelease' : 'stable' })}
+            />
+            <span className="text-[13px] text-muted-foreground">
+              {otaPrefs.channel === 'prerelease'
+                ? t('settings.ota.prefs.channelPrereleaseDesc')
+                : t('settings.ota.prefs.channelStableDesc')}
+            </span>
+          </Line>
+          <Line n={t('settings.ota.prefs.autoUpdate')}>
+            <Switch
+              data-t="ota-auto-update"
+              checked={autoCheckAndDownload}
+              disabled={ota.autoDisabled}
+              aria-label={t('settings.ota.prefs.autoUpdateAria')}
+              onCheckedChange={(on) =>
+                onOtaSetPrefs(
+                  on
+                    ? { autoCheck: true, autoDownload: true }
+                    : { autoCheck: false, autoDownload: false, autoApply: false },
+                )
+              }
+            />
+            <span className="text-[13px] text-muted-foreground">
+              {ota.autoDisabled
+                ? t('settings.ota.prefs.autoUpdateDisabledDesc')
+                : t('settings.ota.prefs.autoUpdateDesc')}
+            </span>
+          </Line>
+          <Line n={t('settings.ota.prefs.autoApply')}>
+            <Switch
+              data-t="ota-auto-apply"
+              checked={otaPrefs.autoApply}
+              disabled={ota.autoDisabled || !autoCheckAndDownload}
+              aria-label={t('settings.ota.prefs.autoApplyAria')}
+              onCheckedChange={(on) => onOtaSetPrefs({ autoApply: on })}
+            />
+            <span className="text-[13px] text-muted-foreground">
+              {t('settings.ota.prefs.autoApplyDesc')}
+            </span>
+          </Line>
+          <Line n={t('settings.ota.prefs.autoExt')}>
+            <Switch
+              data-t="ota-auto-ext"
+              checked={autoExt}
+              aria-label={t('settings.ota.prefs.autoExtAria')}
+              onCheckedChange={(on) =>
+                onOtaSetPrefs({ autoUpdatePlugins: on, autoUpdateSkills: on })
+              }
+            />
+            <span className="text-[13px] text-muted-foreground">
+              {t('settings.ota.prefs.autoExtDesc')}
+            </span>
+          </Line>
+        </UpdatePolicy>
       </div>
       </section>
 
-      <div>
-        <Line n={t('settings.ota.prefs.channel')}>
-          <Seg
-            label={t('settings.ota.prefs.channel')}
-            t="ota-channel"
-            disabled={busyOta}
-            v={otaPrefs.channel}
-            opts={[
-              ['stable', t('settings.ota.prefs.channelStable')],
-              ['prerelease', t('settings.ota.prefs.channelPrerelease')],
-            ]}
-            on={(v) => onOtaSetPrefs({ channel: v === 'prerelease' ? 'prerelease' : 'stable' })}
-          />
-          <span className="text-[13px] text-muted-foreground">
-            {otaPrefs.channel === 'prerelease'
-              ? t('settings.ota.prefs.channelPrereleaseDesc')
-              : t('settings.ota.prefs.channelStableDesc')}
-          </span>
-        </Line>
-        <Line n={t('settings.ota.prefs.autoUpdate')}>
-          <Switch
-            data-t="ota-auto-update"
-            checked={autoCheckAndDownload}
-            disabled={ota.autoDisabled}
-            aria-label={t('settings.ota.prefs.autoUpdateAria')}
-            onCheckedChange={(on) =>
-              onOtaSetPrefs(
-                on
-                  ? { autoCheck: true, autoDownload: true }
-                  : { autoCheck: false, autoDownload: false, autoApply: false },
-              )
-            }
-          />
-          <span className="text-[13px] text-muted-foreground">
-            {ota.autoDisabled
-              ? t('settings.ota.prefs.autoUpdateDisabledDesc')
-              : t('settings.ota.prefs.autoUpdateDesc')}
-          </span>
-        </Line>
-        <Line n={t('settings.ota.prefs.autoApply')}>
-          <Switch
-            data-t="ota-auto-apply"
-            checked={otaPrefs.autoApply}
-            disabled={ota.autoDisabled || !autoCheckAndDownload}
-            aria-label={t('settings.ota.prefs.autoApplyAria')}
-            onCheckedChange={(on) => onOtaSetPrefs({ autoApply: on })}
-          />
-          <span className="text-[13px] text-muted-foreground">
-            {t('settings.ota.prefs.autoApplyDesc')}
-          </span>
-        </Line>
-        <Line n={t('settings.ota.prefs.autoExt')}>
-          <Switch
-            data-t="ota-auto-ext"
-            checked={autoExt}
-            aria-label={t('settings.ota.prefs.autoExtAria')}
-            onCheckedChange={(on) =>
-              onOtaSetPrefs({ autoUpdatePlugins: on, autoUpdateSkills: on })
-            }
-          />
-          <span className="text-[13px] text-muted-foreground">
-            {t('settings.ota.prefs.autoExtDesc')}
-          </span>
-        </Line>
-      </div>
-
-      <Sub>{isRemote ? t('settings.general.maintenanceRemote') : t('settings.general.maintenance')}</Sub>
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        <Button size="sm" variant="secondary" data-t="set-logs" onClick={onOpenLogsDir}>
+      <div data-t="maintenance" className="mt-3 flex flex-wrap items-center gap-1 border-t pt-3">
+        <span className="mr-2 text-[13px] text-muted-foreground">
+          {isRemote ? t('settings.general.maintenanceRemote') : t('settings.general.maintenance')}
+        </span>
+        <Button size="sm" variant="ghost" className="text-muted-foreground" data-t="set-logs" onClick={onOpenLogsDir}>
           <FolderOpenIcon className="size-3.5" />
           {t('settings.general.openLogs')}
         </Button>
-        <Button size="sm" variant="secondary" data-t="set-cache" disabled={serviceMissing} onClick={onClearCache}>
+        <Button size="sm" variant="ghost" className="text-muted-foreground" data-t="set-cache" disabled={serviceMissing} onClick={onClearCache}>
           {isRemote ? t('settings.general.clearRemoteCache') : t('settings.general.clearCache')}
         </Button>
         {!isRemote ? (
-          <Button size="sm" variant="secondary" data-t="set-restart" disabled={serviceMissing} onClick={onRestartDaemon}>
+          <Button size="sm" variant="ghost" className="text-muted-foreground" data-t="set-restart" disabled={serviceMissing} onClick={onRestartDaemon}>
             <RotateCwIcon className="size-3.5" />
             {t('settings.general.restartDaemon')}
           </Button>

@@ -18,6 +18,7 @@ import { BrandLogo } from '../art';
 import { AddRow, Notice, OfferModelsPicker, Pick, QuotaBar, Seg, Sub, Unit } from '../components/shared';
 import { Faces } from '../components/tools';
 import { useI18n, type PluralFn, type TranslateFn } from '../i18n';
+import { entityScale } from '../row-scale';
 import type {
   DrawerState,
   UiDirectModel,
@@ -357,6 +358,7 @@ function RoutesPanel({
   };
 
   const routes = snapshot.router.routes;
+  const scale = entityScale(routes.length);
   const directModels = snapshot.router.directModels;
 
   const candidateOptions = useMemo<CandidateOption[]>(() => {
@@ -538,21 +540,25 @@ function RoutesPanel({
             const hasCustomName = displayName.length > 0 && displayName !== route.name;
 
             return (
-              <div key={route.name} className="space-y-2.5 px-4 py-3.5">
-                <div className="flex items-center justify-between gap-3">
+              <div key={route.name} className="px-4">
+                <div className={`flex items-center justify-between gap-3 py-2 ${scale.row}`}>
                   <div className="flex min-w-0 items-center gap-3">
                     <span className="flex shrink-0 -space-x-1.5">
                       {uniqueHints.length > 0 ? (
                         uniqueHints.map((hint) => (
                           <span
                             key={hint}
-                            className="grid size-7 place-items-center rounded-full border bg-background"
+                            className="grid place-items-center rounded-full border bg-background"
+                            style={{ width: scale.box, height: scale.box }}
                           >
-                            <BrandLogo hint={hint} w={15} marks={snapshot.marks} />
+                            <BrandLogo hint={hint} w={scale.dense ? 15 : 18} marks={snapshot.marks} />
                           </span>
                         ))
                       ) : (
-                        <span className="grid size-7 place-items-center rounded-full border bg-muted/50 text-muted-foreground">
+                        <span
+                          className="grid place-items-center rounded-full border bg-muted/50 text-muted-foreground"
+                          style={{ width: scale.box, height: scale.box }}
+                        >
                           <GitBranchIcon className="size-3.5" />
                         </span>
                       )}
@@ -562,7 +568,7 @@ function RoutesPanel({
                         {hasCustomName ? (
                           <>
                             <span
-                              className="truncate text-[14.5px] font-semibold"
+                              className={`truncate font-semibold ${scale.title}`}
                               title={displayName}
                             >
                               {displayName}
@@ -573,7 +579,7 @@ function RoutesPanel({
                           </>
                         ) : (
                           <span
-                            className="truncate font-mono text-[14px] font-semibold"
+                            className={`truncate font-mono font-semibold ${scale.title}`}
                             title={route.name}
                           >
                             {route.name}
@@ -657,7 +663,7 @@ function RoutesPanel({
                 </div>
 
                 {route.candidates.length > 1 ? (
-                  <ol className="space-y-1 border-t pt-2">
+                  <ol className="space-y-1 border-t pt-2 pb-3">
                     {route.candidates.map((cand, cIdx) => (
                       <li
                         key={`${cand.model}-${cIdx}`}
@@ -810,7 +816,7 @@ function RoutesPanel({
                       return (
                         <li
                           key={model.id}
-                          className="flex items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-accent/35"
+                          className="flex items-center justify-between min-h-11 gap-3 px-4 py-1 transition-colors hover:bg-accent/35"
                         >
                           <div
                             className={`flex min-w-0 items-center gap-2.5 ${model.enabled ? '' : 'opacity-60'}`}
@@ -914,7 +920,7 @@ export function VendorsPage({
 }) {
   const { t, plural } = useI18n();
   const adding = drawer?.kind === 'new-vendor';
-  const dense = snapshot.vendors.length >= 5;
+  const { dense, box } = entityScale(snapshot.vendors.length);
 
   return (
     <div>
@@ -952,7 +958,7 @@ export function VendorsPage({
                 active={active}
                 dense={dense}
                 t={`pconf:${row.id}`}
-                pic={<BrandLogo hint={row.name} icon={row.icon} w={dense ? 30 : 38} marks={snapshot.marks} />}
+                pic={<BrandLogo hint={row.name} icon={row.icon} w={box} marks={snapshot.marks} />}
                 name={row.name}
                 sub={
                   <>

@@ -15,6 +15,7 @@ import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { bridge } from '../bridge';
 import type { SavedPluginSettingsPayload } from '../drawer-state';
+import { useDraft } from '../hooks';
 import { useI18n } from '../i18n';
 import type {
   UiAuthFinishResult,
@@ -277,6 +278,11 @@ export function DeclarativeSettingsForm({
     setProblem(null);
   }
 
+  useDraft(
+    JSON.stringify(values) !== JSON.stringify(defaultSettingsValuesOf(settings)) ||
+      hostsText !== settings.grantedHosts.join(', '),
+  );
+
   const allowHostsField = useMemo(
     () => settings.fields.find((f) => f.kind === 'allow_hosts') ?? null,
     [settings.fields],
@@ -501,6 +507,8 @@ export function ProviderLoginPanel({
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
   const [manualInput, setManualInput] = useState('');
   const [labelInput, setLabelInput] = useState('');
+  // Both fields are only on screen during a sign-in.
+  useDraft(challenge !== null && (manualInput.trim() !== '' || labelInput.trim() !== ''));
   const [copiedCode, setCopiedCode] = useState(false);
   const [statusText, setStatusText] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);

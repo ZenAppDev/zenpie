@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 import {
   ChevronRightIcon,
   CircleAlertIcon,
@@ -15,6 +15,7 @@ import { Tabs } from '@/components/panelui/tabs';
 import { BrandLogo } from '../art';
 import { formatReset } from '../format';
 import { useI18n } from '../i18n';
+import { DENSE_FROM, entityScale } from '../row-scale';
 import type { UiAgent, UiQuota, UiSnapshot, UiVendorRow } from '../types';
 
 const NOTICE = {
@@ -199,7 +200,7 @@ export function Unit({
   action?: ReactNode;
   sw?: ReactNode;
   active?: boolean;
-  /** One of many. */
+  /** One of many: `entityScale` says from when on. */
   dense?: boolean;
   onOpen?: () => void;
   t?: string;
@@ -211,11 +212,13 @@ export function Unit({
   arrived?: boolean;
 }) {
   const { t: tr } = useI18n();
+  const scale = entityScale(dense ? DENSE_FROM : 0);
   return (
     <div
+      data-drawer-row={conf ? '' : undefined}
       data-booting={booting ? 'true' : undefined}
       data-arrived={arrived ? 'true' : undefined}
-      className={`unit relative -mx-3 overflow-hidden border-b px-3 transition-colors ${dense ? 'min-h-[68px]' : 'min-h-[104px]'} ${
+      className={`unit relative -mx-3 overflow-hidden border-b px-3 transition-colors ${scale.row} ${
         active ? 'bg-accent' : 'hover:bg-accent/45'
       }`}
     >
@@ -223,12 +226,13 @@ export function Unit({
       <span className="relative z-1 grid w-[56px] place-items-center">{pic}</span>
       <button
         type="button"
+        data-drawer-open=""
         disabled={!conf}
         aria-label={tr('comp.unit.configureAria', { name })}
         className="relative z-1 flex h-full min-w-0 flex-col justify-center rounded-lg text-left disabled:cursor-default"
         onClick={onOpen}
       >
-        <span className="block truncate text-[17px] font-semibold tracking-[-0.01em]">{name}</span>
+        <span className={`block truncate font-semibold tracking-[-0.01em] ${scale.title}`}>{name}</span>
         {sub ? <span className="block truncate text-[13px] text-muted-foreground">{sub}</span> : null}
       </button>
       <div className="unit-slot relative z-1 min-w-0" data-slot="0">{picker}</div>
@@ -268,7 +272,7 @@ export function AddRow({
     <button
       type="button"
       data-t={t}
-      className={`unit -mx-3 min-h-[68px] w-[calc(100%+1.5rem)] rounded-xl px-3 text-left transition-colors ${
+      className={`unit -mx-3 min-h-[60px] w-[calc(100%+1.5rem)] rounded-xl px-3 text-left transition-colors ${
         active
           ? 'bg-accent text-foreground'
           : 'text-muted-foreground hover:bg-accent hover:text-foreground'
@@ -278,7 +282,7 @@ export function AddRow({
       <span className="grid w-[56px] place-items-center">
         <PlusIcon className="size-5" />
       </span>
-      <span className="col-start-2 -col-end-1 text-[15px] font-medium">{children}</span>
+      <span className="col-start-2 -col-end-1 text-[14px] font-medium">{children}</span>
     </button>
   );
 }
@@ -303,6 +307,90 @@ export function Sub({ flush, children }: { flush?: boolean; children: ReactNode 
     >
       {children}
     </h3>
+  );
+}
+
+/** Two or three figures at a glance, on a soft ground without a border. */
+export function Facts({ items }: { items: { label: string; value: ReactNode; tone?: 'warn' | 'danger' }[] }) {
+  return (
+    <dl
+      data-t="facts"
+      className="my-3 grid gap-x-4 gap-y-3 rounded-xl bg-secondary/40 px-4 py-3"
+      style={{ gridTemplateColumns: `repeat(${Math.min(3, items.length)}, minmax(0, 1fr))` }}
+    >
+      {items.map(({ label, value, tone }) => (
+        <div key={label} className="min-w-0">
+          <dt className="truncate text-[12px] text-muted-foreground">{label}</dt>
+          <dd
+            className={`mt-0.5 min-w-0 truncate font-medium tabular-nums ${
+              tone === 'danger' ? 'text-destructive' : tone === 'warn' ? 'text-warning' : ''
+            }`}
+            title={typeof value === 'string' ? value : undefined}
+          >
+            {value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/**
+ * Settings that are seldom touched, behind one row that says how they stand.
+ * What is inside comes in on the first opening and stays, so a draft survives folding. Errors and warnings never go in here.
+ */
+export function Fold({
+  title,
+  summary,
+  tone,
+  t,
+  defaultOpen = false,
+  open: held,
+  onOpenChange,
+  children,
+}: {
+  title: string;
+  summary?: ReactNode;
+  /** The summary speaks of something risky that is on. */
+  tone?: 'warn';
+  t: string;
+  defaultOpen?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  children: ReactNode;
+}) {
+  const id = useId();
+  const [own, setOwn] = useState(defaultOpen);
+  const open = held ?? own;
+  const [seen, setSeen] = useState(open);
+  if (open && !seen) setSeen(true);
+  return (
+    <section>
+      <button
+        type="button"
+        data-t={`fold:${t}`}
+        aria-expanded={open}
+        aria-controls={id}
+        className="-mx-3 flex min-h-11 w-[calc(100%+1.5rem)] items-center gap-2 rounded-lg px-3 text-left text-foreground/80 transition-colors hover:bg-accent/60 hover:text-foreground aria-expanded:text-foreground"
+        onClick={() => {
+          setOwn(!open);
+          onOpenChange?.(!open);
+        }}
+      >
+        <ChevronRightIcon
+          className={`size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`}
+        />
+        <span className="shrink-0 text-[13px] font-medium whitespace-nowrap">{title}</span>
+        {summary ? (
+          <span className={`ml-auto min-w-0 truncate pl-3 text-[13px] tabular-nums ${tone === 'warn' ? 'text-warning' : 'text-muted-foreground'}`}>
+            {summary}
+          </span>
+        ) : null}
+      </button>
+      <div id={id} hidden={!open} className="pb-3 pl-[22px]">
+        {seen ? children : null}
+      </div>
+    </section>
   );
 }
 
@@ -522,5 +610,14 @@ export function OfferModelsPicker({
         ))}
       </Select.Content>
     </Select>
+  );
+}
+
+/** Holds the last layer of a drawer: a soft line and room above, so the folds read apart from what is set daily. */
+export function Folds({ children }: { children: ReactNode }) {
+  return (
+    <div className="mt-5 border-t border-border/60 pt-2">
+      {children}
+    </div>
   );
 }

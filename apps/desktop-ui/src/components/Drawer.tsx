@@ -19,10 +19,16 @@ import { AgentPic, BrandLogo } from '../art';
 import { bridge } from '../bridge';
 import {
   applySavedPluginSettings,
+  FLOATING_OVERLAY_SELECTOR,
+  placeOfPress,
+  resolvePagePress,
+  HeaderPress,
+  isNewVendorDraft,
   restoreFocusOutside,
+  type PressPlace,
   type VendorSettingsSaveSource,
 } from '../drawer-state';
-import { useChanges, useIndexOnce } from '../hooks';
+import { useChanges, useDraft, useIndexOnce } from '../hooks';
 import { useI18n, type TranslateFn } from '../i18n';
 import { AddToolDrawer } from './AddToolDrawer';
 import { Changes, FileChange } from './Changes';
@@ -30,7 +36,7 @@ import { Waiting } from './Dither';
 import { KitDrawer } from './KitDrawer';
 import { NewAgentDrawer } from './NewAgentDrawer';
 import { Frame, IndexState, Opt, PluginGate } from './PluginGate';
-import { AgentModelPicker, Line, Notice, OfferModelsPicker, Pick, QuotaBar, Seg, Sub } from './shared';
+import { AgentModelPicker, Facts, Fold, Folds, Line, Notice, OfferModelsPicker, Pick, QuotaBar, Seg, Sub } from './shared';
 import { RulesDrawer, ToolDrawer } from './ToolDrawer';
 import { ConfigFieldsList, DeclarativeSettingsForm, ProviderLoginPanel } from './VendorExtras';
 import {
@@ -105,13 +111,15 @@ function AgentDrawer({
   onGoAddVendor: () => void;
   onGoTools: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, plural } = useI18n();
   const vendorQuota = agent.vendorId
     ? snapshot.vendors.find((v) => v.id === agent.vendorId)?.quota
     : null;
 
   const changes = useChanges(agent);
   const [opened, setOpened] = useState<{ agent: string; path: string } | null>(null);
+  /** Held here, since a file of the list takes the place of the whole drawer and comes back to it. */
+  const [changesOpen, setChangesOpen] = useState(false);
   const file = opened?.agent === agent.id ? changes.answer?.find((c) => c.path === opened.path) : undefined;
   if (file) {
     return (
@@ -153,57 +161,85 @@ function AgentDrawer({
             </label>
           ))}
         </div>
-        {agent.on ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            data-t="agent-go-tools"
-            className="-ml-2.5 w-fit text-muted-foreground"
-            onClick={onGoTools}
-          >
-            {t('drawer.agent.manageTools')}
-            <ChevronRightIcon className="size-3.5 opacity-60" />
-          </Button>
-        ) : null}
       </div>
     </Line>
   );
 
-  const hasAnyScope = agent.syncModels || agent.syncMcp || agent.syncSkills || agent.syncRules;
+  const scopeCount = [agent.syncModels, agent.syncMcp, agent.syncSkills, agent.syncRules].filter(Boolean).length;
+  const hasAnyScope = scopeCount > 0;
+  const toolCount = snapshot.extensions.filter((e) => e.usedBy.includes(agent.id)).length;
   const needsVendorForModel = !agent.on && agent.syncModels && snapshot.choices.length === 0;
 
   const settings = (
     <>
-      <Line n={t('comp.modelPicker.label')}>
-        <AgentModelPicker
-          agent={agent}
-          snapshot={snapshot}
-          outline
-          favorites={favorites}
-          onFavoritesChange={onFavoritesChange}
-          onChooseModel={onChooseModel}
-          onSetEffort={onSetEffort}
-          onAddVendor={onGoAddVendor}
-        />
-      </Line>
-      {agent.efforts.length > 0 ? (
-        <Line n={t('drawer.agent.effort')}>
-          <Seg
-            label={t('drawer.agent.effort')}
-            t="eff"
-            v={agent.effort ?? agent.efforts[0]?.value ?? ''}
-            opts={agent.efforts.map((e) => [e.value, e.label])}
-            on={(val) => onSetEffort(val)}
+      <div>
+        <Line n={t('comp.modelPicker.label')}>
+          <AgentModelPicker
+            agent={agent}
+            snapshot={snapshot}
+            outline
+            favorites={favorites}
+            onFavoritesChange={onFavoritesChange}
+            onChooseModel={onChooseModel}
+            onSetEffort={onSetEffort}
+            onAddVendor={onGoAddVendor}
           />
         </Line>
-      ) : null}
-      {vendorQuota ? (
-        <Line n={t('drawer.agent.quota')}>
-          <div className="w-48">
-            <QuotaBar quota={vendorQuota} />
-          </div>
-        </Line>
-      ) : null}
+        {agent.efforts.length > 0 ? (
+          <Line n={t('drawer.agent.effort')}>
+            <Seg
+              label={t('drawer.agent.effort')}
+              t="eff"
+              v={agent.effort ?? agent.efforts[0]?.value ?? ''}
+              opts={agent.efforts.map((e) => [e.value, e.label])}
+              on={(val) => onSetEffort(val)}
+            />
+          </Line>
+        ) : null}
+      </div>
+      <div className="py-2">
+        <Facts
+          items={[
+            ...(vendorQuota
+              ? [{ label: t('drawer.agent.quota'), value: <QuotaBar quota={vendorQuota} /> }]
+              : agent.vendorName
+                ? [{ label: t('vendors.tabs.vendors'), value: agent.vendorName }]
+                : []),
+            {
+              label: t('drawer.agent.toolsInUse'),
+              value: (
+                <button
+                  type="button"
+                  data-t="agent-go-tools"
+                  aria-label={t('drawer.agent.manageTools')}
+                  title={t('drawer.agent.manageTools')}
+                  className="-mx-1.5 inline-flex max-w-full items-center gap-1 rounded-md px-1.5 transition-colors hover:bg-accent"
+                  onClick={onGoTools}
+                >
+                  <span className="truncate">
+                    {plural(toolCount, { one: 'agents.toolCountOne', other: 'agents.toolCountOther' })}
+                  </span>
+                  <ChevronRightIcon className="size-3.5 shrink-0 opacity-60" />
+                </button>
+              ),
+            },
+          ]}
+        />
+      </div>
+    </>
+  );
+
+  const accessFold = (
+    <Fold
+      t="access"
+      title={t('drawer.agent.access')}
+      tone={agent.yoloMode ? 'warn' : undefined}
+      summary={
+        agent.yoloMode
+          ? t('drawer.agent.autoApproveOn')
+          : t('drawer.agent.scopeSummary', { count: scopeCount })
+      }
+    >
       <Line n={t('drawer.agent.autoApprove')}>
         <Switch
           data-t="yolo"
@@ -216,7 +252,7 @@ function AgentDrawer({
         </span>
       </Line>
       {scopeLine}
-    </>
+    </Fold>
   );
 
   const replacedEndpoints =
@@ -303,8 +339,34 @@ function AgentDrawer({
           })}
         </Notice>
       ) : null}
-      <Sub>{agent.on ? t('drawer.agent.configChanges') : t('drawer.agent.configChangesPreview')}</Sub>
-      <Changes asked={changes} onOpen={(path) => setOpened({ agent: agent.id, path })} />
+      {/* Before the first write the changes are what is being agreed to, and a failure is never folded away. */}
+      {agent.on && !changes.problem ? (
+        <Folds>
+          {accessFold}
+          <Fold
+            t="changes"
+            title={t('drawer.agent.configChanges')}
+            summary={
+              changes.answer
+                ? plural(changes.answer.length, {
+                    one: 'drawer.agent.fileCountOne',
+                    other: 'drawer.agent.fileCountOther',
+                  })
+                : undefined
+            }
+            open={changesOpen}
+            onOpenChange={setChangesOpen}
+          >
+            <Changes asked={changes} onOpen={(path) => setOpened({ agent: agent.id, path })} />
+          </Fold>
+        </Folds>
+      ) : (
+        <>
+          {agent.on ? <Folds>{accessFold}</Folds> : null}
+          <Sub>{agent.on ? t('drawer.agent.configChanges') : t('drawer.agent.configChangesPreview')}</Sub>
+          <Changes asked={changes} onOpen={(path) => setOpened({ agent: agent.id, path })} />
+        </>
+      )}
     </Frame>
   );
 }
@@ -375,6 +437,11 @@ function VendorDrawer({
     !row.address && loadedSettings?.plugin === row.plugin && loadedSettings.data?.fields.length
       ? loadedSettings.data
       : null;
+  const settingsIncomplete =
+    pluginSettings?.fields.some((f) => {
+      const value = pluginSettings.values[f.key] ?? f.default;
+      return f.required && f.kind !== 'allow_hosts' && (value === null || value === undefined || String(value).trim() === '');
+    }) ?? false;
   const [keyInput, setKeyInput] = useState('');
   const [fromSig, setFromSig] = useState(addrSig);
   const [name, setName] = useState(addrLabel);
@@ -383,7 +450,12 @@ function VendorDrawer({
   const [sending, setSending] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [addressProblem, setAddressProblem] = useState<string | null>(null);
   const savedTimerRef = useRef<number | null>(null);
+  // The address saves itself on leaving a field, except while it cannot be valid.
+  useDraft(
+    (typingKey && keyInput.trim() !== '') || Boolean(row.address && (!name.trim() || !address.trim())),
+  );
 
   if (fromSig !== addrSig) {
     setFromSig(addrSig);
@@ -392,6 +464,7 @@ function VendorDrawer({
     setProtocol(addrProto);
     setSavedNotice(false);
     setProblem(null);
+    setAddressProblem(null);
     setLoggingIn(false);
   }
 
@@ -439,7 +512,7 @@ function VendorDrawer({
     const tName = nextName.trim();
     const tAddr = nextAddr.trim();
     if (!tName || !tAddr) {
-      setProblem(t('drawer.vendor.nameAddressRequired'));
+      setAddressProblem(t('drawer.vendor.nameAddressRequired'));
       return;
     }
     if (
@@ -447,11 +520,11 @@ function VendorDrawer({
       tAddr === row.address.baseUrl &&
       nextProto === row.address.protocol
     ) {
-      setProblem(null);
+      setAddressProblem(null);
       return;
     }
     try {
-      setProblem(null);
+      setAddressProblem(null);
       await onSaveAddress(tName, tAddr, nextProto);
       setSavedNotice(true);
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
@@ -460,7 +533,7 @@ function VendorDrawer({
         setSavedNotice(false);
       }, 2000);
     } catch (err) {
-      setProblem(String(err));
+      setAddressProblem(String(err));
     }
   };
 
@@ -519,156 +592,58 @@ function VendorDrawer({
         </Line>
       ) : null}
       {row.quota ? (
-        <Line n={t('drawer.agent.quota')}>
-          <div className="w-48">
-            <QuotaBar quota={row.quota} />
-          </div>
-        </Line>
-      ) : null}
-
-      {(!isKeylessPlugin || row.keys.length > 0 || typingKey) ? (
-        <>
-          <Sub>
-            {hasLogin && !canApiKey
-              ? t('drawer.vendor.signedInAccounts')
-              : showOptionalKey
-                ? t('drawer.vendor.optionalApiKey')
-                : t('drawer.vendor.apiKey')}
-          </Sub>
-          {row.keys.map((k, idx) => {
-            const rawName = k.label.trim() || k.masked;
-            const displayName = hideAccounts
-              ? `${hasLogin && !canApiKey ? t('drawer.vendor.hiddenAccount') : t('drawer.vendor.hiddenKey')} #${idx + 1}`
-              : rawName;
-            const badState =
-              k.cooldownSecs && k.cooldownSecs > 0
-                ? t('drawer.vendor.retryAfterSecs', { secs: k.cooldownSecs })
-                : k.health === 'invalid'
-                  ? t('drawer.vendor.invalidKey')
-                  : null;
-            return (
-              <div key={k.id} className="flex min-h-11 items-center gap-2 border-b">
-                <span className="min-w-0 flex-1 truncate" title={hideAccounts ? undefined : displayName}>
-                  {displayName}
-                </span>
-                {k.label.trim() ? (
-                  <span className="text-[13px] text-muted-foreground tabular-nums">
-                    {hideAccounts ? '••••' : k.masked}
-                  </span>
-                ) : null}
-                {badState ? <span className="text-[13px] text-destructive">{badState}</span> : null}
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('drawer.vendor.deleteKeyAria', { name: displayName })}
-                  className="text-muted-foreground hover:text-destructive"
-                  onClick={() => onScheduleRemove(k.id, displayName)}
-                >
-                  <Trash2Icon className="size-3.5" />
-                </Button>
-              </div>
-            );
-          })}
-
-          {hasLogin ? (
-            loggingIn ? (
-              <div className="pt-1">
-                <ProviderLoginPanel
-                  plugin={row.plugin}
-                  provider={row.id}
-                  methods={row.authMethods}
-                  isLocalWorkspace={isLocalWorkspace}
-                  onOpenExternalUrl={onOpenExternalUrl}
-                  onSuccess={(snap) => {
-                    onSnapshot(snap);
-                    setLoggingIn(false);
-                  }}
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="-ml-2 text-muted-foreground"
-                  onClick={() => setLoggingIn(false)}
-                >
-                  {t('drawer.vendor.cancelLogin')}
-                </Button>
-              </div>
-            ) : (
-              <Opt t="add-login-account" icon={<PlusIcon className="size-4" />} onClick={() => setLoggingIn(true)}>
-                {t('drawer.vendor.signInNewAccount')}
-              </Opt>
-            )
-          ) : null}
-
-          {canApiKey ? (
-            typingKey ? (
-              <form className="flex items-center gap-2 py-2.5" onSubmit={submitKey}>
-                <Input
-                  autoFocus
-                  data-t="key"
-                  type="password"
-                  placeholder="sk-…"
-                  aria-label={t('drawer.vendor.newKeyAria')}
-                  autoComplete="off"
-                  value={keyInput}
-                  onChange={(e) => setKeyInput(e.target.value)}
-                />
-                <Button type="submit" data-t="save-key" disabled={!keyInput.trim()} loading={sending}>
-                  {t('common.add')}
-                </Button>
-              </form>
-            ) : (
-              <Opt t="type-key" icon={<PlusIcon className="size-4" />} onClick={() => setTypingKey(true)}>
-                {showOptionalKey ? t('drawer.vendor.addOptionalKey') : t('drawer.vendor.addKey')}
-              </Opt>
-            )
-          ) : null}
-        </>
-      ) : null}
-
-      {row.keys.length > 1 ? (
-        <Line n={t('drawer.vendor.strategy')}>
-          <Seg
-            label={t('drawer.vendor.strategy')}
-            t="strategy"
-            v={row.strategy || 'failover'}
-            opts={strategies}
-            on={onSetStrategy}
-          />
-        </Line>
-      ) : null}
-
-      {pluginSettings && !row.address ? (
-        <DeclarativeSettingsForm
-          plugin={row.plugin}
-          provider={row.id}
-          settings={pluginSettings}
-          onSaved={(snap, saved) => {
-            setLoadedSettings((prev) =>
-              prev && prev.plugin === row.plugin
-                ? { plugin: row.plugin, data: applySavedPluginSettings(prev.data, saved) }
-                : prev,
-            );
-            onSettingsSaved(snap);
-          }}
+        <Facts
+          items={[
+            { label: t('drawer.agent.quota'), value: <QuotaBar quota={row.quota} /> },
+            ...(row.keys.length > 0
+              ? [
+                  {
+                    label: hasLogin && !canApiKey ? t('drawer.vendor.signedInAccounts') : t('drawer.vendor.apiKey'),
+                    value: plural(
+                      row.keys.length,
+                      hasLogin && !canApiKey
+                        ? { one: 'vendors.state.accountsOne', other: 'vendors.state.accountsOther' }
+                        : { one: 'vendors.state.keysOne', other: 'vendors.state.keysOther' },
+                    ),
+                  },
+                ]
+              : []),
+          ]}
         />
       ) : null}
 
-      {showOptionalKey && row.keys.length === 0 && !typingKey ? (
-        <div className="pt-2">
-          <Opt t="type-key" icon={<PlusIcon className="size-4" />} onClick={() => setTypingKey(true)}>
-            {t('drawer.vendor.addOptionalApiKey')}
-          </Opt>
-        </div>
+      {pluginSettings ? (
+        // Without a key the settings are all there is to do here, and what is missing must be seen.
+        <Fold
+          key={`settings:${row.plugin}`}
+          t="settings"
+          title={t('drawer.vendor.connectionSettings')}
+          summary={pluginSettings.statusSummary ?? undefined}
+          defaultOpen={isKeylessPlugin || settingsIncomplete}
+        >
+          <DeclarativeSettingsForm
+            plugin={row.plugin}
+            provider={row.id}
+            settings={pluginSettings}
+            showTitle={false}
+            onSaved={(snap, saved) => {
+              setLoadedSettings((prev) =>
+                prev && prev.plugin === row.plugin
+                  ? { plugin: row.plugin, data: applySavedPluginSettings(prev.data, saved) }
+                  : prev,
+              );
+              onSettingsSaved(snap);
+            }}
+          />
+        </Fold>
       ) : null}
 
       {row.address ? (
-        <>
-          <div className="flex items-baseline justify-between">
-            <Sub>{t('drawer.vendor.connectionAutoSave')}</Sub>
-            {savedNotice ? <span className="text-[12px] text-success">{t('common.saved')}</span> : null}
-          </div>
+        <Fold
+          t="connection"
+          title={t('drawer.vendor.connectionSettings')}
+          summary={savedNotice ? <span className="text-success">{t('common.saved')}</span> : row.address.baseUrl}
+        >
           <Line n={t('common.name')}>
             <Input
               aria-label={t('common.name')}
@@ -703,10 +678,141 @@ function VendorDrawer({
               }}
             />
           </Line>
-        </>
+        </Fold>
       ) : null}
 
-      {problem ? <Notice tone="danger">{problem}</Notice> : null}
+      {addressProblem ? <Notice tone="danger">{addressProblem}</Notice> : null}
+
+      {/* The list of keys grows, so it comes last and moves nothing that is fixed. */}
+      {!isKeylessPlugin || row.keys.length > 0 || typingKey || showOptionalKey ? (
+        <div data-t="vendor-keys" className="mt-4 border-t border-border/60 pt-3">
+          {(!isKeylessPlugin || row.keys.length > 0 || typingKey) ? (
+            <>
+              <Sub>
+                {hasLogin && !canApiKey
+                  ? t('drawer.vendor.signedInAccounts')
+                  : showOptionalKey
+                    ? t('drawer.vendor.optionalApiKey')
+                    : t('drawer.vendor.apiKey')}
+              </Sub>
+              {row.keys.map((k, idx) => {
+                const rawName = k.label.trim() || k.masked;
+                const displayName = hideAccounts
+                  ? `${hasLogin && !canApiKey ? t('drawer.vendor.hiddenAccount') : t('drawer.vendor.hiddenKey')} #${idx + 1}`
+                  : rawName;
+                const badState =
+                  k.cooldownSecs && k.cooldownSecs > 0
+                    ? t('drawer.vendor.retryAfterSecs', { secs: k.cooldownSecs })
+                    : k.health === 'invalid'
+                      ? t('drawer.vendor.invalidKey')
+                      : null;
+                return (
+                  <div key={k.id} className="flex min-h-11 items-center gap-2 border-b">
+                    <span className="min-w-0 flex-1 truncate" title={hideAccounts ? undefined : displayName}>
+                      {displayName}
+                    </span>
+                    {k.label.trim() ? (
+                      <span className="text-[13px] text-muted-foreground tabular-nums">
+                        {hideAccounts ? '••••' : k.masked}
+                      </span>
+                    ) : null}
+                    {badState ? <span className="text-[13px] text-destructive">{badState}</span> : null}
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t('drawer.vendor.deleteKeyAria', { name: displayName })}
+                      className="text-muted-foreground hover:text-destructive"
+                      onClick={() => onScheduleRemove(k.id, displayName)}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </div>
+                );
+              })}
+
+              {hasLogin ? (
+                loggingIn ? (
+                  <div className="pt-1">
+                    <ProviderLoginPanel
+                      plugin={row.plugin}
+                      provider={row.id}
+                      methods={row.authMethods}
+                      isLocalWorkspace={isLocalWorkspace}
+                      onOpenExternalUrl={onOpenExternalUrl}
+                      onSuccess={(snap) => {
+                        onSnapshot(snap);
+                        setLoggingIn(false);
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="-ml-2 text-muted-foreground"
+                      onClick={() => setLoggingIn(false)}
+                    >
+                      {t('drawer.vendor.cancelLogin')}
+                    </Button>
+                  </div>
+                ) : (
+                  <Opt t="add-login-account" icon={<PlusIcon className="size-4" />} onClick={() => setLoggingIn(true)}>
+                    {t('drawer.vendor.signInNewAccount')}
+                  </Opt>
+                )
+              ) : null}
+
+              {canApiKey ? (
+                typingKey ? (
+                  <form className="flex items-center gap-2 py-2.5" onSubmit={submitKey}>
+                    <Input
+                      autoFocus
+                      data-t="key"
+                      type="password"
+                      placeholder="sk-…"
+                      aria-label={t('drawer.vendor.newKeyAria')}
+                      autoComplete="off"
+                      value={keyInput}
+                      onChange={(e) => setKeyInput(e.target.value)}
+                    />
+                    <Button type="submit" data-t="save-key" disabled={!keyInput.trim()} loading={sending}>
+                      {t('common.add')}
+                    </Button>
+                  </form>
+                ) : (
+                  <Opt t="type-key" icon={<PlusIcon className="size-4" />} onClick={() => setTypingKey(true)}>
+                    {showOptionalKey ? t('drawer.vendor.addOptionalKey') : t('drawer.vendor.addKey')}
+                  </Opt>
+                )
+              ) : null}
+            </>
+          ) : null}
+
+          {showOptionalKey && row.keys.length === 0 && !typingKey ? (
+            <div className="pt-2">
+              <Opt t="type-key" icon={<PlusIcon className="size-4" />} onClick={() => setTypingKey(true)}>
+                {t('drawer.vendor.addOptionalApiKey')}
+              </Opt>
+            </div>
+          ) : null}
+
+          {row.keys.length > 1 ? (
+            <Fold
+              t="strategy"
+              title={t('drawer.vendor.strategy')}
+              summary={strategies.find(([id]) => id === (row.strategy || 'failover'))?.[1]}
+            >
+              <Seg
+                label={t('drawer.vendor.strategy')}
+                t="strategy"
+                v={row.strategy || 'failover'}
+                opts={strategies}
+                on={onSetStrategy}
+              />
+            </Fold>
+          ) : null}
+          {problem ? <Notice tone="danger">{problem}</Notice> : null}
+        </div>
+      ) : null}
     </Frame>
   );
 }
@@ -723,6 +829,7 @@ function NewVendorDrawer({
   onSnapshot,
   onSettingsSaved,
   onOpenVendor,
+  onCreated,
   onOpenExternalUrl,
 }: {
   snapshot: UiSnapshot;
@@ -741,7 +848,9 @@ function NewVendorDrawer({
   ) => Promise<AddAddressResult>;
   onSnapshot: (snap: UiSnapshot) => void;
   onSettingsSaved: (snap: UiSnapshot) => void;
+  /** The vendor was there already, and only its drawer can go on from here. */
   onOpenVendor: (plugin: string, id: string) => void;
+  onCreated: () => void;
   onOpenExternalUrl: (url: string) => void;
 }) {
   const { locale, t } = useI18n();
@@ -899,6 +1008,19 @@ function NewVendorDrawer({
     setOnboardingHosts(pluginSettings.grantedHosts.join(', '));
   }
 
+  useDraft(
+    isNewVendorDraft(chosen, {
+      key: keyInput,
+      name,
+      address,
+      settingsChanged:
+        pluginSettings !== null &&
+        currentOnboardingSig === onboardingSig &&
+        (JSON.stringify(onboardingValues) !== JSON.stringify(defaultSettingsValuesOf(pluginSettings)) ||
+          onboardingHosts !== pluginSettings.grantedHosts.join(', ')),
+    }),
+  );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return snapshot.addable;
@@ -911,6 +1033,7 @@ function NewVendorDrawer({
 
   const handleBack = () => {
     setSelected(null);
+    setKeyInput('');
     setProblem(null);
     onClearGetting();
   };
@@ -968,7 +1091,7 @@ function NewVendorDrawer({
           onSnapshot(nextSnap);
         }
         await onAddKey(plan.plugin, plan.id, keyInput.trim());
-        onOpenVendor(plan.plugin, plan.id);
+        onCreated();
       } catch (err) {
         setProblem(String(err));
       } finally {
@@ -978,8 +1101,8 @@ function NewVendorDrawer({
       setSending(true);
       setProblem(null);
       try {
-        const res = await onAddAddress(chosen.id, name, address, protocol, keyInput);
-        onOpenVendor(res.plugin, res.id);
+        await onAddAddress(chosen.id, name, address, protocol, keyInput);
+        onCreated();
       } catch (err) {
         setProblem(String(err));
       } finally {
@@ -1231,7 +1354,7 @@ function NewVendorDrawer({
                       onOpenExternalUrl={onOpenExternalUrl}
                       onSuccess={(snap) => {
                         onSnapshot(snap);
-                        onOpenVendor(activePlan.plugin, activePlan.id);
+                        onCreated();
                       }}
                     />
                   )
@@ -1345,8 +1468,8 @@ function NewVendorDrawer({
 /** How long the drawer takes to leave, and how long it waits for what it was asked to show. */
 const LEAVE_MS = 260;
 const WAIT_MS = 4000;
-const FLOATING_OVERLAY_SELECTOR =
-  '[data-slot="select-content"],[data-slot="model-picker-content"],[data-slot="dialog-content"],[role="menu"],[role="listbox"]';
+/** A press on a drag region goes to the window system, and no click follows. A window that has not moved by then was only pressed. */
+const DRAG_MS = 180;
 
 interface HeldDrawer {
   key: string;
@@ -1435,9 +1558,10 @@ export function DrawerHost({
   onClearGetting,
   onPluginInstalled,
   onOpenExternalUrl,
-  rulesPendingLeave,
-  onRulesDirtyChange,
-  onLeaveRules,
+  onCreated,
+  pendingLeave,
+  onStay,
+  onLeave,
 }: {
   drawer: DrawerState;
   snapshot: UiSnapshot;
@@ -1448,7 +1572,8 @@ export function DrawerHost({
   onFavoritesChange: (favs: string[]) => void;
   onHideAgent: (pluginId: string) => void;
   onShowAgent: (pluginId: string) => void;
-  onClose: () => void;
+  /** Returns true if the drawer closed, false if a draft holds it. */
+  onClose: () => boolean;
   apply: Apply;
   onExtView: (view: string) => void;
   onGoTools: () => void;
@@ -1493,19 +1618,25 @@ export function DrawerHost({
   onClearGetting: () => void;
   onPluginInstalled?: (id: string) => void;
   onOpenExternalUrl: (url: string) => void;
-  rulesPendingLeave?: boolean;
-  onRulesDirtyChange?: (dirty: boolean) => void;
-  onLeaveRules?: () => void;
+  /** A new entry was made; returns true if the drawer closed for it. */
+  onCreated: (source: 'new-vendor' | 'new-ext') => boolean;
+  /** Something wants to take the drawer away while it holds a draft. */
+  pendingLeave: boolean;
+  onStay: () => void;
+  /** Gives the draft up and goes on; returns true if the drawer closed. */
+  onLeave: () => boolean;
 }) {
   const { t } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   const outside = useRef<HTMLElement | null>(null);
-  const overlayOnPointerDownRef = useRef(false);
 
   const dismissDrawer = useCallback(() => {
-    onClose();
-    restoreFocusOutside(box.current, document.activeElement, outside.current);
+    if (onClose()) restoreFocusOutside(box.current, document.activeElement, outside.current);
   }, [onClose]);
+
+  const leaveDraft = useCallback(() => {
+    if (onLeave()) restoreFocusOutside(box.current, document.activeElement, outside.current);
+  }, [onLeave]);
 
   const handleVendorSettingsSaved = useCallback(
     (snap: UiSnapshot, source: VendorSettingsSaveSource) => {
@@ -1514,6 +1645,13 @@ export function DrawerHost({
       }
     },
     [onVendorSettingsSaved],
+  );
+
+  const finishCreate = useCallback(
+    (source: 'new-vendor' | 'new-ext') => {
+      if (onCreated(source)) restoreFocusOutside(box.current, document.activeElement, outside.current);
+    },
+    [onCreated],
   );
 
   const openVendor = useCallback(
@@ -1618,9 +1756,8 @@ export function DrawerHost({
               ext={ext}
               snapshot={snap}
               apply={apply}
-              pendingLeave={rulesPendingLeave}
-              onDirtyChange={onRulesDirtyChange}
-              onLeave={onLeaveRules}
+              pendingLeave={pendingLeave}
+              onLeave={leaveDraft}
             />
           ) : (
             <ToolDrawer
@@ -1645,8 +1782,7 @@ export function DrawerHost({
             onConfirmInstall={onConfirmInstall}
             onClearGetting={onClearGetting}
             onView={onExtView}
-            onOpenDrawer={onOpenDrawer}
-            onClose={onClose}
+            onCreated={() => finishCreate('new-ext')}
           />
         ),
       };
@@ -1669,6 +1805,7 @@ export function DrawerHost({
               handleVendorSettingsSaved(nextSnap, { kind: 'new-vendor' })
             }
             onOpenVendor={openVendor}
+            onCreated={() => finishCreate('new-vendor')}
             onOpenExternalUrl={onOpenExternalUrl}
           />
         ),
@@ -1755,24 +1892,50 @@ export function DrawerHost({
     };
   }, [open, dismissDrawer]);
 
+  // No layer lies over the page: a press goes to what is under it, and this only watches.
+  useEffect(() => {
+    let pressedOn: PressPlace | null = null;
+    let overlayAtPress = false;
+    const headerPress = new HeaderPress(DRAG_MS);
+    const placeOf = (e: Event) => {
+      const target = e.target as Element;
+      return placeOfPress(target, Boolean(box.current?.contains(target)));
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      pressedOn = placeOf(e);
+      overlayAtPress = document.querySelector(FLOATING_OVERLAY_SELECTOR) !== null;
+      const onHeader =
+        open &&
+        !overlayAtPress &&
+        e.button === 0 &&
+        pressedOn === 'blank' &&
+        (e.target as Element).closest('[data-tauri-drag-region]') !== null;
+      headerPress.press(onHeader ? () => `${window.screenX},${window.screenY}` : null, dismissDrawer);
+    };
+    const onClick = (e: MouseEvent) => {
+      const outcome = resolvePagePress({ open, overlayAtPress, pressedOn, releasedOn: placeOf(e) });
+      pressedOn = null;
+      overlayAtPress = false;
+      if (outcome === 'swallow') e.stopPropagation();
+      else if (outcome === 'open') {
+        const row = (e.target as Element).closest('[data-drawer-row]');
+        row?.querySelector<HTMLElement>('[data-drawer-open]')?.click();
+      }
+      else if (outcome === 'dismiss' && !(e.target as Element).closest('[data-tauri-drag-region]')) dismissDrawer();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('click', onClick, true);
+    return () => {
+      headerPress.cancel();
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('click', onClick, true);
+    };
+  }, [open, dismissDrawer]);
+
+  const rulesOpen =
+    drawer?.kind === 'ext' && snapshot.extensions.find((e) => e.key === drawer.key)?.kind === 'rules';
+
   return (
-    <>
-      <div
-        data-slot="drawer-backdrop"
-        data-open={open ? '' : undefined}
-        aria-hidden="true"
-        className="drawer-backdrop absolute inset-x-0 top-[62px] bottom-0 z-20 bg-foreground/[0.035] dark:bg-black/25"
-        onPointerDown={() => {
-          overlayOnPointerDownRef.current = Boolean(document.querySelector(FLOATING_OVERLAY_SELECTOR));
-        }}
-        onClick={() => {
-          if (overlayOnPointerDownRef.current) {
-            overlayOnPointerDownRef.current = false;
-            return;
-          }
-          dismissDrawer();
-        }}
-      />
       <div
         ref={box}
         data-open={open ? '' : undefined}
@@ -1808,9 +1971,28 @@ export function DrawerHost({
                 {shown.body}
               </div>
             ) : null}
+            {/* The rules have an answer of their own, which can also save. */}
+            {open && pendingLeave && !rulesOpen ? (
+              <div data-t="draft-leave" className="shrink-0 border-t px-6 py-1">
+                <Notice
+                  tone="warn"
+                  action={
+                    <div className="-my-1 flex shrink-0 gap-1.5">
+                      <Button size="sm" variant="ghost" data-t="draft-discard" onClick={leaveDraft}>
+                        {t('drawer.rules.discard')}
+                      </Button>
+                      <Button size="sm" data-t="draft-stay" onClick={onStay}>
+                        {t('drawer.draft.stay')}
+                      </Button>
+                    </div>
+                  }
+                >
+                  {t('drawer.draft.notice')}
+                </Notice>
+              </div>
+            ) : null}
           </Sheet.Content>
         </Sheet>
       </div>
-    </>
   );
 }

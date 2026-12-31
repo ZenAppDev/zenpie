@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef } from 'react';
 import { useAsked } from './asked';
 import { bridge } from './bridge';
 import type { UiAgent, UiSnapshot } from './types';
@@ -26,4 +26,18 @@ export function useChanges(agent: UiAgent) {
     agent.syncRules,
   ];
   return useAsked(`${agent.id}|${settings.join('|')}`, () => bridge.agentChanges(agent.id));
+}
+
+/** Tells the shell that a drawer holds text that is not saved. */
+export const DraftContext = createContext<(id: string, dirty: boolean) => void>(() => {});
+
+/** Reports a draft while `dirty`. Call what it returns once the draft is saved, before leaving. */
+export function useDraft(dirty: boolean): () => void {
+  const report = useContext(DraftContext);
+  const id = useId();
+  useEffect(() => {
+    report(id, dirty);
+  }, [report, id, dirty]);
+  useEffect(() => () => report(id, false), [report, id]);
+  return useCallback(() => report(id, false), [report, id]);
 }

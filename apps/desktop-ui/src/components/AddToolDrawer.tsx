@@ -15,9 +15,9 @@ import { Checkbox } from '@/components/panelui/checkbox';
 import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { bridge } from '../bridge';
-import { useIndexOnce } from '../hooks';
+import { useDraft, useIndexOnce } from '../hooks';
 import { useI18n, type PluralFn, type TranslateFn } from '../i18n';
-import type { DrawerState, ExtKind, UiField, UiFound, UiRisk, UiSnapshot } from '../types';
+import type { ExtKind, UiField, UiFound, UiRisk, UiSnapshot } from '../types';
 import { Waiting } from './Dither';
 import { Frame, IndexState, PluginGate } from './PluginGate';
 import { Notice, Sub } from './shared';
@@ -272,8 +272,7 @@ export function AddToolDrawer({
   onConfirmInstall,
   onClearGetting,
   onView,
-  onOpenDrawer,
-  onClose,
+  onCreated,
 }: {
   snapshot: UiSnapshot;
   /** What was dropped on the window. A new drop is a new array. */
@@ -283,8 +282,7 @@ export function AddToolDrawer({
   onConfirmInstall: () => void;
   onClearGetting: () => void;
   onView: (view: string) => void;
-  onOpenDrawer: (next: DrawerState) => void;
-  onClose: () => void;
+  onCreated: () => void;
 }) {
   const { locale, t, plural } = useI18n();
   const [text, setText] = useState('');
@@ -311,6 +309,7 @@ export function AddToolDrawer({
     agentIdsRef.current = snapshot.agents.map((a) => a.id);
   }, [snapshot.agents]);
   useIndexOnce(snapshot, onSyncIndex);
+  const settle = useDraft(text.trim() !== '' || Object.keys(values).length > 0);
 
   const resetFields = () => {
     setFound(null);
@@ -456,8 +455,8 @@ export function AddToolDrawer({
         return;
       }
       onView(kinds.size === 1 ? [...kinds][0] : 'all');
-      if (said.keys.length === 1) onOpenDrawer({ kind: 'ext', key: said.keys[0] });
-      else onClose();
+      settle();
+      onCreated();
     } catch (err) {
       setProblem(String(err));
     } finally {

@@ -60,8 +60,8 @@ export function WorkspaceSwitcher({
           }
           className={
             isRemote
-              ? 'group/ws flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-l-[10px] py-0 pr-1 pl-2 text-start outline-none select-none transition-[background-color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-info/[0.08] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:scale-[0.98] data-popup-open:bg-info/[0.10] motion-reduce:transition-none'
-              : 'group/ws flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[10px] py-0 pr-1.5 pl-2 text-start outline-none select-none transition-[background-color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-foreground/[0.05] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:scale-[0.98] data-popup-open:bg-foreground/[0.06] motion-reduce:transition-none'
+              ? 'group/ws flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-l-[10px] py-0 pr-1 pl-2.5 text-start outline-none select-none transition-[background-color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-info/[0.08] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:scale-[0.98] data-popup-open:bg-info/[0.10] motion-reduce:transition-none'
+              : 'group/ws flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[10px] py-0 pr-1.5 pl-2.5 text-start outline-none select-none transition-[background-color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-foreground/[0.05] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:scale-[0.98] data-popup-open:bg-foreground/[0.06] motion-reduce:transition-none'
           }
         >
           <span

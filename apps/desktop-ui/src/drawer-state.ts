@@ -92,6 +92,21 @@ export function shouldClearBackgroundWaitingAgent(input: {
   return input.freshError || input.waitingFetchSettled;
 }
 
+/**
+ * Whether the model fetch a waiting agent hangs on ended with nothing to pick. A vendor's
+ * models arrive a moment before the choices made from them, so models that are on mean the
+ * choices are still coming.
+ */
+export function fetchSettledEmpty(
+  wasWaiting: boolean,
+  vendors: { fetchState: string; models: { on: boolean }[] }[],
+): boolean {
+  return (
+    wasWaiting &&
+    !vendors.some((v) => v.fetchState === 'waiting' || v.models.some((m) => m.on))
+  );
+}
+
 export interface PostVendorSettingsSaveOutcome {
   nextDrawer: DrawerState;
   nextWaitingAgent: string | null;
@@ -205,4 +220,108 @@ export function planNoticeToast(
     title: lastNotice,
     closeToastId: state.activeToast?.title === lastNotice ? state.activeToast.id : null,
   };
+}
+
+/** What floats over the page and closes by itself on a press outside. */
+export const FLOATING_OVERLAY_SELECTOR =
+  '[data-slot="select-content"],[data-slot="model-picker-content"],[data-slot="dialog-content"],[role="menu"],[role="listbox"]';
+
+/** What acts on a press by itself, so the drawer has no say in it. */
+const PAGE_CONTROL_SELECTOR =
+  'button,a,input,textarea,select,label,summary,[contenteditable="true"],[role="button"],[role="switch"],[role="tab"],[role="combobox"],[role="slider"]';
+
+export interface PressTargetLike {
+  closest(selector: string): unknown;
+}
+
+export type PressPlace = 'drawer' | 'layer' | 'control' | 'row' | 'blank';
+
+/** Sorts a press by where it lands: in the drawer, on a layer over the window, or on the page. */
+export function placeOfPress(target: PressTargetLike, inDrawer: boolean): PressPlace {
+  if (inDrawer) return 'drawer';
+  if (!target.closest('[data-shell]')) return 'layer';
+  if (target.closest(PAGE_CONTROL_SELECTOR)) return 'control';
+  if (target.closest('[data-drawer-row]')) return 'row';
+  return 'blank';
+}
+
+/**
+ * Decides what a press on the page means for the drawer, which has no layer behind it:
+ * - A press that closes a floating menu does only that (`swallow`).
+ * - A row opens from anywhere on it, which swaps the drawer in place (`open`).
+ * - A control does its own work (`ignore`).
+ * - Blank ground closes the drawer (`dismiss`), unless the press began elsewhere, such as
+ *   a text selection that is dragged out of the drawer.
+ */
+export function resolvePagePress(input: {
+  open: boolean;
+  overlayAtPress: boolean;
+  pressedOn: PressPlace | null;
+  releasedOn: PressPlace;
+}): 'ignore' | 'swallow' | 'open' | 'dismiss' {
+  const { open, overlayAtPress, pressedOn, releasedOn } = input;
+  if (overlayAtPress && (releasedOn === 'row' || releasedOn === 'blank')) return 'swallow';
+  if (pressedOn === 'row' && releasedOn === 'row') return 'open';
+  return open && pressedOn === 'blank' && releasedOn === 'blank' ? 'dismiss' : 'ignore';
+}
+
+/** Whether `next` is what the drawer already shows, so a draft in it is not at stake. */
+export function isSameDrawer(current: DrawerState, next: DrawerState): boolean {
+  if (!current || !next || current.kind !== next.kind) return false;
+  if (next.kind === 'new-ext') return !next.paths?.length;
+  if (next.kind === 'vendor') return current.kind === 'vendor' && current.plugin === next.plugin && current.id === next.id;
+  if (next.kind === 'ext') return current.kind === 'ext' && current.key === next.key;
+  if (next.kind === 'new-vendor') return true;
+  return (current as { id?: string }).id === next.id;
+}
+
+/**
+ * Whether the add-vendor form holds something typed. Back on the list there is no form,
+ * so nothing left over from it may hold the drawer.
+ */
+export function isNewVendorDraft(
+  chosen: { kind: 'plugin' | 'ready' } | { kind: 'address'; id: string; label: string; baseUrl: string } | null,
+  typed: { key: string; name: string; address: string; settingsChanged: boolean },
+): boolean {
+  if (!chosen) return false;
+  if (typed.key.trim() !== '') return true;
+  if (chosen.kind === 'ready') return typed.settingsChanged;
+  if (chosen.kind !== 'address') return false;
+  return typed.name !== (chosen.id ? chosen.label : '') || typed.address !== (chosen.id ? chosen.baseUrl : '');
+}
+
+/** Tells a press on the window's drag region from the start of a drag, by whether the window has moved after `waitMs`. */
+export class HeaderPress {
+  private readonly waitMs: number;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  constructor(waitMs: number) {
+    this.waitMs = waitMs;
+  }
+  /** Any new press gives up the one before it. `windowAt` is null for a press anywhere else. */
+  press(windowAt: (() => string) | null, onStill: () => void): void {
+    this.cancel();
+    if (!windowAt) return;
+    const from = windowAt();
+    this.timer = setTimeout(() => {
+      if (windowAt() === from) onStill();
+    }, this.waitMs);
+  }
+  cancel(): void {
+    clearTimeout(this.timer);
+  }
+}
+
+/** Drafts that are open in the drawer. Leaving waits for an answer while there is one. */
+export class DraftLedger {
+  private readonly open = new Set<string>();
+  set(id: string, dirty: boolean): void {
+    if (dirty) this.open.add(id);
+    else this.open.delete(id);
+  }
+  clear(): void {
+    this.open.clear();
+  }
+  get dirty(): boolean {
+    return this.open.size > 0;
+  }
 }

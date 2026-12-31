@@ -36,7 +36,7 @@ typography:
     letterSpacing: "-0.015em"
   row-title:
     fontFamily: "Inter Variable, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif"
-    fontSize: "1.0625rem"
+    fontSize: "0.9375rem"
     fontWeight: 600
     lineHeight: 1.35
     letterSpacing: "-0.01em"
@@ -93,12 +93,26 @@ components:
     backgroundColor: "{colors.paper-canvas}"
     textColor: "{colors.ink-primary}"
     padding: "0px 12px"
-    height: "104px"
+    height: "80px"
   agent-row-dense:
     backgroundColor: "{colors.paper-canvas}"
     textColor: "{colors.ink-primary}"
     padding: "0px 12px"
-    height: "68px"
+    height: "64px"
+  form-row:
+    backgroundColor: "{colors.paper-canvas}"
+    textColor: "{colors.ink-primary}"
+    padding: "10px 0px"
+    height: "52px"
+  matrix-row:
+    backgroundColor: "{colors.paper-canvas}"
+    textColor: "{colors.ink-primary}"
+    height: "44px"
+  detail-row:
+    backgroundColor: "{colors.paper-canvas}"
+    textColor: "{colors.ink-primary}"
+    padding: "8px 14px"
+    height: "52px"
   matrix-cell:
     backgroundColor: "{colors.paper-canvas}"
     textColor: "{colors.ink-primary}"
@@ -168,7 +182,7 @@ The palette is strictly monochrome-neutral for all structural chrome so the cura
 
 ### Hierarchy
 - **Page Title** (600 weight, 20px / 1.3 line-height, -0.015em tracking): Top-level page headers (`Agent`, `工具`, `供应商`), concise factual labels of ≤ 10 Chinese characters.
-- **Row Title** (600 weight, 17px / 1.35 line-height, -0.01em tracking): Primary entity names in Agent and Vendor rows.
+- **Row Title** (600 weight, 15.5px / 1.35 line-height, -0.01em tracking): Primary entity names in Agent, Vendor, and model-group rows; 14px in dense lists. Matrix rows use 13.5px, and two-line detail rows use 13px over 12px.
 - **Body** (400 weight, 14px / 1.45 line-height): Default workspace text, form labels, drawer body copy, and buttons.
 - **Meta** (400 weight, 13px / 1.4 line-height): Row subtitles, quota readouts (`剩余 78% · 5小时`), config paths, and notices.
 - **Caption** (500 weight, 12px / 1.3 line-height): Tool counts (`5 个工具`), dense table column headers, and filter counts; never drop below 12px.
@@ -180,12 +194,21 @@ The palette is strictly monochrome-neutral for all structural chrome so the cura
 
 ## Layout
 
-- **Application Shell:** Two-column desktop frame with a `176px` left navigation rail (`--sidebar`, housing the top `WorkspaceSwitcher` and navigation items) and a fluid scrollable main canvas (`--background`), collapsing to a responsive horizontal top navigation strip at `≤ 960px` so the minimum `860×520` window retains full workspace width.
+- **Application Shell:** Two-column desktop frame with a `176px` left navigation rail (`--sidebar`, housing the `ZenPie` wordmark with its version, the `WorkspaceSwitcher`, and the navigation items on one shared left edge, with no logo mark) and a fluid scrollable main canvas (`--background`), collapsing to a responsive horizontal top navigation strip at `≤ 960px` so the minimum `860×520` window retains full workspace width.
 - **Unit Grid (`AgentsPage` & `VendorsPage`):** 7-column aligned grid (`56px` mascot stage, flexible name/status, model picker, channel/quota, `78px` tool-count link + optional partial-sync cue, `74px` configure button, `40px` switch) with `12px` column gaps; below `940px` the `extra` column hides cleanly since it lives in the drawer. Model specs (such as `1M` context) stay inside the Model Picker rather than mixing under the channel column.
-- **Adaptive Density:** Lists switch automatically from spacious (`104px` row height, `38px` mascot) to dense (`68px` row height, `32px` mascot) once `≥ 5` agents are **added**; agents that were only detected never shrink the ones in use.
+- **Row Scale:** Every list row belongs to one of these tiers (`src/row-scale.ts` holds the first). Heights are minimums, so a row grows when its text wraps.
+
+  | Tier | Rows | Height | Title | Sprite box |
+  | --- | --- | --- | --- | --- |
+  | Entity | Agents, vendors, model groups | `80px` (`64px` dense) | `15.5px` (`14px` dense) | `38px` (`30px` dense) |
+  | Form | Settings and form rows | `52px` | `14px` | none |
+  | Detail (two lines) | Live request logs, usage tables | `52px` | `13px` over `12px`, `2px` apart | none |
+  | Matrix (one line) | Tools | `44px` | `13.5px` | none |
+
+- **Adaptive Density:** An entity list turns dense once it shows `≥ 6` rows. On `AgentsPage` only **added** agents count; agents that were only detected never shrink the ones in use.
 - **Detected Agents (`AgentsPage`):** Once an agent is in use the list holds only agents that were added. Everything that can still be added lives in one borderless strip below it (`bg-secondary/55`): `本机可用`, up to 4 pixel capsules (best-known agents first) that open the add confirmation, and `+N 更多与添加 ›` for the full drawer, where a detected agent can also be hidden. Before the first agent is added, detected ones show as rows with a primary `添加`: 4 at first, the rest behind an inline switch.
 - **Tool Matrix (`ToolsPage`):** Fluid left type/kit sidebar paired with a horizontally resilient capability matrix (`AGENT_MIN = 52px` per agent column) supporting 9+ agents without clipping.
-- **Scrollbars:** Native scrollbars are hidden everywhere, so no platform ever draws a grey gutter. Every long vertical box (`Scroll`, the kit rail, the model list, `Select`, `Sheet`, `Dialog`) scrolls inside a `ScrollArea`, whose thin thumb floats over the content and takes no width: invisible at rest, it fades in while the box scrolls or the pointer is at its right edge. Horizontal strips and short menus (fewer than 8 options shown, even when they scroll) show none.
+- **Scrollbars:** Native scrollbars are hidden everywhere, so no platform ever draws a grey gutter. Every long vertical box (`Scroll`, the navigation rail, the kit rail, `Menu`, the model list, `Select`, `Sheet`, `Dialog`) scrolls inside a `ScrollArea`, whose thin thumb floats over the content and takes no width: invisible at rest, it fades in while the box scrolls or the pointer is at its right edge. Horizontal strips and short menus (fewer than 8 options shown, even when they scroll) show none.
 - **Scroll Anchoring:** Folding/expanding sections or opening drawers never shifts the user's vertical anchor point.
 
 ## Elevation & Depth
@@ -197,6 +220,7 @@ Main surfaces are flat and separated by tonal steps (`--sidebar` vs `--backgroun
 ## Shapes
 
 - **Base Radius (`0.7rem` / `11.2px`):** Calm industrial geometry scaling cleanly from `7.2px` (small controls) and `9.2px` (buttons, inputs, matrix cells) to `11.2px` / `15.2px` (cards, toasts), `20px` (floating right-hand drawer), and full pills (`9999px`) for toggle switches.
+- **Concentric Corners:** A rounded box inside another takes the outer radius minus the padding between them (`r = R - p`), and never less than `4px`.
 - **Zero-Radius Pixel Grammar (`0px`):** All pixel sprites (`shape-rendering: crispEdges`), `4px` dormant matrix dots (`1px` corner), progress bar tracks (`2px`), and `4×4` Bayer dither cells keep crisp rectilinear edges to contrast cleanly against the softly rounded chrome.
 
 ## Components
@@ -227,6 +251,29 @@ Compact `6px` progress bar (`role="progressbar"`, max width `164px`) paired with
 
 ### Slide-Over Drawer (`Drawer`)
 Single persistent right-hand panel (`max-width: 440px`) sliding via GPU `translate` (`240ms/280ms cubic-bezier(0.32, 0.72, 0, 1)`) with in-place content swap (`140ms`). Houses agent takeover scope (`接管范围` with direct `管理规则与工具` jump) and diffs, vendor keys, MCP connection/manual probe (`测试连接` / `重新测试` / `可用工具`), and dirty-guarded global rules (`⌘S` save + unsaved leave prompt). Async refreshes keep existing lists visible in place at reduced opacity with an inline 9-cell dither indicator instead of wiping the surface blank; closing drawers keep their content frozen until the 260ms exit slide completes.
+
+**No scrim.** The page beside an open drawer stays live. `DrawerHost` sorts each press outside the drawer at the top of the document (`placeOfPress` and `resolvePagePress` in `src/drawer-state.ts`):
+- A control (navigation, switch, picker, search) does its own work.
+- Another row swaps the content in one press while the frame stays still.
+- Blank ground or the page header closes the drawer. Dragging the window by the header does not.
+- A menu, dialog, or toast above the page never closes the drawer.
+
+**Drafts.** Text that was typed but not saved holds the drawer. Closing, swapping, or leaving the page first asks `继续编辑` or `放弃` inside the drawer. A form reports its draft through `useDraft`. Every create drawer closes itself once the item is created.
+
+### Three-Layer Disclosure (`Facts` + `Fold`)
+Drawers and settings sections never list more than 6 `Label: Value` rows of equal weight in a row. They read top to bottom in three layers:
+1. **Primary controls:** What people come to change, such as the model or the agents a tool is on for, always visible.
+2. **Status block (`Facts`):** 2 or 3 columns of current state on a borderless soft fill (`bg-secondary/40`). A value that leads somewhere is a button.
+3. **Folds (`Fold`, grouped by `Folds`):** Rarely used groups, closed at rest, set apart by a soft line and a quieter `13px` title. The header carries a summary, so the current value reads without opening it.
+
+Errors and warnings never go inside a closed fold. A fold that holds something required and missing opens by itself.
+
+Folding is for groups that are long or rare. Before adding a fold, check these cases:
+- **A setting has a home.** Put it with its topic instead: `减弱动态` is under appearance and `隐私保护` is under system.
+- **The group belongs to a card.** Make it the last row of that card, and open it inside the card. `更新策略` is the last row of the update card.
+- **The value is a short list.** Show it as chips with a quiet `编辑` that turns the same row into a field. The no-proxy list works this way, and it is hidden while the mode is `直连`.
+
+**Fixed above, growing below.** In the vendor drawer, the models, the quota and the connection settings come first. The keys or accounts and their strategy follow below a soft line. A list that grows never moves a setting that does not.
 
 ### Ordered-Dither Toast (`Toast`)
 Bottom-center floating notification (`376px` uniform stack width, `limit: 3`) whose title resolves through `4×4` Bayer dither cells with a live countdown bar (`8s` undo window backed by Rust `remaining_ms` + global `⌘Z` shortcut). Every animated glyph sits inside an anchor-width `inline-grid` slot (`whitespace-pre-wrap break-words`) so 1-line and multi-line CJK/Latin toasts maintain identical line wraps across enter, update, settle, and exit with zero line-count jumping; the 2×2 Bayer status mark locks to line 1 while close/undo controls stay vertically centered.
@@ -270,6 +317,7 @@ Cross-platform pure-Rust telemetry and unified `QuotaAdapter` layer (`TraySummar
 
 ### Don't:
 - **Don't** replace pixel-character matrix switches with generic checkboxes, or wrap them in bordered tiles or green checkmark badges.
+- **Don't** put a scrim, visible or transparent, behind the drawer; it costs a second click to reach the next row.
 - **Don't** introduce a "partially enabled kit" state; kits apply binary ON/OFF semantics per agent.
 - **Don't** allow third-party plugins to supply executable animation code or custom render scripts; the desktop core owns 100% of sprite rendering and motion.
 - **Don't** hide risk-relevant paths or commands inside hover-only `title` tooltips; render them inline or in expandable disclosures.

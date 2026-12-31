@@ -14,11 +14,10 @@ import {
   useBootSleep,
   useDwellPhase,
 } from '../motion';
+import { entityScale } from '../row-scale';
 import { canonicalFaceKey, CURATED_SPRITES, resolveCanvasColor, spriteColorOf } from '../sprites';
 import type { DrawerState, UiAgent, UiNewAgent, UiQuota, UiSnapshot } from '../types';
 
-/** From here on a list is one of many: lower rows, smaller characters. */
-const MANY = 5;
 /** Detected agents shown before the rest is one press away. */
 const FIRST = 4;
 
@@ -79,7 +78,7 @@ function AgentRow({
   justAdded: boolean;
   active: boolean;
   dense: boolean;
-  size: { on: number; off: number };
+  size: number;
   favorites: string[];
   onFavoritesChange: (favs: string[]) => void;
   onOpen: () => void;
@@ -156,7 +155,7 @@ function AgentRow({
           <AgentPic
             id={agent.canonicalId}
             icon={agent.icon}
-            w={agent.on || bootTrans ? size.on : size.off}
+            w={size}
             s={shownPhase}
             stage
             transition={bootTrans}
@@ -238,7 +237,7 @@ function FoundAgents({
 }) {
   const { t, plural } = useI18n();
   const [open, setOpen] = useState(false);
-  const dense = found.length >= MANY;
+  const { dense, box } = entityScale(found.length);
   const rest = found.slice(FIRST);
 
   const row = (a: UiNewAgent) => (
@@ -246,7 +245,7 @@ function FoundAgents({
       key={a.id}
       active={addingId === a.id}
       dense={dense}
-      pic={<AgentPic id={a.canonicalId} icon={a.icon} w={dense ? 28 : 34} s="off" stage />}
+      pic={<AgentPic id={a.canonicalId} icon={a.icon} w={box} s="off" stage />}
       name={a.name}
       sub={t('agents.detectedSub')}
       action={
@@ -402,8 +401,7 @@ export function AgentsPage({
     .sort((a, b) => rankOf(a) - rankOf(b));
   const hiddenCount =
     snapshot.agents.length - visibleAgents.length + (allFound.length - found.length);
-  const dense = visibleAgents.length >= MANY;
-  const size = dense ? { on: 32, off: 28 } : { on: 38, off: 34 };
+  const { dense, box } = entityScale(visibleAgents.length);
   const adding = drawer?.kind === 'new-agent' ? drawer : null;
   const toggleAdd = (id?: string) => onOpenDrawer(adding && adding.id === id ? null : { kind: 'new-agent', id });
   const down = snapshot.service === 'stopped' || snapshot.service === 'disconnected';
@@ -453,7 +451,7 @@ export function AgentsPage({
             justAdded={recentAddedId === agent.id}
             active={active}
             dense={dense}
-            size={size}
+            size={box}
             favorites={favorites}
             onFavoritesChange={onFavoritesChange}
             onOpen={() => onOpenDrawer(active ? null : { kind: 'agent', id: agent.id })}

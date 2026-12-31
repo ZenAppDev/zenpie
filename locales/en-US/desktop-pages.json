@@ -7,11 +7,9 @@
   "nav.use": "Usage",
   "nav.set": "Settings",
   "nav.closeWindow": "Close window",
-
   "toast.undoShortcut": "Press {shortcut} to undo",
   "toast.agentAdded": "Added {name}",
   "toast.agentDisabled": "Disabled {name} and restored original config",
-
   "app.plugin.usageTitle": "Usage Tracking Plugin",
   "app.plugin.routerTitle": "Smart Router Plugin",
   "app.gateway.installing": "Installing the local ZenPie gateway",
@@ -30,7 +28,6 @@
   "app.sample.grantedAndDone": "Authorized and signed in",
   "app.sample.connectionOk": "Connected successfully",
   "app.sample.mcpAuthDone": "MCP account sign-in completed",
-
   "agents.sync.models": "Models",
   "agents.sync.mcp": "MCP",
   "agents.sync.skills": "Skills",
@@ -60,7 +57,6 @@
   "agents.addAnother": "Add another agent",
   "agents.add": "Add agent",
   "agents.indexSubject": "agent",
-
   "tools.kind.rules": "Rules",
   "tools.kind.skill": "Skills",
   "tools.kind.mcp": "MCP",
@@ -88,7 +84,6 @@
   "tools.empty.filtered": "No matching tools",
   "tools.empty.none": "No tools yet",
   "tools.empty.add": "Add",
-
   "vendors.tabs.label": "Providers and model routes",
   "vendors.tabs.vendors": "Providers",
   "vendors.tabs.routes": "Model Routes",
@@ -144,7 +139,6 @@
   "vendors.routes.directCopyAria": "Copy model ID {model}",
   "vendors.routes.directCopiedAria": "Copied model ID {model}",
   "vendors.routes.directEmpty": "No checked provider models yet",
-
   "live.inflight.callingTool": "Calling {tool}",
   "live.inflight.context": "{size} context",
   "live.inflight.input": "In {tokens}",
@@ -221,7 +215,6 @@
   "live.usage.pluginRequired": "Install the Usage Tracking plugin to view historical request logs, latency breakdown, and failovers",
   "live.traces.emptyFiltered": "No matching requests",
   "live.traces.empty": "No request history yet",
-
   "usage.chart.empty": "No trend data",
   "usage.chart.inputCache": "Input & Cache",
   "usage.chart.output": "Output",
@@ -293,7 +286,6 @@
   "usage.clear.cancel": "Cancel",
   "usage.clear.confirm": "Confirm Clear",
   "usage.clear.action": "Clear History",
-
   "settings.tabs.label": "Settings sections",
   "settings.tabs.plugins": "Plugins",
   "settings.tabs.network": "Network",
@@ -301,7 +293,6 @@
   "settings.tabs.general": "Local App",
   "settings.scope.local": "Scope: Local App",
   "settings.scope.remote": "Scope: Remote Node \"{name}\"",
-
   "settings.plugins.title": "Installed Plugins",
   "settings.plugins.updateAllOne": "Update {count} Plugin",
   "settings.plugins.updateAllOther": "Update {count} Plugins",
@@ -315,7 +306,6 @@
   "settings.plugins.confirmRemove": "Confirm Remove",
   "settings.plugins.removeAria": "Remove {name}",
   "settings.plugins.empty": "No plugins installed",
-
   "settings.network.title": "Network & Proxy",
   "settings.network.proxyMode": "Proxy Mode",
   "settings.network.mode.system": "System",
@@ -328,7 +318,9 @@
   "settings.network.save": "Save Network Settings",
   "settings.network.test": "Test Connection",
   "settings.network.saved": "Saved",
-
+  "settings.network.noProxyUrl": "Not used",
+  "settings.network.noProxyEmpty": "None",
+  "settings.network.noProxyEdit": "Edit",
   "settings.sync.workspacesTitle": "Workspaces & Remote Nodes",
   "settings.sync.collapseForm": "Collapse",
   "settings.sync.connectRemote": "Connect Remote Node",
@@ -364,11 +356,6 @@
   "settings.sync.statusEnabled": "Enabled · {repo} ({branch})",
   "settings.sync.configuredRepo": "Configured repo",
   "settings.sync.statusDisabled": "Disabled",
-  "settings.sync.diffLabel": "Changes",
-  "settings.sync.localAheadOne": "{count} local to push",
-  "settings.sync.localAheadOther": "{count} local to push",
-  "settings.sync.remoteAheadOne": "{count} remote to pull",
-  "settings.sync.remoteAheadOther": "{count} remote to pull",
   "settings.sync.conflictsOne": "{count} conflict",
   "settings.sync.conflictsOther": "{count} conflicts",
   "settings.sync.fetch": "Fetch Remote",
@@ -376,7 +363,11 @@
   "settings.sync.push": "Push Config",
   "settings.sync.gitMissing": "git was not found on this machine. Install git to enable multi-device sync",
   "settings.sync.pluginMissing": "Sync plugin is not installed",
-
+  "settings.sync.currentNode": "Current Node",
+  "settings.sync.latency": "Latency",
+  "settings.sync.connection": "Connection",
+  "settings.sync.notInstalled": "Not installed",
+  "settings.sync.pending": "{local} to push, {remote} to pull",
   "settings.general.remoteNotice": "Managing remote node \"{name}\". Appearance, tray, and CLI settings apply to this local app only",
   "settings.general.appearance": "Appearance & Interaction",
   "settings.general.appearanceRemote": "Local App · Appearance & Interaction",
@@ -451,6 +442,9 @@
   "settings.ota.prefs.autoExt": "Plugins & Skills",
   "settings.ota.prefs.autoExtAria": "Automatically update plugins and skills",
   "settings.ota.prefs.autoExtDesc": "Automatically upgrade installed official plugins and skills in the background",
+  "settings.ota.prefs.title": "Update Policy",
+  "settings.ota.prefs.summaryAuto": "{channel}, automatic",
+  "settings.ota.prefs.summaryManual": "{channel}, manual",
   "settings.general.maintenance": "Maintenance & Diagnostics",
   "settings.general.maintenanceRemote": "Node & Local Maintenance",
   "settings.general.openLogs": "Open Local Logs",

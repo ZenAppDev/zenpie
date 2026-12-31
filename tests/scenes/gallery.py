@@ -20,6 +20,7 @@ SHOTS = [
     ('kit-drawer', '新建套件抽屉'),
     ('vendors', '供应商列表'),
     ('vendor-drawer', '供应商配置抽屉'),
+    ('drawer-leave', '未保存拦截 · 供应商密钥'),
     ('new-vendor', '添加供应商抽屉'),
     ('found-agents', '本机可用的 Agent · 胶囊栏'),
     ('add-drawer', '添加 Agent 抽屉 · 可隐藏已发现项'),
@@ -37,9 +38,12 @@ SHOTS = [
     ('offer-list', '供应商 · 16 个模型的下拉'),
     ('routes', '模型路由（供应商页）'),
     ('settings', '系统设置'),
+    ('settings-network', '网络 · 当前生效与直连名单'),
+    ('settings-sync', '节点与同步 · 远程节点与待同步'),
     ('gateway-missing', '未安装本机网关'),
     ('settings-local', '本机应用 · 未安装本机网关'),
     ('settings-update', '本机应用 · 桌面端与网关均可更新'),
+    ('settings-policy', '本机应用 · 更新策略在卡内展开'),
     ('found-agents-en', '英文 · 本机可用的 Agent'),
     ('usage-en', '英文 · 用量统计'),
     ('gateway-missing-en', '英文 · 未安装本机网关'),
@@ -186,13 +190,26 @@ GALLERY_JS = r"""
     report.domViolations.push(what());
   };
 
+  const toasts = () => [...document.querySelectorAll('[data-slot^="toast"] button')];
+  /** Takes the picture once no toast lies over it. */
+  const shoot = async (name) => {
+    for (let i = 0; i < 40 && toasts().length > 0; i++) {
+      if ((await call('get_snapshot')).lastNotice) await call('clear_notice');
+      toasts().forEach((b) => b.click());
+      await sleep(100);
+    }
+    if (toasts().length > 0) report.domViolations.push(`${name}: a toast covers the picture`);
+    await raf2();
+    await call('verify_capture_png', { name: `${name}-${theme}.png` });
+  };
+
   const snap = async (name, before) => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     await sleep(420);
     if (before) await before();
     await raf2();
     auditDom(name);
-    await call('verify_capture_png', { name: `${name}-${theme}.png` });
+    await shoot(name);
     report.steps.push(name);
   };
 
@@ -235,7 +252,7 @@ GALLERY_JS = r"""
         await sleep(150);
         await raf2();
         auditDom('agents');
-        await call('verify_capture_png', { name: `agents-${theme}.png` });
+        await shoot('agents');
         report.steps.push('agents');
       }
 
@@ -247,7 +264,7 @@ GALLERY_JS = r"""
         await sleep(280);
         await raf2();
         auditDom('agent-drawer');
-        await call('verify_capture_png', { name: `agent-drawer-${theme}.png` });
+        await shoot('agent-drawer');
         report.steps.push('agent-drawer');
       }
     }
@@ -273,13 +290,29 @@ GALLERY_JS = r"""
         await sleep(280);
         await raf2();
         auditDom('kit-drawer');
-        await call('verify_capture_png', { name: `kit-drawer-${theme}.png` });
+        await shoot('kit-drawer');
         report.steps.push('kit-drawer');
       }
     }
 
+    // The drawer has no layer behind it: a press goes to the page. Only the outcome is checked, never a moment of a transition.
+    const press = (el, x, y) => {
+      const at = { bubbles: true, cancelable: true, composed: true, button: 0, clientX: x, clientY: y, pointerId: 1, isPrimary: true };
+      el.dispatchEvent(new PointerEvent('pointerdown', at));
+      el.dispatchEvent(new PointerEvent('pointerup', at));
+      el.dispatchEvent(new MouseEvent('click', at));
+    };
+    const typeInto = (field, text) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, text);
+      field.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    };
+    const panel = () => document.querySelector('[data-panel]')?.dataset.panel ?? null;
+    const ground = () => document.querySelector('main [data-scroll]');
+    const heading = () => document.getElementById('drawer-title')?.textContent;
+    const rowsNow = () => [...document.querySelectorAll('main [data-drawer-row]')];
+
     // 4-6. Vendors page and vendor drawers
-    if (wantAny('vendors', 'vendor-drawer', 'new-vendor')) {
+    if (wantAny('vendors', 'vendor-drawer', 'drawer-leave', 'new-vendor')) {
       const navProv = await waitFor(() => document.querySelector('[data-t="nav:prov"]'));
       navProv.click();
       await waitFor(() => document.querySelector('[data-t="addprov"]'));
@@ -288,7 +321,7 @@ GALLERY_JS = r"""
         await sleep(280);
         await raf2();
         auditDom('vendors');
-        await call('verify_capture_png', { name: `vendors-${theme}.png` });
+        await shoot('vendors');
         report.steps.push('vendors');
       }
 
@@ -301,9 +334,62 @@ GALLERY_JS = r"""
           await sleep(280);
           await raf2();
           auditDom('vendor-drawer');
-          await call('verify_capture_png', { name: `vendor-drawer-${theme}.png` });
+          await shoot('vendor-drawer');
           report.steps.push('vendor-drawer');
         }
+      }
+
+      if (want('drawer-leave')) {
+        if (panel() !== 'vendor') {
+          document.querySelector('[data-t^="pconf:"]').click();
+          await waitFor(() => panel() === 'vendor');
+          await sleep(400);
+        }
+        const others = rowsNow().filter((r) => r.querySelector('[data-t^="pconf:"][aria-expanded="false"]'));
+        if (others[0]) {
+          const [was, frame] = [heading(), document.querySelector('.drawer').getBoundingClientRect().left];
+          press(others[0], 300, others[0].getBoundingClientRect().top + 4);
+          await expect(() => `press: one press on another row swaps the drawer (${was} / ${heading()})`, () => panel() === 'vendor' && heading() !== was);
+          await expect(() => 'press: the frame stays where it is', () => document.querySelector('.drawer').getBoundingClientRect().left === frame);
+          const [bar, next] = [document.querySelector('header[data-tauri-drag-region]'), rowsNow().find((r) => r.querySelector('[data-t^="pconf:"][aria-expanded="false"]'))];
+          press(bar, 400, 30);
+          press(next, 300, next.getBoundingClientRect().top + 4);
+          await sleep(500);
+          await expect(() => 'press: a row right after the header keeps the drawer open', () => panel() === 'vendor');
+        } else report.domViolations.push('press: a second vendor row is needed');
+        const head = document.querySelector('header[data-tauri-drag-region]');
+        press(head, 400, 30);
+        await expect(() => 'press: the header closes the drawer', () => panel() === null);
+        await sleep(400);
+        document.querySelector('[data-t^="pconf:"]').click();
+        await waitFor(() => panel() === 'vendor');
+        press(ground(), 400, 700);
+        await expect(() => 'press: blank ground closes the drawer', () => panel() === null);
+        await sleep(400);
+        document.querySelector('[data-t^="pconf:"]').click();
+        await waitFor(() => panel() === 'vendor');
+        const connection = () => document.querySelector('[data-panel="vendor"] [data-t="fold:connection"]')?.getBoundingClientRect().top;
+        const fixedAt = connection();
+        await expect(() => 'vendor: the keys come after the connection', () => fixedAt < document.querySelector('[data-t="vendor-keys"]').getBoundingClientRect().top);
+        document.querySelector('[data-t="type-key"]')?.click();
+        const field = await waitFor(() => document.querySelector('[data-panel="vendor"] [data-t="key"]'));
+        await expect(() => `vendor: typing a key moves the connection (${fixedAt} / ${connection()})`, () => connection() === fixedAt);
+        typeInto(field, 'sk-test-draft');
+        await sleep(120);
+        field.focus();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await expect(() => 'press: Escape on a draft asks first', () => Boolean(document.querySelector('[data-t="draft-leave"]')));
+        await expect(() => 'press: the focus stays in a drawer that a draft holds', () => document.activeElement === field);
+        document.querySelector('[data-t="draft-stay"]')?.click();
+        press(ground(), 400, 700);
+        await expect(() => 'press: a draft holds the drawer', () => panel() === 'vendor' && Boolean(document.querySelector('[data-t="draft-leave"]')));
+        await snap('drawer-leave');
+        document.querySelector('[data-t="draft-stay"]')?.click();
+        await expect(() => 'press: going on keeps what was typed', () => !document.querySelector('[data-t="draft-leave"]') && field.isConnected && field.value === 'sk-test-draft');
+        press(ground(), 400, 700);
+        (await waitFor(() => document.querySelector('[data-t="draft-discard"]'))).click();
+        await expect(() => 'press: giving the draft up closes the drawer', () => panel() === null);
+        await sleep(400);
       }
 
       if (want('new-vendor')) {
@@ -314,8 +400,19 @@ GALLERY_JS = r"""
           await sleep(280);
           await raf2();
           auditDom('new-vendor');
-          await call('verify_capture_png', { name: `new-vendor-${theme}.png` });
+          await shoot('new-vendor');
           report.steps.push('new-vendor');
+          // Back on the list, a key that was typed into the form does not hold the drawer.
+          document.querySelector('[data-t="any-address"]').click();
+          typeInto(await waitFor(() => document.querySelector('[data-panel="new-vendor"] [data-t="key"]')), 'sk-test-draft');
+          await sleep(120);
+          document.querySelector('[data-panel="new-vendor"] #drawer-title button').click();
+          await waitFor(() => document.querySelector('[data-t="any-address"]'));
+          press(ground(), 400, 700);
+          await expect(() => 'press: the list of vendors closes without a question', () => panel() === null);
+          await sleep(400);
+          addProv.click();
+          await waitFor(() => panel() === 'new-vendor');
         }
       }
     }
@@ -324,8 +421,8 @@ GALLERY_JS = r"""
     if (wantAny(
       'found-agents', 'add-drawer', 'first-agents', 'first-agents-open', 'model-list',
       'many-agents', 'many-ext', 'many-kits', 'many-drawer',
-      'live', 'live-heavy', 'usage', 'usage-heavy', 'offer-list', 'routes', 'settings',
-      'gateway-missing', 'settings-local', 'settings-update',
+      'live', 'live-heavy', 'usage', 'usage-heavy', 'offer-list', 'routes', 'settings', 'settings-network', 'settings-sync',
+      'gateway-missing', 'settings-local', 'settings-update', 'settings-policy',
       'found-agents-en', 'usage-en', 'gateway-missing-en', 'settings-local-en', 'settings-update-en',
     )) {
       if (switchedAgent) {
@@ -513,6 +610,12 @@ GALLERY_JS = r"""
           await waitFor(() => !document.querySelector('[data-slot="model-picker-content"]'));
         }
         if (want('many-agents')) {
+          // The scale of DESIGN.md, counted by what is shown. The longer list goes first: one agent more would be announced.
+          const scaleOf = () => rowsNow().map((r) => `${Math.round(r.getBoundingClientRect().height)}/${getComputedStyle(r.querySelector('[data-drawer-open] > span')).fontSize}`);
+          for (const [n, want] of [[6, '64/14px'], [5, '80/15.5px']]) {
+            await settled({ ...now, agents: agents.slice(0, n) }, () => rowsNow().length === n);
+            await expect(() => `rows: ${n} agents read ${[...new Set(scaleOf())]}, not ${want}`, () => scaleOf().every((s) => s === want));
+          }
           await snap('many-agents', async () => {
             const from = performance.now();
             await waitFor(async () => {
@@ -540,13 +643,18 @@ GALLERY_JS = r"""
         if (want('many-drawer')) {
           // A snapshot of the real state may have come in between and taken the place of this one.
           (await waitFor(async () => { await many(); return document.querySelector('[data-t="item:mcp:github"]'); })).click();
-          await snap('many-drawer', many);
+          await snap('many-drawer', async () => {
+            await many();
+            const folds = () => [...document.querySelectorAll('[data-panel="ext"] [data-t^="fold:"]')];
+            await expect(() => 'many-drawer: a warning is never folded away', () => document.querySelector('[data-panel="ext"] [data-notice="warn"]')?.offsetHeight > 0);
+            await expect(() => 'many-drawer: the tools rest folded', () => folds().some((f) => f.dataset.t === 'fold:tools' && f.getAttribute('aria-expanded') === 'false'));
+          });
         }
       }
 
       // 8. Live, Usage, Fallback Routes (in Vendors), and Settings pages with rich showcase data
       let richState = null;
-      if (wantAny('live', 'live-heavy', 'usage', 'usage-heavy', 'offer-list', 'routes', 'settings', 'usage-en')) {
+      if (wantAny('live', 'live-heavy', 'usage', 'usage-heavy', 'offer-list', 'routes', 'settings', 'settings-network', 'settings-sync', 'usage-en')) {
         const t0 = Date.now();
         const iso = (minutes) => new Date(t0 + minutes * 60000 + 30000).toISOString();
         const [soon, later, month] = [iso(3 * 60 + 18), iso(4 * 1440 + 125), iso(12 * 1440)];
@@ -897,11 +1005,46 @@ GALLERY_JS = r"""
             await rich();
           });
         }
+        const setSec = (name) => document.querySelector(`[data-t="set-sec:${name}"]`);
+        if (want('settings-network')) {
+          if (!setSec('general')) {
+            document.querySelector('[data-t="nav:set"]').click();
+            await waitFor(() => setSec('general'));
+          }
+          await snap('settings-network', async () => {
+            const state = { ...richState, network: { ...(now.network ?? {}), defaultTarget: 'system', noProxy: '127.0.0.1,localhost,*.internal.example.com', proxies: [], effectiveSource: 'system', effectiveProxy: 'http://127.0.0.1:7890', testing: false, testResult: null } };
+            await settled(state, () => setSec('network'));
+            setSec('network').click();
+            await settled(state, () => document.querySelector('main').innerText.includes('127.0.0.1:7890'));
+            const list = () => document.querySelector('[data-t="no-proxy"]');
+            await expect(() => `settings-network: 3 chips (${list()?.querySelectorAll('li').length})`, () => list().querySelectorAll('li').length === 3);
+            document.querySelector('[data-t="net-no-proxy-edit"]').click();
+            await expect(() => 'settings-network: the list is edited in place', () => list().querySelector('[data-t="net-no-proxy"]')?.value.includes('*.internal.example.com') && !list().querySelector('li'));
+            list().querySelector('button').click();
+            document.querySelector('[data-t="net-mode:direct"]').click();
+            await expect(() => 'settings-network: no list for a direct connection', () => !list());
+            document.querySelector('[data-t="net-mode:system"]').click();
+            await expect(() => 'settings-network: the list is back', () => list()?.querySelectorAll('li').length === 3);
+          });
+        }
+        if (want('settings-sync')) {
+          if (!setSec('general')) {
+            document.querySelector('[data-t="nav:set"]').click();
+            await waitFor(() => setSec('general'));
+          }
+          await snap('settings-sync', async () => {
+            const state = { ...richState, sync: { enabled: true, gitAvailable: true, remoteUrl: 'github.com/example/zenpie-sync', branch: 'main', localAhead: 2, remoteAhead: 1, conflicts: 0 },
+              workspace: { ...now.workspace, servers: [{ id: 'n1', name: 'Mac Studio', inferenceUrl: 'http://192.168.1.20:3625', adminUrl: 'http://192.168.1.20:3626', latencyMs: 12, online: true }] } };
+            await settled(state, () => setSec('sync'));
+            setSec('sync').click();
+            await settled(state, () => document.querySelector('main').innerText.includes('Mac Studio'));
+          });
+        }
       }
 
       // 9-10. This machine without a gateway, both halves of the app with a new version, and English copies
       if (wantAny(
-        'gateway-missing', 'settings-local', 'settings-update',
+        'gateway-missing', 'settings-local', 'settings-update', 'settings-policy',
         'settings-update-en', 'settings-local-en', 'gateway-missing-en', 'found-agents-en', 'usage-en',
       )) {
         const without = (status, error = null) => ({ ...now, agents: [], newAgents: [], service: 'stopped', workspace: { ...now.workspace, localGateway: { status, path: null, error } } });
@@ -914,7 +1057,12 @@ GALLERY_JS = r"""
         const offered = { availableVersion: '0.4.1', notesUrl: 'https://example.com/notes' };
         const otaButtons = () => [...document.querySelectorAll('[data-t^="ota-action"], [data-t="ota-check"], [data-t^="ota-channel:"]')];
         const off = (b) => b.disabled || b.hasAttribute('data-disabled');
-        const showUpdates = () => document.querySelector('[data-t="ota-check"]').scrollIntoView({ block: 'center' });
+        // A press holds its place on the page for a moment, so the scroll waits for that.
+        const showUpdates = async () => {
+          await sleep(800);
+          document.querySelector('[data-t="maintenance"]').scrollIntoView({ block: 'end' });
+          await sleep(200);
+        };
         const english = (state) => ({ ...state, prefs: { ...state.prefs, locale: 'en-US', resolvedLocale: 'en-US' } });
         const says = (text) => () => document.querySelector('main').innerText.includes(text);
 
@@ -956,6 +1104,11 @@ GALLERY_JS = r"""
             // The state of both together says `ready` while one half still downloads or restarts.
             const ready = part('ready', { ...offered, readyVersion: '0.4.1' });
             await settled(update(ready, part('available', offered)), () => document.querySelector('[data-t="ota-action-gateway"]'));
+            // The channel is behind the policy, which rests folded at the end of the update card.
+            const policy = () => document.querySelector('[data-t="fold:update-policy"]');
+            await expect(() => 'settings-update: the policy rests folded', () => policy().getAttribute('aria-expanded') === 'false' && Boolean(policy().closest('[data-t="update-status"]')));
+            policy().click();
+            await waitFor(() => document.querySelector('[data-t^="ota-channel:"]'));
             await expect(() => `settings-update: nothing runs, still off: ${otaButtons().filter(off).map((b) => b.dataset.t)}`, () => otaButtons().length === 6 && !otaButtons().some(off));
             for (const busy of ['downloading', 'applying']) {
               for (const [half, state] of [['gui', update(part(busy, offered), ready)], ['gateway', update(ready, part(busy, offered))]]) {
@@ -966,15 +1119,27 @@ GALLERY_JS = r"""
               }
             }
             await settled(update(part('available', offered), part('available', offered)), () => otaButtons().length === 6);
+            policy().click();
+            await sleep(200);
             await expect(() => 'settings-update: each half has its own download', () => ['gui', 'gateway'].every((half) => document.querySelector(`[data-t="ota-action-${half}"]`)));
-            showUpdates();
+            await showUpdates();
           });
+        }
+        if (want('settings-policy')) {
+          await enterSettingsGeneral();
+          await snap('settings-policy', async () => {
+            await settled(update(part('available', offered), part('available', offered)), () => otaButtons().length === 6);
+            document.querySelector('[data-t="fold:update-policy"]').click();
+            await expect(() => 'settings-policy: the policy opens inside the card', () => document.querySelector('.card-fold').offsetHeight > 200);
+            await showUpdates();
+          });
+          document.querySelector('[data-t="fold:update-policy"]').click();
         }
         if (want('settings-update-en')) {
           await enterSettingsGeneral();
           await snap('settings-update-en', async () => {
             await settled(english(update(part('available', offered), part('available', offered))), says('Check for Updates'));
-            showUpdates();
+            await showUpdates();
           });
         }
         if (want('settings-local-en')) {

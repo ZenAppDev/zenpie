@@ -7,11 +7,9 @@
   "nav.use": "用量",
   "nav.set": "设置",
   "nav.closeWindow": "关闭窗口",
-
   "toast.undoShortcut": "按 {shortcut} 可撤销",
   "toast.agentAdded": "已添加 {name}",
   "toast.agentDisabled": "已停用 {name}，原始配置已还原",
-
   "app.plugin.usageTitle": "用量记录插件",
   "app.plugin.routerTitle": "智能路由插件",
   "app.gateway.installing": "正在安装本机 ZenPie 网关服务",
@@ -30,7 +28,6 @@
   "app.sample.grantedAndDone": "已授权并完成登录",
   "app.sample.connectionOk": "连接成功",
   "app.sample.mcpAuthDone": "MCP 账号登录已完成",
-
   "agents.sync.models": "模型",
   "agents.sync.mcp": "MCP",
   "agents.sync.skills": "技能",
@@ -60,7 +57,6 @@
   "agents.addAnother": "添加其他 Agent",
   "agents.add": "添加 Agent",
   "agents.indexSubject": " Agent ",
-
   "tools.kind.rules": "规则",
   "tools.kind.skill": "技能",
   "tools.kind.mcp": "MCP",
@@ -88,7 +84,6 @@
   "tools.empty.filtered": "无匹配结果",
   "tools.empty.none": "暂无工具",
   "tools.empty.add": "添加",
-
   "vendors.tabs.label": "供应商与模型路由",
   "vendors.tabs.vendors": "供应商",
   "vendors.tabs.routes": "模型路由",
@@ -144,7 +139,6 @@
   "vendors.routes.directCopyAria": "复制模型 ID {model}",
   "vendors.routes.directCopiedAria": "已复制模型 ID {model}",
   "vendors.routes.directEmpty": "暂无已勾选的供应商模型",
-
   "live.inflight.callingTool": "调用 {tool}",
   "live.inflight.context": "{size} 上下文",
   "live.inflight.input": "输入 {tokens}",
@@ -221,7 +215,6 @@
   "live.usage.pluginRequired": "安装用量记录插件后，可在此查看历史请求日志、延迟分布与回退记录",
   "live.traces.emptyFiltered": "无匹配的请求记录",
   "live.traces.empty": "暂无历史请求记录",
-
   "usage.chart.empty": "暂无趋势数据",
   "usage.chart.inputCache": "输入与缓存",
   "usage.chart.output": "输出",
@@ -293,7 +286,6 @@
   "usage.clear.cancel": "取消",
   "usage.clear.confirm": "确认清空",
   "usage.clear.action": "清空历史",
-
   "settings.tabs.label": "设置分类",
   "settings.tabs.plugins": "插件",
   "settings.tabs.network": "网络",
@@ -301,7 +293,6 @@
   "settings.tabs.general": "本机应用",
   "settings.scope.local": "作用于：本机应用",
   "settings.scope.remote": "作用于：远程节点「{name}」",
-
   "settings.plugins.title": "已安装插件",
   "settings.plugins.updateAllOne": "升级 {count} 个插件",
   "settings.plugins.updateAllOther": "升级 {count} 个插件",
@@ -315,7 +306,6 @@
   "settings.plugins.confirmRemove": "确认移除",
   "settings.plugins.removeAria": "移除 {name}",
   "settings.plugins.empty": "暂无已安装插件",
-
   "settings.network.title": "网络与代理",
   "settings.network.proxyMode": "代理模式",
   "settings.network.mode.system": "跟随系统",
@@ -328,7 +318,9 @@
   "settings.network.save": "保存网络设置",
   "settings.network.test": "测试连接",
   "settings.network.saved": "已保存",
-
+  "settings.network.noProxyUrl": "未使用",
+  "settings.network.noProxyEmpty": "未设置",
+  "settings.network.noProxyEdit": "编辑",
   "settings.sync.workspacesTitle": "工作区与远程节点",
   "settings.sync.collapseForm": "收起表单",
   "settings.sync.connectRemote": "连接远程节点",
@@ -364,11 +356,6 @@
   "settings.sync.statusEnabled": "已启用 · {repo}（{branch}）",
   "settings.sync.configuredRepo": "已配置仓库",
   "settings.sync.statusDisabled": "未启用",
-  "settings.sync.diffLabel": "变更对比",
-  "settings.sync.localAheadOne": "本地待推送 {count} 项",
-  "settings.sync.localAheadOther": "本地待推送 {count} 项",
-  "settings.sync.remoteAheadOne": "远端待拉取 {count} 项",
-  "settings.sync.remoteAheadOther": "远端待拉取 {count} 项",
   "settings.sync.conflictsOne": "冲突 {count} 项",
   "settings.sync.conflictsOther": "冲突 {count} 项",
   "settings.sync.fetch": "检查远端",
@@ -376,7 +363,11 @@
   "settings.sync.push": "推送配置",
   "settings.sync.gitMissing": "本机未检测到 git，安装 git 后才能启用多机同步",
   "settings.sync.pluginMissing": "尚未安装同步插件",
-
+  "settings.sync.currentNode": "当前节点",
+  "settings.sync.latency": "延迟",
+  "settings.sync.connection": "连接状态",
+  "settings.sync.notInstalled": "未安装",
+  "settings.sync.pending": "待推送 {local}，待拉取 {remote}",
   "settings.general.remoteNotice": "当前正在管理远程节点「{name}」，外观、托盘与命令行仅作用于本机应用",
   "settings.general.appearance": "外观与交互",
   "settings.general.appearanceRemote": "本机应用 · 外观与交互",
@@ -451,6 +442,9 @@
   "settings.ota.prefs.autoExt": "插件与技能",
   "settings.ota.prefs.autoExtAria": "自动更新插件与技能",
   "settings.ota.prefs.autoExtDesc": "后台自动升级已安装的官方插件与技能",
+  "settings.ota.prefs.title": "更新策略",
+  "settings.ota.prefs.summaryAuto": "{channel}，自动更新",
+  "settings.ota.prefs.summaryManual": "{channel}，手动更新",
   "settings.general.maintenance": "维护与诊断",
   "settings.general.maintenanceRemote": "当前节点与本机维护",
   "settings.general.openLogs": "打开本机日志",
