@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 use zenpie_host::Capabilities;
@@ -10,8 +12,8 @@ use zenpie_host::wasm::{
 use zenpie_verify::TempDir;
 use zenpie_x::ota::archive::parse_checksum_sidecar;
 use zenpie_x::ota::{
-    AssetFamily, BlockedVersions, DEFAULT_DOWNLOAD_BASE, OtaLock, OtaStatus, PendingHealth,
-    validate_download_url,
+    AssetFamily, BlockedVersions, DEFAULT_DOWNLOAD_BASE, OtaConfig, OtaLock, OtaStatus,
+    PendingHealth, SemVer, expected_asset_name, validate_download_url,
 };
 
 fn cas_frame(expected_ver: u64, payload: &[u8]) -> Vec<u8> {
@@ -358,5 +360,95 @@ fn ota_failed_startup_rolls_back_binary_and_blocks_version() {
     assert!(
         blocked.versions.iter().any(|v| v.version == "0.9.9"),
         "failed version 0.9.9 must be recorded in BlockedVersions"
+    );
+}
+
+/// Release assets the packaging script publishes for `ver`, read straight from `scripts/release.py`
+/// so a rename on either side (updater or packaging) fails here instead of silently hiding updates.
+fn published_release_assets(ver: &str) -> Vec<String> {
+    let scripts_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .join("scripts");
+    let script = r#"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import release
+print(json.dumps(sorted(release.expected_platform_assets(sys.argv[2], list(release.PLATFORMS)))))
+"#;
+    let mut last_err = String::new();
+    for python in ["python3", "python"] {
+        match Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(&scripts_dir)
+            .arg(ver)
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                return zenpie_x::json::from_slice(&out.stdout)
+                    .expect("release.platform assets must be a JSON list of names");
+            }
+            Ok(out) => {
+                last_err = format!(
+                    "{python} exited with {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            Err(err) => last_err = format!("{python}: {err}"),
+        }
+    }
+    panic!("cannot read release assets from scripts/release.py: {last_err}");
+}
+
+#[test]
+fn ota_expected_asset_names_are_published_by_release_packaging() {
+    let ver = SemVer::parse("9.9.9").expect("parse version");
+    let published = published_release_assets("9.9.9");
+    assert!(
+        published
+            .iter()
+            .any(|n| n == "zenpie-gui-v9.9.9-aarch64-apple-darwin.dmg"),
+        "release.py must publish named assets, got: {published:?}"
+    );
+
+    let platforms = [
+        ("macos", "aarch64"),
+        ("windows", "x86_64"),
+        ("windows", "aarch64"),
+        ("linux", "x86_64"),
+        ("linux", "aarch64"),
+    ];
+    let mut checked = Vec::new();
+    for family in [AssetFamily::Gateway, AssetFamily::Gui] {
+        for (os, arch) in platforms {
+            let prefer_macos_dmg = family == AssetFamily::Gui && os == "macos" && arch == "aarch64";
+            let dmg_modes: &[bool] = if prefer_macos_dmg {
+                &[false, true]
+            } else {
+                &[false]
+            };
+            for prefer in dmg_modes {
+                let mut cfg = OtaConfig::official(family, "0.0.1");
+                cfg.os = os.to_string();
+                cfg.arch = arch.to_string();
+                cfg.prefer_macos_dmg = *prefer;
+                let name = expected_asset_name(&cfg, &ver)
+                    .unwrap_or_else(|| panic!("no expected asset for {family:?} {os}/{arch}"));
+                assert!(
+                    published.contains(&name),
+                    "updater expects `{name}` for {family:?} {os}/{arch} (prefer_macos_dmg={prefer}), \
+                     but release.py publishes: {published:?}"
+                );
+                checked.push(name);
+            }
+        }
+    }
+    assert_eq!(
+        checked.len(),
+        11,
+        "every platform/arch/family combination (plus the macOS GUI dmg) must be covered: {checked:?}"
     );
 }
