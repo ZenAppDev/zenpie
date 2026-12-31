@@ -33,8 +33,16 @@ function freshInputTokens(trace: UiTraceRow): number {
 function cacheRatePct(trace: UiTraceRow): number | null {
   const read = trace.cacheReadTokens ?? 0;
   const totalPrompt = contextUsedTokens(trace);
-  if (read <= 0 || totalPrompt <= 0) return null;
-  return Math.min(100, Math.round((read / totalPrompt) * 100));
+  if (totalPrompt <= 0) return null;
+  return Math.min(100, Math.round((Math.max(0, read) / totalPrompt) * 100));
+}
+
+// Subscription, free and local billing report no billed cost, but the trace still
+// carries what the same tokens would list for. Show that as a clearly marked estimate.
+function traceCost(trace: UiTraceRow): { usd: number; estimate: boolean } {
+  if (trace.billedCostUsd > 0) return { usd: trace.billedCostUsd, estimate: false };
+  if (trace.listCostUsd > 0) return { usd: trace.listCostUsd, estimate: true };
+  return { usd: 0, estimate: false };
 }
 
 function TelemetryCell({
@@ -151,6 +159,8 @@ function TraceItem({
   const failed = trace.status >= 400 || Boolean(trace.errorSummary);
   const rerouted = trace.hopsCount > 1;
   const cachePct = cacheRatePct(trace);
+  const cost = traceCost(trace);
+  const costText = cost.estimate ? `≈ ${formatUsd(cost.usd)}` : formatUsd(cost.usd);
   const ctxUsed = contextUsedTokens(trace);
   const freshInput = freshInputTokens(trace);
   const nonCachedInput = Math.max(0, ctxUsed - (trace.cacheReadTokens ?? 0));
@@ -259,7 +269,12 @@ function TraceItem({
         </span>
 
         <span className="text-right tabular-nums">
-          <span className="block text-[12.5px] text-foreground">{formatUsd(trace.billedCostUsd)}</span>
+          <span
+            className="block text-[12.5px] text-foreground"
+            title={cost.estimate ? t('live.cost.listEstimate') : undefined}
+          >
+            {costText}
+          </span>
           <span className="block font-mono text-[12px] text-muted-foreground">
             {formatClock(trace.startedAtMs, locale)}
           </span>
@@ -331,7 +346,10 @@ function TraceItem({
                 <div className="flex justify-between py-1">
                   <dt className="text-muted-foreground">{t('live.detail.cost')}</dt>
                   <dd className="flex items-center gap-2 font-mono">
-                    <span>{formatUsd(trace.billedCostUsd)}</span>
+                    <span title={cost.estimate ? t('live.cost.listEstimate') : undefined}>{costText}</span>
+                    {cost.estimate ? (
+                      <span className="font-sans text-muted-foreground">{t('live.cost.listEstimate')}</span>
+                    ) : null}
                     {trace.cacheSavedUsd > 0 ? (
                       <span className="text-success">
                         {t('live.detail.saved', { amount: formatUsd(trace.cacheSavedUsd) })}

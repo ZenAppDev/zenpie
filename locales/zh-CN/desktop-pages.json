@@ -153,6 +153,7 @@
   "live.trace.cache": "缓存 {pct}%",
   "live.trace.ttftValue": "首字延迟 {duration}",
   "live.trace.failed": "请求失败",
+  "live.cost.listEstimate": "按量计价参考价",
   "live.detail.tokensAndContext": "Token 与上下文窗口",
   "live.detail.pctParen": "（{pct}%）",
   "live.detail.cacheReadTitle": "缓存读取 {tokens}",

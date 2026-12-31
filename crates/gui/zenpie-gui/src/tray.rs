@@ -3918,6 +3918,7 @@ mod tests {
             reasoning_tokens: None,
             context_window: None,
             billed_cost_usd: 0.0,
+            list_cost_usd: 0.0,
             cache_saved_usd: 0.0,
             translated: false,
             stop_reason: None,
