@@ -4,7 +4,9 @@
 
 ## 常用命令（`rustup override` = `1.100.1`）
 
-- 快环检查（Clippy + Nextest）：`./scripts/dev.sh check`
+- 首次开发环境准备（自动 `cargo install` sccache / cargo-nextest）：`./scripts/dev.sh setup`（Windows 用 `dev.cmd setup`，会同时把 `rustc-wrapper = "sccache"` 写入用户级 `~/.cargo/config.toml`）
+- Windows 快捷入口：`dev.cmd <setup|doctor|build|build-gateway|build-gui|test|check|clean [--all] [--cache]>`（PowerShell 脚本在 `scripts/dev.ps1`）
+- 快环检查（Clippy + Nextest）：`./scripts/dev.sh check`（或 `dev.cmd check`）
 - 视觉对比板（浅/深色静默截图 + 原生菜单栏）：`./scripts/dev.sh gallery`
 - 隔离 E2E 场景：`./scripts/dev.sh scene <first|model|vendor|install|offline|ext|link|ops>`
 - 生成验收页（录像、截图、意见与决策）：`./scripts/dev.sh board`

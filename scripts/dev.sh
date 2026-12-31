@@ -1,6 +1,6 @@
 #!/bin/bash
 # Unified developer workflow entrypoint for ZenPie.
-# Usage: ./scripts/dev.sh <doctor|check|check-ui|gallery|scene|board|clean>
+# Usage: ./scripts/dev.sh <setup|doctor|build|build-gateway|build-gui|test|check|check-ui|gallery|scene|board|clean>
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,6 +10,95 @@ TARGET_WARN_KB=12582912 # 12 GiB
 
 cmd=${1:-help}
 shift || true
+
+cargo_bin_dir() {
+  printf '%s' "${CARGO_HOME:-$HOME/.cargo}/bin"
+}
+
+add_cargo_bin_to_path() {
+  local bindir
+  bindir=$(cargo_bin_dir)
+  case ":$PATH:" in
+    *":$bindir:"*) ;;
+    *) export PATH="$bindir:$PATH" ;;
+  esac
+}
+
+cargo_config_path() {
+  printf '%s' "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+}
+
+sccache_cache_dir() {
+  if [ -n "${SCCACHE_DIR:-}" ]; then
+    printf '%s' "$SCCACHE_DIR"
+  elif [ -n "${LOCALAPPDATA:-}" ] && command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$LOCALAPPDATA/Mozilla/sccache/cache"
+  elif [ "$(uname -s)" = "Darwin" ]; then
+    printf '%s' "$HOME/Library/Caches/Mozilla.sccache"
+  else
+    printf '%s' "${XDG_CACHE_HOME:-$HOME/.cache}/sccache"
+  fi
+}
+
+ensure_tools() {
+  add_cargo_bin_to_path
+  if ! command -v sccache >/dev/null 2>&1; then
+    echo "==> Installing sccache via cargo install sccache..."
+    cargo install sccache
+  fi
+  if ! command -v cargo-nextest >/dev/null 2>&1; then
+    echo "==> Installing cargo-nextest via cargo install cargo-nextest..."
+    cargo install cargo-nextest
+  fi
+  add_cargo_bin_to_path
+  echo "sccache: $(sccache --version)"
+  echo "nextest: $(cargo nextest --version)"
+}
+
+use_sccache() {
+  add_cargo_bin_to_path
+  if command -v sccache >/dev/null 2>&1; then
+    export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
+    export RUSTC_WRAPPER
+    RUSTC_WRAPPER=$(command -v sccache)
+  fi
+}
+
+ensure_ui_deps() {
+  if [ ! -d "$ROOT/apps/desktop-ui/node_modules" ]; then
+    echo "==> apps/desktop-ui/node_modules missing; running npm ci..."
+    (cd "$ROOT/apps/desktop-ui" && npm ci)
+  fi
+}
+
+cmd_build_ui() {
+  ensure_ui_deps
+  (cd "$ROOT/apps/desktop-ui" && npm run build)
+}
+
+cmd_build_gateway() {
+  cd "$ROOT"
+  use_sccache
+  cargo build --locked -p zenpie-gateway --bin zenpie
+}
+
+cmd_build_gui() {
+  cd "$ROOT"
+  cmd_build_ui
+  use_sccache
+  cargo build --locked -p zenpie-gateway --bin zenpie -p zenpie-gui --bin zenpie-gui
+}
+
+cmd_test() {
+  cd "$ROOT"
+  use_sccache
+  add_cargo_bin_to_path
+  if command -v cargo-nextest >/dev/null 2>&1; then
+    cargo nextest run --workspace --locked --no-fail-fast --status-level fail --final-status-level pass
+  else
+    cargo test --workspace --locked
+  fi
+}
 
 kb_to_human() {
   awk -v kb="$1" 'BEGIN {
@@ -33,10 +122,16 @@ cmd_doctor() {
   else
     echo "WARN:    missing apps/desktop-ui/node_modules (run 'npm ci' in apps/desktop-ui)"
   fi
+  add_cargo_bin_to_path
   if command -v cargo-nextest >/dev/null 2>&1; then
     echo "nextest: $(cargo nextest --version | head -1)"
   else
-    echo "nextest: MISSING (will fall back to cargo test)"
+    echo "nextest: MISSING (will fall back to cargo test; run './scripts/dev.sh setup')"
+  fi
+  if command -v sccache >/dev/null 2>&1; then
+    echo "sccache: $(sccache --version) (cache dir: $(sccache_cache_dir))"
+  else
+    echo "sccache: MISSING (run './scripts/dev.sh setup')"
   fi
   if pgrep -f 'serve --inference-addr 127.0.0.1:4625' >/dev/null 2>&1; then
     echo "WARN:    stranded isolated zenpie serve on 127.0.0.1:4625"
@@ -73,8 +168,12 @@ cmd_check_docs() {
 }
 
 cmd_check_ui() {
-  python3 "$ROOT/scripts/check-words.py"
-  python3 "$ROOT/scripts/check-i18n.py"
+  use_sccache
+  ensure_ui_deps
+  local py
+  py=$(command -v python3 2>/dev/null || command -v python)
+  "$py" "$ROOT/scripts/check-words.py"
+  "$py" "$ROOT/scripts/check-i18n.py"
   (cd "$ROOT/apps/desktop-ui" && npm run lint && npm run build >/dev/null)
 }
 
@@ -110,6 +209,7 @@ cmd_check_isolation() {
 
 cmd_check() {
   cd "$ROOT"
+  use_sccache
   cmd_check_docs
   cmd_check_ui
   cmd_check_isolation
@@ -123,6 +223,7 @@ cmd_check() {
 
 cmd_gallery() {
   cd "$ROOT"
+  use_sccache
   if [ ! -d "$KEEP" ]; then
     echo "missing saved plugins in $KEEP"
     exit 1
@@ -186,10 +287,15 @@ cmd_board() {
 }
 
 cmd_clean() {
-  local all=0
-  if [ "${1:-}" = "--all" ]; then
-    all=1
-  fi
+  local all=0 cache=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --all) all=1 ;;
+      --cache|--sccache) cache=1 ;;
+      *) ;;
+    esac
+    shift
+  done
   if [ -d "$LAB" ]; then
     rm -rf "$LAB"
     echo "cleaned $LAB"
@@ -206,10 +312,34 @@ cmd_clean() {
       echo "kept warm target/ ($(kb_to_human "$tkb"), <= 12 GB; pass --all to wipe)"
     fi
   fi
+  if [ "$cache" -eq 1 ]; then
+    clean_sccache_cache
+  fi
+}
+
+clean_sccache_cache() {
+  add_cargo_bin_to_path
+  local dir
+  dir=$(sccache_cache_dir)
+  if command -v sccache >/dev/null 2>&1; then
+    sccache --stop-server >/dev/null 2>&1 || true
+  fi
+  sleep 1
+  if [ -d "$dir" ]; then
+    rm -rf "$dir"
+    echo "cleaned sccache cache ($dir)"
+  else
+    echo "sccache cache already empty ($dir)"
+  fi
 }
 
 case "$cmd" in
+  setup) ensure_tools ;;
   doctor) cmd_doctor ;;
+  build) cmd_build_gui ;;
+  build-gateway) cmd_build_gateway ;;
+  build-gui) cmd_build_gui ;;
+  test) cmd_test ;;
   check) cmd_check ;;
   check-ui) cmd_check_ui ;;
   gallery) cmd_gallery "$@" ;;
@@ -217,7 +347,7 @@ case "$cmd" in
   board) cmd_board ;;
   clean) cmd_clean "$@" ;;
   *)
-    echo "usage: ./scripts/dev.sh <doctor|check|check-ui|gallery|scene <name>|board|clean [--all]>"
+    echo "usage: ./scripts/dev.sh <setup|doctor|build|build-gateway|build-gui|test|check|check-ui|gallery|scene <name>|board|clean [--all] [--cache]>"
     exit 2
     ;;
 esac
