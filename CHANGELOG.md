@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-31
+
 ### Added
 
 - Desktop UI and gateway routing: support route IDs, optional display names, and inline route editing (#318); add a direct models section, remote peer model catalog sync, and candidate ID display in the model picker (#319).
@@ -741,7 +743,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.4.0
 [0.2.8]: https://github.com/ZenAppDev/zenpie/compare/v0.2.7...v0.2.8
