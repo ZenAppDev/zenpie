@@ -461,30 +461,63 @@ impl PluginHostKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 #[serde(tag = "state", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PluginState {
     Active {
-        #[serde(default)]
         instantiated: bool,
     },
+    #[default]
+    Inactive,
     PendingConfirmation {
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(skip_serializing_if = "Vec::is_empty")]
         reasons: Vec<String>,
     },
     Rejected {
-        #[serde(default)]
         reason: String,
     },
     Quarantined,
     Failed {
-        #[serde(default)]
         reason: String,
     },
-    #[default]
-    #[serde(other)]
-    Inactive,
+}
+
+#[derive(Deserialize)]
+struct PluginStateWire {
+    #[serde(default, deserialize_with = "zenpie_abi::json::default_on_null")]
+    state: String,
+    #[serde(default)]
+    instantiated: Option<bool>,
+    #[serde(default, deserialize_with = "zenpie_abi::json::default_on_null")]
+    reasons: Vec<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl From<PluginStateWire> for PluginState {
+    fn from(w: PluginStateWire) -> Self {
+        match w.state.as_str() {
+            "active" => Self::Active {
+                instantiated: w.instantiated.unwrap_or(false),
+            },
+            "pending_confirmation" => Self::PendingConfirmation { reasons: w.reasons },
+            "rejected" => Self::Rejected {
+                reason: w.reason.unwrap_or_default(),
+            },
+            "quarantined" => Self::Quarantined,
+            "failed" => Self::Failed {
+                reason: w.reason.unwrap_or_default(),
+            },
+            _ => Self::Inactive,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PluginState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        PluginStateWire::deserialize(deserializer).map(Self::from)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -509,11 +542,13 @@ pub struct PluginInfo {
     pub version: String,
     pub kind: String,
     pub slots: Vec<SlotInfo>,
+    #[serde(default)]
     pub sha256: Option<String>,
     pub source: String,
     pub enabled: bool,
     #[serde(flatten)]
     pub state: PluginState,
+    #[serde(default)]
     pub ui: Option<PluginUi>,
     pub capabilities: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]

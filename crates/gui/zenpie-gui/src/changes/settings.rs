@@ -25,7 +25,7 @@ fn read(path: &str, text: &str) -> Option<Map<String, Value>> {
     }
     let value: Value = match path.rsplit('.').next()? {
         "json" | "jsonc" => serde_json::from_str(&zenpie_x::strip_jsonc(text)).ok()?,
-        "toml" => zenpie_x::toml_codec::from_str::<Value>(text).ok()?,
+        "toml" => zenpie_x::toml_codec::parse_value(text).ok()?,
         _ => return None,
     };
     match value {

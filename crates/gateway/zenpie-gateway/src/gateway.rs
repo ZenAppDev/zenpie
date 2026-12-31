@@ -1011,7 +1011,11 @@ impl<'de> serde::Deserializer<'de> for QueryValueDeserializer {
         self,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        visitor.visit_some(self)
+        if self.0.is_empty() {
+            visitor.visit_none()
+        } else {
+            visitor.visit_some(self)
+        }
     }
 
     fn deserialize_newtype_struct<V: serde::de::Visitor<'de>>(
