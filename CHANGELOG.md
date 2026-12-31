@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.3-rc.1] - 2026-12-31
+
 ### Changed
 
 - `Agent` 页主列表只显示已添加的 Agent，已发现、尚未添加的收进列表下方的一条「本机可用」胶囊栏，点击即可添加；在添加抽屉中可隐藏已发现的 Agent。紧凑排版只按已添加数量触发。
@@ -757,7 +759,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.3-rc.1...HEAD
+[0.4.3-rc.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.2...v0.4.3-rc.1
 [0.4.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.4.0
 [0.2.8]: https://github.com/ZenAppDev/zenpie/compare/v0.2.7...v0.2.8
