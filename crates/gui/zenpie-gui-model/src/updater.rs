@@ -286,15 +286,12 @@ impl GuiOtaManager {
         }
     }
 
-    pub async fn download<F>(
+    pub async fn download(
         &self,
         offer: ReleaseOffer,
         manual: bool,
-        on_update: F,
-    ) -> Result<(OtaSnapshot, PreparedUpdate), String>
-    where
-        F: Fn(OtaSnapshot) + Send + Sync + 'static,
-    {
+        on_update: Arc<dyn Fn(OtaSnapshot) + Send + Sync>,
+    ) -> Result<(OtaSnapshot, PreparedUpdate), String> {
         if self.in_flight.swap(true, Ordering::AcqRel) {
             return Err(host_t(HostKey::UpdaterGuiInProgress).into());
         }
@@ -327,7 +324,6 @@ impl GuiOtaManager {
             } => (config, data_dir, target_dir),
         };
 
-        let on_update = Arc::new(on_update);
         let driver_for_cb = Arc::clone(&self.driver);
         let on_update_cb = Arc::clone(&on_update);
         let ver_for_cb = offer.version.clone();

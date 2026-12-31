@@ -196,7 +196,7 @@ impl ProviderQuotaCache {
                 *existing = entry.clone();
             } else {
                 cached.entries.push(entry.clone());
-                cached.entries.sort_by(|a, b| {
+                zenpie_x::sort::sort_by(&mut cached.entries, |a, b| {
                     a.plugin_id
                         .cmp(&b.plugin_id)
                         .then_with(|| a.provider_id.cmp(&b.provider_id))
@@ -352,7 +352,7 @@ impl ProviderQuotaCache {
             *existing = entry.clone();
         } else if !configured_only || entry.status != ProviderQuotaStatus::Unsupported {
             cached.response.entries.push(entry.clone());
-            cached.response.entries.sort_by(|a, b| {
+            zenpie_x::sort::sort_by(&mut cached.response.entries, |a, b| {
                 a.plugin_id
                     .cmp(&b.plugin_id)
                     .then_with(|| a.provider_id.cmp(&b.provider_id))

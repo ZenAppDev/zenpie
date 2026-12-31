@@ -217,7 +217,9 @@ impl HostKeyPools {
             }
         }
         secrets.extend(lock_m(&self.retired_redact_secrets).iter().cloned());
-        secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        zenpie_x::sort::sort_by(&mut secrets, |a, b| {
+            b.len().cmp(&a.len()).then_with(|| a.cmp(b))
+        });
         secrets.dedup();
         self.redact_secrets.store(Arc::new(secrets));
     }

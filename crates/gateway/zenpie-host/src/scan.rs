@@ -369,7 +369,7 @@ fn collect_plugin_stats(path: &Path, manifest: &Manifest) -> Result<Vec<FileStat
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_error(&assets, &e)),
     }
-    stats.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    zenpie_x::sort::sort_by(&mut stats, |a, b| a.rel_path.cmp(&b.rel_path));
     Ok(stats)
 }
 

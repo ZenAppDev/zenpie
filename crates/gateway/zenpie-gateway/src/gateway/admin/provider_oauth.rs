@@ -494,17 +494,21 @@ impl ProviderOAuthCoordinator {
         let prev_health = s
             .keypools
             .key_health(&target.plugin_id, &target.pool_id, target.key_id);
-        let write_res = s.try_mutate_config("keypool.oauth_refreshed", |cfg| {
-            if !cfg
-                .pool_keys(&s.key, &target.plugin_id, &target.pool_id)
-                .map_err(|e| GatewayError::Config(e.to_string()))?
-                .into_iter()
-                .any(|k| k.id == target.key_id && matches_refresh_origin(&k.secret, started))
-            {
-                return Ok(None);
-            }
-            let updated = cfg
-                .update_pool_key(
+        let mut edit = s.begin_config_edit("keypool.oauth_refreshed");
+        let mut write_res: Result<Option<()>, GatewayError> = Ok(None);
+        let checked = edit
+            .config
+            .pool_keys(&s.key, &target.plugin_id, &target.pool_id)
+            .map_err(|e| GatewayError::Config(e.to_string()))
+            .map(|keys| {
+                keys.into_iter()
+                    .any(|k| k.id == target.key_id && matches_refresh_origin(&k.secret, started))
+            });
+        match checked {
+            Err(e) => write_res = Err(e),
+            Ok(false) => {}
+            Ok(true) => {
+                match edit.config.update_pool_key(
                     &s.key,
                     &target.plugin_id,
                     &target.pool_id,
@@ -515,10 +519,13 @@ impl ProviderOAuthCoordinator {
                         weight: None,
                         priority: None,
                     },
-                )
-                .map_err(|e| GatewayError::Config(e.to_string()))?;
-            Ok(updated.filter(|&rotated| rotated).map(|_| ()))
-        });
+                ) {
+                    Ok(Some(true)) => write_res = edit.commit().map(|()| Some(())),
+                    Ok(_) => {}
+                    Err(e) => write_res = Err(GatewayError::Config(e.to_string())),
+                }
+            }
+        }
         match write_res {
             Ok(Some(())) => {
                 let new_sha = secret_fingerprint(&new_secret);
@@ -672,7 +679,9 @@ impl ProviderOAuthCoordinator {
             self.refresh_key_at(s, target, pid, false, now).await;
         }
         if !scheduled.is_empty() && !*s.shutdown.borrow() {
-            scheduled.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            zenpie_x::sort::sort_by(&mut scheduled, |a, b| {
+                a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+            });
             let next_allowed = lock(&self.state).next_scheduled_at;
             if now >= next_allowed {
                 let more = scheduled.len() > 1;

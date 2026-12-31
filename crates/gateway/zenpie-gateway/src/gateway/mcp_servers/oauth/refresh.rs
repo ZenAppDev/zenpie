@@ -234,15 +234,25 @@ async fn refresh_server_single_flight(
                 .get("settings")
                 .and_then(|st| extract_target_oauth_from_settings(st, server_id))
                 .or_else(|| val.get("oauth").filter(|v| v.is_object()).cloned())
-                && s.mutate_config("mcp.oauth_backoff", |cfg| {
-                    patch_server_oauth_in_config(cfg, plugin_id, server_id, next_oauth, guard)
-                })
-                .is_ok()
             {
-                s.emit(
-                    "plugin.settings_changed",
-                    json!({"id": plugin_id, "module": MODULE}),
-                );
+                let patched = {
+                    let mut edit = s.begin_config_edit("mcp.oauth_backoff");
+                    patch_server_oauth_in_config(
+                        &mut edit.config,
+                        plugin_id,
+                        server_id,
+                        next_oauth,
+                        guard,
+                    )
+                    .is_ok()
+                        && edit.commit().is_ok()
+                };
+                if patched {
+                    s.emit(
+                        "plugin.settings_changed",
+                        json!({"id": plugin_id, "module": MODULE}),
+                    );
+                }
             }
             false
         }
@@ -256,11 +266,19 @@ async fn refresh_server_single_flight(
                     m.insert("dead".into(), Value::Bool(true));
                     Value::Object(m)
                 });
-            if s.mutate_config("mcp.oauth_dead", |cfg| {
-                patch_server_oauth_in_config(cfg, plugin_id, server_id, next_oauth, guard)
-            })
-            .is_ok()
-            {
+            let patched = {
+                let mut edit = s.begin_config_edit("mcp.oauth_dead");
+                patch_server_oauth_in_config(
+                    &mut edit.config,
+                    plugin_id,
+                    server_id,
+                    next_oauth,
+                    guard,
+                )
+                .is_ok()
+                    && edit.commit().is_ok()
+            };
+            if patched {
                 s.emit(
                     "plugin.settings_changed",
                     json!({"id": plugin_id, "module": MODULE}),
@@ -416,11 +434,19 @@ pub(crate) async fn mark_oauth_rejected_dead(
         expected_pool: &pool,
     };
     oauth.insert("dead".into(), Value::Bool(true));
-    if s.mutate_config("mcp.oauth_rejected", |cfg| {
-        patch_server_oauth_in_config(cfg, &plugin_id, server_id, Value::Object(oauth), guard)
-    })
-    .is_ok()
-    {
+    let patched = {
+        let mut edit = s.begin_config_edit("mcp.oauth_rejected");
+        patch_server_oauth_in_config(
+            &mut edit.config,
+            &plugin_id,
+            server_id,
+            Value::Object(oauth),
+            guard,
+        )
+        .is_ok()
+            && edit.commit().is_ok()
+    };
+    if patched {
         s.emit(
             "plugin.settings_changed",
             json!({"id": plugin_id, "module": MODULE}),

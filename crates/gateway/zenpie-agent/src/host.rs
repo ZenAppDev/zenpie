@@ -950,7 +950,7 @@ impl LocalHost {
 
     pub(super) fn persist_ledger(
         &self,
-        mutate: impl FnOnce(&mut TrustLedger) -> bool,
+        mutate: &mut dyn FnMut(&mut TrustLedger) -> bool,
     ) -> Result<(), HostError> {
         let mut ledger = lock(&self.ledger);
         let updated =

@@ -183,7 +183,7 @@ impl TraySummary {
 
         let (live_count, is_live_mode, requests, more_live) = if !snap.inflight.is_empty() {
             let mut sorted: Vec<&UiInFlight> = snap.inflight.iter().collect();
-            sorted.sort_by(|a, b| {
+            zenpie_x::sort::sort_by(&mut sorted, |a, b| {
                 phase_priority(a.phase)
                     .cmp(&phase_priority(b.phase))
                     .then_with(|| b.elapsed_secs.cmp(&a.elapsed_secs))
@@ -231,7 +231,7 @@ impl TraySummary {
         }
 
         if has_quota {
-            adapted.sort_by(|a, b| {
+            zenpie_x::sort::sort_by(&mut adapted, |a, b| {
                 a.1.bucket
                     .cmp(&b.1.bucket)
                     .then_with(|| b.2.warn.cmp(&a.2.warn))

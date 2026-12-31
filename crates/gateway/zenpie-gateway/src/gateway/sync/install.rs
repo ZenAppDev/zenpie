@@ -67,12 +67,11 @@ cardinality = "multi"
 "#,
         )
         .expect("write plugin.toml");
-        shared
-            .mutate_config("test.active", |cfg| {
-                cfg.active_plugins.push("demo-pending".into());
-                Ok(())
-            })
-            .expect("activate in config");
+        {
+            let mut edit = shared.begin_config_edit("test.active");
+            edit.config.active_plugins.push("demo-pending".into());
+            edit.commit().expect("activate in config");
+        }
         shared.refresh_plugins().await.expect("refresh plugins");
         let before = shared
             .plugin_infos()

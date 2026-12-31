@@ -603,7 +603,9 @@ pub(crate) fn import_skill_files_with(
             ),
             None => (base_id.clone(), String::new()),
         };
-    findings.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    zenpie_x::sort::sort_by(&mut findings, |a, b| {
+        (&a.path, a.line).cmp(&(&b.path, b.line))
+    });
 
     let local_root = data_dir.join("skills").join(LOCAL_SKILLS_SUBDIR);
     let conflicts = |candidate: &str| -> Result<(bool, bool), HostError> {

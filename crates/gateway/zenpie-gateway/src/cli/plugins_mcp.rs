@@ -102,7 +102,7 @@ pub(super) fn plugins_list(
             outcome: format!("scan failed: {err}"),
         });
     }
-    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    zenpie_x::sort::sort_by(&mut rows, |a, b| a.id.cmp(&b.id));
     if json {
         return print_json(&rows);
     }

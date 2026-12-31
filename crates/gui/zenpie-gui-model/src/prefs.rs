@@ -284,7 +284,7 @@ impl DesktopPrefs {
                 Some((rank, orig_idx, item))
             })
             .collect();
-        indexed.sort_by_key(|(rank, orig_idx, _)| (*rank, *orig_idx));
+        zenpie_x::sort::sort_by_key(&mut indexed, |(rank, orig_idx, _)| (*rank, *orig_idx));
         indexed.into_iter().map(|(_, _, item)| item).collect()
     }
 

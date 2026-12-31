@@ -136,7 +136,7 @@ pub(crate) fn external_skill_roots(
     }];
 
     let mut sorted_agents = agent_roots.to_vec();
-    sorted_agents.sort_by(|a, b| {
+    zenpie_x::sort::sort_by(&mut sorted_agents, |a, b| {
         (
             a.agent_id.to_ascii_lowercase(),
             a.dir.as_os_str(),
@@ -646,7 +646,7 @@ pub fn scan_external_skills_with_roots(
 
     let mut out: Vec<ExternalSkill> = merged.into_values().collect();
     out.extend(broken);
-    out.sort_by(|a, b| {
+    zenpie_x::sort::sort_by(&mut out, |a, b| {
         (
             status_rank(&a.status),
             a.id.to_ascii_lowercase(),
@@ -838,7 +838,7 @@ pub fn remove_external_skill_under_roots(
         return Err(err("未找到可删除的外部技能目录"));
     }
 
-    validated.sort_by_key(|(_, is_symlink)| !*is_symlink);
+    zenpie_x::sort::sort_by_key(&mut validated, |(_, is_symlink)| !*is_symlink);
     let count = validated.len();
     for (path, is_symlink) in validated {
         remove_skill_path(&path, is_symlink, "删除外部技能链接", "删除外部技能目录")?;

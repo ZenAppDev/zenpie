@@ -267,6 +267,15 @@ pub fn extract_zip_with<F>(
 where
     F: FnMut(&Path) -> Result<ExtractTarget, ArchiveError>,
 {
+    extract_zip_with_dyn(archive_path, options, &mut select)
+}
+
+#[inline(never)]
+fn extract_zip_with_dyn(
+    archive_path: &Path,
+    options: &ExtractOptions,
+    select: &mut dyn FnMut(&Path) -> Result<ExtractTarget, ArchiveError>,
+) -> Result<ExtractSummary, ArchiveError> {
     let io_e = |e: std::io::Error| ArchiveError::Io(e.to_string());
     let mut file = File::open(archive_path).map_err(|e| io_path(archive_path, e))?;
     let file_len = file.metadata().map_err(io_e)?.len();

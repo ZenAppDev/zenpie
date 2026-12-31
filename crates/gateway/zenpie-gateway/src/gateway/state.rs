@@ -833,61 +833,18 @@ impl Shared {
         Ok(())
     }
 
-    pub(crate) fn mutate_config<T>(
-        &self,
-        what: &str,
-        f: impl FnOnce(&mut GatewayConfig) -> Result<T, GatewayError>,
-    ) -> Result<T, GatewayError> {
-        self.try_mutate_config(what, |cfg| f(cfg).map(Some))?
-            .ok_or_else(|| GatewayError::Config("config mutation aborted".into()))
-    }
-
-    pub(crate) fn try_mutate_config<T>(
-        &self,
-        what: &str,
-        f: impl FnOnce(&mut GatewayConfig) -> Result<Option<T>, GatewayError>,
-    ) -> Result<Option<T>, GatewayError> {
-        let mut f = Some(f);
-        let mut out = None;
-        let mut apply = |cfg: &mut GatewayConfig| -> Result<bool, GatewayError> {
-            let Some(func) = f.take() else {
-                return Ok(false);
-            };
-            match func(cfg)? {
-                Some(v) => {
-                    out = Some(v);
-                    Ok(true)
-                }
-                None => Ok(false),
-            }
-        };
-        self.try_mutate_config_dyn(what, &mut apply)?;
-        Ok(out)
-    }
-
     #[inline(never)]
-    fn try_mutate_config_dyn(
-        &self,
-        what: &str,
-        f: &mut dyn FnMut(&mut GatewayConfig) -> Result<bool, GatewayError>,
-    ) -> Result<bool, GatewayError> {
-        let mcp_dirty = {
-            let _guard = lock(&self.config_write_lock);
-            let prev = self.config.load();
-            let mut next = (**prev).clone();
-            if !f(&mut next)? {
-                return Ok(false);
-            }
-            let mcp_dirty = mcp_config_changed(&prev, &next);
-            self.persist_config(next)?;
-            mcp_dirty
-        };
-        if mcp_dirty {
-            self.bump_mcp_cache_epoch();
+    pub(crate) fn begin_config_edit<'a>(&'a self, what: &'a str) -> ConfigEdit<'a> {
+        let guard = lock(&self.config_write_lock);
+        let prev = self.config.load_full();
+        let config = (*prev).clone();
+        ConfigEdit {
+            shared: self,
+            what,
+            _guard: guard,
+            prev,
+            config,
         }
-        self.revision.fetch_add(1, Ordering::SeqCst);
-        self.emit("config.changed", json!({ "what": what }));
-        Ok(true)
     }
 
     pub(crate) fn config(&self) -> Arc<GatewayConfig> {
@@ -1203,12 +1160,42 @@ impl Shared {
 
     pub(crate) fn mutate_ledger(
         &self,
-        mutate: impl FnOnce(&mut TrustLedger) -> bool,
+        mutate: &mut dyn FnMut(&mut TrustLedger) -> bool,
     ) -> Result<(), GatewayError> {
         let mut guard = lock(&self.ledger);
         let updated = TrustLedger::mutate_file(&self.dirs.trust_ledger_path(), mutate)
             .map_err(GatewayError::Config)?;
         *guard = updated;
+        Ok(())
+    }
+}
+
+pub(crate) struct ConfigEdit<'a> {
+    shared: &'a Shared,
+    what: &'a str,
+    _guard: std::sync::MutexGuard<'a, ()>,
+    prev: Arc<GatewayConfig>,
+    pub(crate) config: GatewayConfig,
+}
+
+impl ConfigEdit<'_> {
+    #[inline(never)]
+    pub(crate) fn commit(self) -> Result<(), GatewayError> {
+        let ConfigEdit {
+            shared,
+            what,
+            _guard,
+            prev,
+            config,
+        } = self;
+        let mcp_dirty = mcp_config_changed(&prev, &config);
+        shared.persist_config(config)?;
+        drop(_guard);
+        if mcp_dirty {
+            shared.bump_mcp_cache_epoch();
+        }
+        shared.revision.fetch_add(1, Ordering::SeqCst);
+        shared.emit("config.changed", json!({ "what": what }));
         Ok(())
     }
 }

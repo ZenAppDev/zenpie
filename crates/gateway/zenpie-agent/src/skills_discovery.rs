@@ -649,7 +649,9 @@ pub(super) async fn review(
         }
         files.insert(path, bytes);
     }
-    findings.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    zenpie_x::sort::sort_by(&mut findings, |a, b| {
+        (&a.path, a.line).cmp(&(&b.path, b.line))
+    });
     let skill_md_bytes = files
         .get("SKILL.md")
         .ok_or_else(|| bad("技能缺少 SKILL.md"))?;

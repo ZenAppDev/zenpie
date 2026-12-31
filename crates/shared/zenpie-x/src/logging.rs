@@ -375,7 +375,7 @@ fn prune_old_log_files(logs_dir: &Path, prefix: &str, max_files: usize) {
     if matched.len() <= max_files {
         return;
     }
-    matched.sort_by(|a, b| a.0.cmp(&b.0));
+    crate::sort::sort_by(&mut matched, |a, b| a.0.cmp(&b.0));
     let remove_count = matched.len() - max_files;
     for (_, old_path) in matched.into_iter().take(remove_count) {
         let _ = fs::remove_file(old_path);
@@ -564,7 +564,7 @@ pub fn list_log_files(logs_dir: &Path) -> Vec<LogFileEntry> {
             })
         })
         .collect();
-    files.sort_by(|a, b| {
+    crate::sort::sort_by(&mut files, |a, b| {
         b.modified_at
             .cmp(&a.modified_at)
             .then_with(|| b.name.cmp(&a.name))

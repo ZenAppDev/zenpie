@@ -988,9 +988,13 @@ pub(super) fn dispatch_gui_auto_ota(rt: &WorkspaceRuntime, tx: &UnboundedSender<
                 {
                     let tx_progress = tx.clone();
                     let _ = gui_ota
-                        .download(offer, false, move |s| {
-                            let _ = tx_progress.send(Update::GuiOta(s));
-                        })
+                        .download(
+                            offer,
+                            false,
+                            Arc::new(move |s| {
+                                let _ = tx_progress.send(Update::GuiOta(s));
+                            }),
+                        )
                         .await;
                     let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));
                 }
@@ -1196,9 +1200,13 @@ fn dispatch_ota_download_gui(
         let _guard = guard;
         let tx_progress = tx.clone();
         match gui_ota
-            .download(offer, true, move |snap| {
-                let _ = tx_progress.send(Update::GuiOta(snap));
-            })
+            .download(
+                offer,
+                true,
+                Arc::new(move |snap| {
+                    let _ = tx_progress.send(Update::GuiOta(snap));
+                }),
+            )
             .await
         {
             Ok((snap, _)) => {
@@ -1327,9 +1335,13 @@ fn dispatch_ota_apply_both(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) 
         if let zenpie_x::ota::UpdateState::Available(offer) = gui_snap.state {
             let tx_p = tx.clone();
             if let Err(e) = gui_ota
-                .download(offer, true, move |s| {
-                    let _ = tx_p.send(Update::GuiOta(s));
-                })
+                .download(
+                    offer,
+                    true,
+                    Arc::new(move |s| {
+                        let _ = tx_p.send(Update::GuiOta(s));
+                    }),
+                )
                 .await
             {
                 let _ = tx.send(Update::GuiOta(gui_ota.snapshot()));

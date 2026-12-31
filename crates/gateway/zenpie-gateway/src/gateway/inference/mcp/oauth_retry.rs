@@ -706,7 +706,7 @@ async fn discover_catalog_fanout(
     };
 
     let (mut server_results, extras_res) = tokio::join!(servers_fut, extras_fut);
-    server_results.sort_by_key(|(idx, _, _)| *idx);
+    zenpie_x::sort::sort_by_key(&mut server_results, |(idx, _, _)| *idx);
 
     let mut merged = Vec::new();
     let mut any_ok = false;

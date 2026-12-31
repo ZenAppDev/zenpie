@@ -797,10 +797,10 @@ pub(super) fn sync_routes_for_entries(
     if sync_routes_with_router_id(&mut preview_cfg, Some(&router_id), Some(active_plugins)) == 0 {
         return Ok(Vec::new());
     }
-    s.mutate_config("router.models_synced", |cfg| {
-        sync_routes_with_router_id(cfg, Some(&router_id), Some(active_plugins));
-        Ok(Vec::new())
-    })
+    let mut edit = s.begin_config_edit("router.models_synced");
+    sync_routes_with_router_id(&mut edit.config, Some(&router_id), Some(active_plugins));
+    edit.commit()?;
+    Ok(Vec::new())
 }
 
 pub(crate) fn allows_anonymous_auth(auth: &[String]) -> bool {

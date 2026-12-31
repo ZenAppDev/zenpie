@@ -948,7 +948,7 @@ fn apply_structured_entry_list(
         .copied()
         .filter(|e| e.original.is_none())
         .collect();
-    deletions.sort_by_key(|a| std::cmp::Reverse(a.keys.len()));
+    zenpie_x::sort::sort_by_key(&mut deletions, |a| std::cmp::Reverse(a.keys.len()));
     for entry in deletions {
         apply(&entry.keys, None);
     }
@@ -990,7 +990,7 @@ fn apply_untracked_plugin_unsync_edits(
             None => plugin_deletions.push(keys),
         }
     }
-    plugin_deletions.sort_by_key(|a| std::cmp::Reverse(a.len()));
+    zenpie_x::sort::sort_by_key(&mut plugin_deletions, |a| std::cmp::Reverse(a.len()));
     for keys in plugin_deletions {
         if let Some(updated) = apply_structured_edit(virt_path, &text, &keys, None) {
             text = updated;

@@ -202,7 +202,7 @@ fn look_in(dir: &Path, unpacked: Option<Arc<TempDir>>) -> Result<Vec<Found>, Str
     if out.is_empty() {
         return Err(problem.unwrap_or_else(unknown));
     }
-    out.sort_by_key(Found::name);
+    zenpie_x::sort::sort_by(&mut out, |a, b| a.name().cmp(&b.name()));
     Ok(out)
 }
 

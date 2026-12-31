@@ -458,6 +458,20 @@ fn finish_call(
     plugin.runtime.notify_activity();
 }
 
+#[inline(never)]
+fn prepare_bodies(
+    inputs: Vec<Body>,
+    build_args: &mut dyn FnMut(&[u32]) -> Vec<u8>,
+) -> Result<(BodyTable, Vec<u8>), CallError> {
+    let mut table = BodyTable::default();
+    let mut handles = Vec::with_capacity(inputs.len());
+    for body in inputs {
+        handles.push(table.insert(body).map_err(|e| CallError::Trap(e.message))?);
+    }
+    let args = build_args(&handles);
+    Ok((table, args))
+}
+
 impl WasmPlugin {
     pub fn id(&self) -> &str {
         &self.env.plugin_id
@@ -589,32 +603,31 @@ impl WasmPlugin {
             .await
     }
 
-    pub async fn call_with_bodies(
-        self: &Arc<Self>,
-        ctx: &CallContext,
-        interface: &str,
-        function: &str,
+    pub fn call_with_bodies<'a, F: FnOnce(&[u32]) -> Vec<u8>>(
+        self: &'a Arc<Self>,
+        ctx: &'a CallContext,
+        interface: &'a str,
+        function: &'a str,
         inputs: Vec<Body>,
-        build_args: impl FnOnce(&[u32]) -> Vec<u8>,
-    ) -> Result<CallOutput, CallError> {
-        let mut table = BodyTable::default();
-        let mut handles = Vec::with_capacity(inputs.len());
-        for body in inputs {
-            handles.push(table.insert(body).map_err(|e| CallError::Trap(e.message))?);
-        }
-        let args = build_args(&handles);
-        self.call_prepared(ctx, interface, function, table, args)
-            .await
+        build_args: F,
+    ) -> impl std::future::Future<Output = Result<CallOutput, CallError>> + use<'a, F> {
+        let mut f = Some(build_args);
+        let prepared = prepare_bodies(inputs, &mut |handles| match f.take() {
+            Some(f) => f(handles),
+            None => Vec::new(),
+        });
+        self.call_prepared_result(ctx, interface, function, prepared)
     }
 
-    async fn call_prepared(
+    #[inline(never)]
+    async fn call_prepared_result(
         self: &Arc<Self>,
         ctx: &CallContext,
         interface: &str,
         function: &str,
-        table: BodyTable,
-        args: Vec<u8>,
+        prepared: Result<(BodyTable, Vec<u8>), CallError>,
     ) -> Result<CallOutput, CallError> {
+        let (table, args) = prepared?;
         Box::pin(self.call_prepared_inner(ctx, interface, function, table, args)).await
     }
 

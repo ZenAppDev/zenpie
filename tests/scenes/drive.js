@@ -3,6 +3,7 @@
   if (window.__drive) return;
   window.__drive = true;
   const invoke = window.__TAURI_INTERNALS__.invoke;
+  const call = (cmd, args = {}) => invoke('dispatch', { cmd, args });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // On macOS, a background ZENPIE_NO_FOCUS window occluded behind the user's active window
@@ -125,7 +126,7 @@
       const t = (performance.now() - start) / 1000;
       const name = `frame-${String(list.length).padStart(5, '0')}.png`;
       try {
-        await invoke('verify_capture_png', { name });
+        await call('verify_capture_png', { name });
         list.push([name, t]);
       } catch {
         await sleep(50);
@@ -201,22 +202,22 @@
         await invoke('plugin:event|listen', { event: 'zenpie:snapshot', target: { kind: 'Any' }, handler: listen });
       }
       window.__driveOverlay = patch || null;
-      const now = await invoke('ui_ready');
+      const now = await call('ui_ready');
       await invoke('plugin:event|emit', {
         event: 'zenpie:snapshot',
         payload: patch ? { ...now, ...patch, __overlayApplied: true } : now,
       });
       await sleep(80);
     },
-    async shot({ name }) { await invoke('verify_capture_png', { name }); },
+    async shot({ name }) { await call('verify_capture_png', { name }); },
     async record() { frames = []; void film(); },
     async stop() { const done = frames ?? []; frames = null; await sleep(400); return { frames: done }; },
-    async exit() { setTimeout(() => invoke('verify_exit'), 50); },
+    async exit() { setTimeout(() => call('verify_exit'), 50); },
   };
 
   let n = 0;
   for (;;) {
-    const command = await invoke('verify_next', { after: n });
+    const command = await call('verify_next', { after: n });
     n = command.n;
     let reply;
     try {
@@ -224,6 +225,6 @@
     } catch (err) {
       reply = { n, ok: false, error: String(err) };
     }
-    await invoke('verify_write_json', { name: 'drive-reply.json', data: reply });
+    await call('verify_write_json', { name: 'drive-reply.json', data: reply });
   }
 })();

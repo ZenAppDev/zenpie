@@ -195,7 +195,7 @@ impl Live {
                 plugin,
             })
             .collect();
-        all.sort_by_key(|a| !a.found);
+        zenpie_x::sort::sort_by_key(&mut all, |a| !a.found);
         all
     }
 

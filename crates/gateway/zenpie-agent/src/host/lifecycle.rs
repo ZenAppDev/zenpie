@@ -532,7 +532,7 @@ impl LocalHost {
         if candidate.sha256 != expected_sha256 {
             return Err(HostError::ConfirmMismatch);
         }
-        self.persist_ledger(|ledger| {
+        self.persist_ledger(&mut |ledger| {
             ledger.confirm(&candidate);
             true
         })?;

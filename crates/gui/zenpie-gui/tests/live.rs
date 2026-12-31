@@ -89,7 +89,10 @@ fn turning_off_keeps_the_choice_for_next_time() {
 fn a_model_without_the_current_thinking_level_moves_to_the_nearest() {
     let mut live = live();
     live.choose(CLAUDE, OPUS);
-    live.change(CLAUDE, |p| p.reasoning_effort = Some("max".into()));
+    if let Some(mut p) = live.prepare_change(CLAUDE) {
+        p.reasoning_effort = Some("max".into());
+        live.apply_policy(CLAUDE, p);
+    }
     let sent = saved(&live.choose(CLAUDE, HAIKU));
     assert_eq!(sent.reasoning_effort.as_deref(), Some("medium"));
 }

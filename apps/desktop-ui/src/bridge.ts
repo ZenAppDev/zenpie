@@ -34,7 +34,7 @@ function sampleLocale(): Locale {
 
 /** Asks the app, or answers with the sample where there is no app. */
 async function ask<T>(command: string, args: Record<string, unknown>, otherwise: T): Promise<T> {
-  return inApp ? invoke<T>(command, args) : otherwise;
+  return inApp ? invoke<T>('dispatch', { cmd: command, args }) : otherwise;
 }
 
 /** A command that answers with the new state. */
