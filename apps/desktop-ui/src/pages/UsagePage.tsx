@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { RefreshCwIcon, Trash2Icon } from 'lucide-react';
+import { ArrowLeftRightIcon, DatabaseIcon, GaugeIcon, LayersIcon, RefreshCwIcon, Trash2Icon } from 'lucide-react';
 import { Button } from '@/components/panelui/button';
 import { AgentPic, BrandLogo } from '../art';
-import { Notice, QuotaBar, ResetTime, Seg, Sub } from '../components/shared';
+import { Metric, Metrics } from '../components/Metrics';
+import { Notice, QuotaBar, ResetTime, Seg } from '../components/shared';
 import { formatBucketDate, formatCount, formatDuration, formatTokens, formatTps, formatUsd } from '../format';
 import { useI18n } from '../i18n';
 import type { Locale, UiQuota, UiSnapshot, UiUsageBucket, UiUsagePoint } from '../types';
@@ -84,7 +85,7 @@ function buildChartSlots(points: UiUsagePoint[], range: UsageRange, locale: Loca
   return points.map((p, idx) => ({
     key: `a-${p.bucketStartMs}-${idx}`,
     label: formatBucketDate(p.bucketStartMs, 'all', locale),
-    showTick: total <= 7 || idx === 0 || idx === total - 1 || idx % stride === 0,
+    showTick: total <= 7 || idx === total - 1 || (idx % stride === 0 && total - 1 - idx >= stride / 2),
     point: p,
   }));
 }
@@ -100,10 +101,13 @@ function TrendChart({
 }) {
   const { locale, t, plural } = useI18n();
   const [hovered, setHovered] = useState<number | null>(null);
+  const [focused, setFocused] = useState<number | null>(null);
   const slots = useMemo(() => buildChartSlots(points, range, locale), [points, range, locale]);
 
+  // Sparse timelines retain their visual gaps, but the slider skips empty slots.
+  const populated = slots.flatMap(({ label, point }, index) => point ? [{ index, label, point }] : []);
   const hasData = points.some((p) => p.requests > 0 || p.totalTokens > 0 || p.billedCostUsd > 0);
-  if (!hasData || slots.length === 0) {
+  if (!hasData || populated.length === 0) {
     return (
       <p className="rounded-xl border border-dashed py-8 text-center text-[13px] text-muted-foreground">
         {t('usage.chart.empty')}
@@ -113,21 +117,20 @@ function TrendChart({
 
   const valOf = (p: UiUsagePoint | null) =>
     !p ? 0 : metric === 'tokens' ? p.totalTokens : metric === 'requests' ? p.requests : p.billedCostUsd;
-  const maxVal = Math.max(...slots.map((s) => valOf(s.point)), 1e-6);
-  const w = 680;
-  const h = 152;
-  const padX = 10;
-  const padTop = 14;
-  const padBottom = 26;
-  const chartH = h - padTop - padBottom;
-  const step = (w - padX * 2) / slots.length;
-  const barW = Math.max(4, Math.min(26, step * 0.62));
-
-  const activeSlot = hovered !== null ? slots[hovered] : null;
+  const maxVal = Math.max(...slots.map((s) => valOf(s.point)));
+  const peak = maxVal > 0 ? slots.findIndex((s) => valOf(s.point) === maxVal) : -1;
+  const cursor = Math.min(focused ?? 0, populated.length - 1);
+  const selected = populated[cursor];
+  const activeIndex = hovered ?? (focused !== null ? selected.index : undefined);
+  const activeSlot = activeIndex != null ? slots[activeIndex] : null;
   const active = activeSlot?.point ?? null;
-  const activeCenterPct = hovered !== null ? ((padX + (hovered + 0.5) * step) / w) * 100 : 50;
-  const tooltipAlign =
-    activeCenterPct < 24 ? 'left-0 translate-x-0' : activeCenterPct > 76 ? 'right-0 translate-x-0' : '-translate-x-1/2';
+  const activeCenterPct = ((activeIndex ?? 0) + 0.5) * 100 / slots.length;
+  const w = 960;
+  const h = 136;
+  const padTop = 12;
+  const chartH = h - padTop;
+  const step = w / slots.length;
+  const barW = Math.min(40, step * 0.58);
 
   const peakValue =
     metric === 'tokens'
@@ -137,7 +140,7 @@ function TrendChart({
         : formatUsd(maxVal, '$0.00');
 
   return (
-    <div className="relative rounded-xl border p-4">
+    <div className="relative">
       <div className="mb-2 flex h-4 items-center justify-between text-[12px] text-muted-foreground tabular-nums">
         {metric === 'tokens' ? (
           <div className="flex items-center gap-3.5">
@@ -153,18 +156,47 @@ function TrendChart({
         ) : (
           <span />
         )}
-        <span className="font-mono">{t('usage.chart.peak', { value: peakValue })}</span>
+        {peak >= 0 && (
+          <span className="flex items-center gap-2">
+            {slots[peak].label}
+            <span className="font-medium text-foreground">{t('usage.chart.peak', { value: peakValue })}</span>
+          </span>
+        )}
       </div>
 
-      <div className="relative">
-        {active !== null && activeSlot !== null ? (
+      <div className="relative rounded-sm focus-within:ring-2 focus-within:ring-ring">
+        <input
+          data-t="usage-chart"
+          type="range"
+          className="sr-only"
+          aria-label={t('usage.chart.ariaLabel')}
+          min={0}
+          max={populated.length - 1}
+          value={cursor}
+          aria-valuetext={[
+            selected.label,
+            t('usage.kpi.input', { tokens: formatTokens(selected.point.inputTokens) }),
+            t('usage.kpi.output', { tokens: formatTokens(selected.point.outputTokens) }),
+            plural(selected.point.requests, { one: 'usage.unit.reqOne', other: 'usage.unit.reqOther' }),
+            t('usage.chart.tooltip.failed', { count: selected.point.errorRequests }),
+            formatUsd(selected.point.billedCostUsd, '$0.00'),
+          ].join(', ')}
+          onFocus={() => setFocused(cursor)}
+          onChange={(event) => {
+            setHovered(null);
+            setFocused(event.currentTarget.valueAsNumber);
+          }}
+          onBlur={() => setFocused(null)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') event.currentTarget.blur();
+          }}
+        />
+        {active && activeSlot ? (
           <div
-            className={`pointer-events-none absolute top-0 z-10 w-[184px] rounded-lg border bg-popover/95 px-3 py-2 text-[12px] shadow-md backdrop-blur-xs tabular-nums ${tooltipAlign}`}
-            style={
-              activeCenterPct >= 24 && activeCenterPct <= 76
-                ? { left: `${activeCenterPct}%` }
-                : undefined
-            }
+            className="pointer-events-none absolute top-0 z-10 w-[184px] rounded-lg border bg-popover/95 px-3 py-2 text-[12px] shadow-md backdrop-blur-xs tabular-nums"
+            style={activeCenterPct < 50
+              ? { left: `calc(${activeCenterPct}% + 24px)` }
+              : { right: `calc(${100 - activeCenterPct}% + 24px)` }}
           >
             <div className="mb-1.5 flex items-center justify-between border-b pb-1 font-mono text-[12px] font-medium text-foreground">
               <span>{activeSlot.label}</span>
@@ -196,17 +228,17 @@ function TrendChart({
 
         <svg
           viewBox={`0 0 ${w} ${h}`}
-          className="block h-[152px] w-full overflow-visible"
-          role="img"
-          aria-label={t('usage.chart.ariaLabel')}
+          className="block h-[136px] w-full"
+          preserveAspectRatio="none"
+          aria-hidden="true"
         >
           {[0, 0.5, 1].map((ratio) => {
             const y = padTop + chartH * (1 - ratio);
             return (
               <line
                 key={ratio}
-                x1={padX}
-                x2={w - padX}
+                x1={0}
+                x2={w}
                 y1={y}
                 y2={y}
                 stroke="var(--border)"
@@ -219,14 +251,14 @@ function TrendChart({
             const p = slot.point;
             const v = valOf(p);
             const barH = v > 0 ? Math.max(3, (v / maxVal) * chartH) : 0;
-            const x = padX + i * step + (step - barW) / 2;
+            const x = i * step + (step - barW) / 2;
             const y = padTop + chartH - barH;
             const hasErr = Boolean(p && p.errorRequests > 0 && metric === 'requests');
             const outShare =
               metric === 'tokens' && p && p.totalTokens > 0 && p.outputTokens > 0
                 ? Math.max(3, Math.min(barH, (p.outputTokens / p.totalTokens) * barH))
                 : 0;
-            const dimmed = hovered !== null && hovered !== i && active !== null;
+            const dimmed = active != null && activeIndex !== i;
             return (
               <g
                 key={slot.key}
@@ -234,9 +266,9 @@ function TrendChart({
                 onMouseLeave={() => setHovered(null)}
                 className="cursor-default"
               >
-                <rect x={padX + i * step} y={padTop} width={step} height={chartH} fill="transparent" />
+                <rect x={i * step} y={padTop} width={step} height={chartH} fill="transparent" />
                 {barH > 0 ? (
-                  metric === 'tokens' && outShare > 0 ? (
+                  metric === 'tokens' ? (
                     <>
                       <rect
                         x={x}
@@ -245,7 +277,7 @@ function TrendChart({
                         height={barH}
                         rx={1.5}
                         fill="var(--foreground)"
-                        opacity={dimmed ? 0.1 : 0.24}
+                        opacity={dimmed ? 0.12 : 0.26}
                       />
                       <rect
                         x={x}
@@ -254,7 +286,7 @@ function TrendChart({
                         height={outShare}
                         rx={1.5}
                         fill="var(--foreground)"
-                        opacity={dimmed ? 0.35 : 0.88}
+                        opacity={dimmed ? 0.4 : 0.9}
                       />
                     </>
                   ) : (
@@ -279,21 +311,26 @@ function TrendChart({
                     opacity={0.16}
                   />
                 )}
-                {slot.showTick ? (
-                  <text
-                    x={x + barW / 2}
-                    y={h - 6}
-                    textAnchor={i === 0 ? 'start' : i === slots.length - 1 ? 'end' : 'middle'}
-                    fontSize="12"
-                    fill="var(--muted-foreground)"
-                  >
-                    {slot.label}
-                  </text>
-                ) : null}
+                {i === peak && <path d={`M ${x + barW / 2 - 4} 2 h8 l-4 5 Z`} fill="var(--foreground)" />}
               </g>
             );
           })}
         </svg>
+        <div aria-hidden className="relative mt-2 h-5 text-[12px] text-muted-foreground tabular-nums">
+          {slots.map((slot, i) => slot.showTick && (
+            <span
+              key={slot.key}
+              className="absolute whitespace-nowrap"
+              style={{
+                left: `${(i + 0.5) * 100 / slots.length}%`,
+                transform: slots.length <= 7 ? 'translateX(-50%)'
+                  : i === 0 ? 'none' : i === slots.length - 1 ? 'translateX(-100%)' : 'translateX(-50%)',
+              }}
+            >
+              {slot.label}
+            </span>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -324,9 +361,9 @@ function BreakdownTable({
   const shown = expanded || rows.length <= BREAKDOWN_LIMIT ? rows : rows.slice(0, BREAKDOWN_LIMIT);
 
   return (
-    <div className="overflow-x-auto rounded-xl border">
-      <div className="min-w-[680px]">
-        <div className="grid grid-cols-[minmax(155px,1.25fr)_70px_92px_78px_72px_minmax(150px,1fr)_72px] items-center gap-3 border-b bg-muted/35 px-3.5 py-2 text-[12px] font-medium text-muted-foreground">
+    <div className="@container overflow-x-auto border-y">
+      <div className="min-w-[730px]">
+        <div className="grid grid-cols-[minmax(150px,1.25fr)_60px_86px_74px_70px_minmax(144px,1fr)_70px] items-center gap-2 border-b bg-muted/50 px-3 py-2 @min-[800px]:gap-3 @min-[800px]:px-3.5 text-[12px] font-medium text-muted-foreground">
           <span>
             {kind === 'agent'
               ? t('usage.table.col.agent')
@@ -343,11 +380,11 @@ function BreakdownTable({
         </div>
         <div className="divide-y">
           {shown.map((r) => {
-            const pct = Math.max(3, Math.round((r.totalTokens / maxTokens) * 100));
+            const pct = (r.totalTokens / maxTokens) * 100;
             return (
               <div
                 key={r.key}
-                className="grid grid-cols-[minmax(155px,1.25fr)_70px_92px_78px_72px_minmax(150px,1fr)_72px] min-h-[52px] items-center gap-3 px-3.5 py-2 text-[13px] leading-[1.35] tabular-nums"
+                className="grid grid-cols-[minmax(150px,1.25fr)_60px_86px_74px_70px_minmax(144px,1fr)_70px] min-h-[52px] items-center gap-2 px-3 py-2 @min-[800px]:gap-3 @min-[800px]:px-3.5 text-[13px] leading-[1.35] tabular-nums"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
                   {kind === 'agent' ? (
@@ -444,8 +481,9 @@ function QuotaCard({
   t?: string;
 }) {
   const windows = (q.windows ?? []).filter((w) => w.remaining != null);
+  const showBalance = windows.length <= 1 && q.balanceText && q.remaining == null;
   return (
-    <div data-t={t} className="flex items-start gap-3 rounded-xl border px-3.5 py-3">
+    <div data-t={t} className="flex items-start gap-3 rounded-lg bg-muted/45 px-3.5 py-3">
       <span className="mt-0.5 shrink-0">
         <BrandLogo hint={name} icon={icon} w={19} marks={marks} />
       </span>
@@ -464,7 +502,7 @@ function QuotaCard({
           </div>
           {q.plan ? <span className="shrink-0 text-[12px] text-muted-foreground">{q.plan}</span> : null}
         </div>
-        {windows.length > 1 ? (
+        {windows.length > 0 && !showBalance ? (
           <div className="mt-2 space-y-1.5 tabular-nums">
             {windows.map((w) => {
               const rem = Math.max(0, Math.min(100, Math.round(w.remaining ?? 0)));
@@ -472,14 +510,19 @@ function QuotaCard({
               return (
                 <div key={w.name} className="flex items-center justify-between gap-2 text-[12px]">
                   <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-                    <span className="truncate text-muted-foreground">{w.name}</span>
-                    <ResetTime at={w.resetsAt} className="shrink-0 whitespace-nowrap" />
+                    <span className="truncate text-muted-foreground" title={w.name}>{w.name}</span>
+                    <ResetTime at={w.resetsAt ?? (windows.length === 1 ? q.resetsAt : null)} className="shrink-0 whitespace-nowrap" />
                   </span>
                   <div className="flex shrink-0 items-center gap-2">
-                    <span className="h-[5px] w-12 overflow-hidden rounded-[2px] bg-foreground/10">
+                    <span
+                      role="progressbar"
+                      aria-label={w.name}
+                      aria-valuenow={rem}
+                      className="h-1.5 w-[clamp(64px,8vw,120px)] overflow-hidden rounded-[2px] bg-foreground/10"
+                    >
                       <span
                         className={`block h-full rounded-[2px] ${low ? 'bg-destructive' : 'bg-foreground/80'}`}
-                        style={{ width: `${Math.max(rem, rem > 0 ? 5 : 0)}%` }}
+                        style={{ width: `${rem}%` }}
                       />
                     </span>
                     <span className={`w-9 text-right font-mono text-[12px] ${low ? 'font-semibold text-destructive' : 'text-foreground'}`}>
@@ -490,7 +533,7 @@ function QuotaCard({
               );
             })}
           </div>
-        ) : q.balanceText && q.remaining == null ? (
+        ) : showBalance ? (
           <div className="mt-1 font-mono text-[15px] font-semibold text-foreground tabular-nums">{q.balanceText}</div>
         ) : (
           <div className="mt-1">
@@ -554,6 +597,7 @@ export function UsagePage({
         <div className="flex items-center gap-3 tabular-nums">
           {summary && summary.billedCostUsd > 0 ? (
             <span className="text-[14px] font-semibold text-foreground">
+              <span className="mr-1.5 text-[12px] font-normal text-muted-foreground">{t('usage.trend.metric.cost')}</span>
               {formatUsd(summary.billedCostUsd, '$0.00')}
               {budget?.monthlyLimitUsd ? (
                 <span className="ml-1.5 text-[12px] font-normal text-muted-foreground">
@@ -566,7 +610,7 @@ export function UsagePage({
             variant="ghost"
             size="sm"
             data-t="usage-refresh"
-            className="-mr-2.5 text-muted-foreground"
+            className="text-muted-foreground"
             onClick={() => onLoadRange(range)}
           >
             <RefreshCwIcon className="size-3.5" />
@@ -593,98 +637,60 @@ export function UsagePage({
         </Notice>
       ) : null}
 
-      {quotedVendors.length > 0 || remoteQuotas.length > 0 ? (
-        <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {quotedVendors.map((v) => (
-            <QuotaCard key={`${v.plugin}:${v.id}`} name={v.name} icon={v.icon} quota={v.quota!} marks={snapshot.marks} />
-          ))}
-          {remoteQuotas.map((rq) => (
-            <QuotaCard
-              key={`remote:${rq.nodeId}:${rq.plugin}:${rq.id}`}
-              t={`remote-quota:${rq.nodeId}`}
-              name={rq.name}
-              icon={rq.icon}
-              nodeName={rq.nodeName}
-              quota={rq.quota}
-              marks={snapshot.marks}
-            />
-          ))}
-        </section>
-      ) : null}
-
-      <div className="grid grid-cols-2 divide-y rounded-xl border sm:grid-cols-4 sm:divide-x sm:divide-y-0 tabular-nums">
-        <div className="min-w-0 px-4 py-3">
-          <div className="text-[12px] font-medium text-muted-foreground">{t('usage.kpi.totalTokens')}</div>
-          <div className="mt-1 truncate text-[20px] font-semibold tracking-[-0.015em]">
-            {summary && summary.requests > 0 ? formatTokens(summary.totalTokens) : '—'}
-          </div>
-          <div className="mt-1 flex flex-wrap gap-x-3 text-[12px] text-muted-foreground">
-            {summary && summary.requests > 0 ? (
-              <>
-                <span>{t('usage.kpi.input', { tokens: formatTokens(summary.inputTokens) })}</span>
-                <span>{t('usage.kpi.output', { tokens: formatTokens(summary.outputTokens) })}</span>
-              </>
-            ) : (
-              <span>{t('usage.kpi.noUsage')}</span>
-            )}
-          </div>
-        </div>
-        <div className="min-w-0 px-4 py-3">
-          <div className="text-[12px] font-medium text-muted-foreground">{t('usage.kpi.cacheRead')}</div>
-          <div className="mt-1 truncate text-[20px] font-semibold tracking-[-0.015em]">
-            {summary && summary.requests > 0 ? formatTokens(summary.cacheReadTokens) : '—'}
-          </div>
-          <div className="mt-1 flex flex-wrap gap-x-2.5 text-[12px] text-muted-foreground">
-            <span>
-              {summary?.cacheHitRatePct != null
-                ? t('usage.kpi.hitRate', { pct: summary.cacheHitRatePct.toFixed(1) })
-                : t('usage.kpi.noData')}
+      <Metrics>
+        <Metric
+          icon={LayersIcon}
+          label={t('usage.kpi.totalTokens')}
+          value={summary && summary.requests > 0 ? formatTokens(summary.totalTokens) : '—'}
+        >
+          {summary && summary.requests > 0 ? (
+            <>
+              <span>{t('usage.kpi.input', { tokens: formatTokens(summary.inputTokens) })}</span>
+              <span>{t('usage.kpi.output', { tokens: formatTokens(summary.outputTokens) })}</span>
+            </>
+          ) : t('usage.kpi.noUsage')}
+        </Metric>
+        <Metric
+          icon={DatabaseIcon}
+          label={t('usage.kpi.cacheRead')}
+          value={summary && summary.requests > 0 ? formatTokens(summary.cacheReadTokens) : '—'}
+        >
+          <span>
+            {summary?.cacheHitRatePct != null
+              ? t('usage.kpi.hitRate', { pct: summary.cacheHitRatePct.toFixed(1) })
+              : t('usage.kpi.noData')}
+          </span>
+          {summary && summary.cacheSavedUsd > 0 ? (
+            <span className="text-success">
+              {t('usage.kpi.saved', { amount: formatUsd(summary.cacheSavedUsd, '$0.00') })}
             </span>
-            {summary && summary.cacheSavedUsd > 0 ? (
-              <span className="text-success">
-                {t('usage.kpi.saved', { amount: formatUsd(summary.cacheSavedUsd, '$0.00') })}
-              </span>
-            ) : null}
-          </div>
-        </div>
-        <div className="min-w-0 px-4 py-3">
-          <div className="text-[12px] font-medium text-muted-foreground">{t('usage.kpi.speed')}</div>
-          <div className="mt-1 truncate text-[20px] font-semibold tracking-[-0.015em]">
-            {formatTps(summary?.outputTps)}
-          </div>
-          <div className="mt-1 text-[12px] text-muted-foreground">
-            {summary?.p50TtftMs != null
-              ? t('usage.kpi.ttftP50', { duration: formatDuration(summary.p50TtftMs) })
-              : summary?.avgTtftMs != null
-                ? t('usage.kpi.ttftAvg', { duration: formatDuration(summary.avgTtftMs) })
-                : t('usage.kpi.noLatency')}
-          </div>
-        </div>
-        <div className="min-w-0 px-4 py-3">
-          <div className="text-[12px] font-medium text-muted-foreground">{t('usage.kpi.requests')}</div>
-          <div className="mt-1 truncate text-[20px] font-semibold tracking-[-0.015em]">
-            {summary && summary.requests > 0 ? formatCount(summary.requests, locale) : '—'}
-          </div>
-          <div className="mt-1 text-[12px] text-muted-foreground">
-            {!summary || summary.requests === 0 ? (
-              t('usage.kpi.noRequests')
-            ) : summary.errorRequests > 0 ? (
-              <span className="text-destructive">
-                {plural(summary.errorRequests, {
-                  one: 'usage.kpi.failedOne',
-                  other: 'usage.kpi.failedOther',
-                })}
-              </span>
-            ) : (
-              t('usage.kpi.allSucceeded')
-            )}
-          </div>
-        </div>
-      </div>
+          ) : null}
+        </Metric>
+        <Metric icon={GaugeIcon} label={t('usage.kpi.speed')} value={formatTps(summary?.outputTps)}>
+          {summary?.p50TtftMs != null
+            ? t('usage.kpi.ttftP50', { duration: formatDuration(summary.p50TtftMs) })
+            : summary?.avgTtftMs != null
+              ? t('usage.kpi.ttftAvg', { duration: formatDuration(summary.avgTtftMs) })
+              : t('usage.kpi.noLatency')}
+        </Metric>
+        <Metric
+          icon={ArrowLeftRightIcon}
+          label={t('usage.kpi.requests')}
+          value={summary && summary.requests > 0 ? formatCount(summary.requests, locale) : '—'}
+        >
+          {!summary || summary.requests === 0 ? (
+            t('usage.kpi.noRequests')
+          ) : summary.errorRequests > 0 ? (
+            <span className="text-destructive">
+              {plural(summary.errorRequests, { one: 'usage.kpi.failedOne', other: 'usage.kpi.failedOther' })}
+            </span>
+          ) : t('usage.kpi.allSucceeded')}
+        </Metric>
+      </Metrics>
 
       <section>
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 pb-2">
-          <Sub flush>{t('usage.trend.title')}</Sub>
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+          <h3 className="text-[15px] font-semibold">{t('usage.trend.title')}</h3>
           <Seg
             label={t('usage.trend.metricLabel')}
             t="usage-metric"
@@ -697,12 +703,34 @@ export function UsagePage({
             on={(v) => setMetric(v === 'requests' || v === 'cost' ? v : 'tokens')}
           />
         </div>
-        <TrendChart points={summary?.timeseries ?? []} range={range} metric={metric} />
+        <TrendChart key={range} points={summary?.timeseries ?? []} range={range} metric={metric} />
       </section>
 
-      <section>
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 pb-2">
-          <Sub flush>{t('usage.breakdown.title')}</Sub>
+      {quotedVendors.length > 0 || remoteQuotas.length > 0 ? (
+        <section className="border-t pt-4">
+          <h3 className="mb-3 text-[15px] font-semibold">{t('usage.quota.title')}</h3>
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,350px),1fr))] gap-x-6 gap-y-3">
+            {quotedVendors.map((v) => (
+              <QuotaCard key={`${v.plugin}:${v.id}`} name={v.name} icon={v.icon} quota={v.quota!} marks={snapshot.marks} />
+            ))}
+            {remoteQuotas.map((rq) => (
+              <QuotaCard
+                key={`remote:${rq.nodeId}:${rq.plugin}:${rq.id}`}
+                t={`remote-quota:${rq.nodeId}`}
+                name={rq.name}
+                icon={rq.icon}
+                nodeName={rq.nodeName}
+                quota={rq.quota}
+                marks={snapshot.marks}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      <section className="pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+          <h3 className="text-[15px] font-semibold">{t('usage.breakdown.title')}</h3>
           <Seg
             label={t('usage.breakdown.groupLabel')}
             t="usage-group"

@@ -254,6 +254,7 @@
   "usage.plugin.install": "安装用量插件",
   "usage.plugin.manage": "前往插件管理",
   "usage.plugin.required": "安装用量记录插件后，可统计 Token 趋势、缓存节省与费用明细",
+  "usage.quota.title": "剩余额度",
   "usage.kpi.totalTokens": "总 Token",
   "usage.kpi.input": "输入 {tokens}",
   "usage.kpi.output": "输出 {tokens}",

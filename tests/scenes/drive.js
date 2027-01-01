@@ -100,7 +100,6 @@
   };
   const at = async (sel) => {
     for (let attempt = 0; attempt < 5; attempt++) {
-      if (window.__driveOverlayBusy) await sleep(40);
       const e = one(sel);
       e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       await sleep(30);
@@ -189,23 +188,23 @@
       if (!window.__driveOverlayHook) {
         window.__driveOverlayHook = true;
         window.__driveOverlay = null;
-        window.__driveOverlayBusy = false;
-        const listen = window.__TAURI_INTERNALS__.transformCallback((ev) => {
-          if (!window.__driveOverlay || window.__driveOverlayBusy) return;
-          if (ev?.payload?.__overlayApplied) return;
-          window.__driveOverlayBusy = true;
-          void invoke('plugin:event|emit', {
-            event: 'zenpie:snapshot',
-            payload: { ...ev.payload, ...window.__driveOverlay, __overlayApplied: true },
-          }).finally(() => { window.__driveOverlayBusy = false; });
-        });
-        await invoke('plugin:event|listen', { event: 'zenpie:snapshot', target: { kind: 'Any' }, handler: listen });
+        // Merge before React sees the event. Re-emitting asynchronously left a
+        // gap where the real snapshot could unmount a trace during a click.
+        const { callbacks } = window.__TAURI_INTERNALS__;
+        for (const [id, cb] of [...callbacks]) {
+          callbacks.set(id, (event) => {
+            if (window.__driveOverlay && event?.event === 'zenpie:snapshot') {
+              return cb({ ...event, payload: { ...event.payload, ...window.__driveOverlay } });
+            }
+            return cb(event);
+          });
+        }
       }
       window.__driveOverlay = patch || null;
       const now = await call('ui_ready');
       await invoke('plugin:event|emit', {
         event: 'zenpie:snapshot',
-        payload: patch ? { ...now, ...patch, __overlayApplied: true } : now,
+        payload: patch ? { ...now, ...patch } : now,
       });
       await sleep(80);
     },
