@@ -910,6 +910,18 @@ GALLERY_JS = r"""
               await waitFor(async () => { await rich(); return document.body.innerText.includes('1.56M'); });
               await rich();
               await raf2();
+              // Keyboard navigation follows populated hours without a Tab stop for each empty hour.
+              const chart = document.querySelector('[data-t="usage-chart"]');
+              await expect(() => 'usage: expected five populated hours', () => chart?.max === '4');
+              if (chart) {
+                chart.focus();
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(chart, '2');
+                chart.dispatchEvent(new Event('input', { bubbles: true }));
+                await expect(() => 'usage: chart cursor did not reach 14:00', () =>
+                  chart.getAttribute('aria-valuetext')?.includes('14:00') && chart.parentElement.innerText.includes('14:00'));
+                chart.blur();
+                await raf2();
+              }
               const wrong = () => {
                 const cards = [...document.querySelectorAll('[data-t^="remote-quota:"]')];
                 if (cards.length !== 2) return [`${cards.length} remote quota cards instead of 2`];

@@ -254,6 +254,7 @@
   "usage.plugin.install": "Install Usage Plugin",
   "usage.plugin.manage": "Manage Plugins",
   "usage.plugin.required": "Install the Usage Tracking plugin to track token trends, cache savings, and cost breakdown",
+  "usage.quota.title": "Remaining Quota",
   "usage.kpi.totalTokens": "Total Tokens",
   "usage.kpi.input": "In {tokens}",
   "usage.kpi.output": "Out {tokens}",

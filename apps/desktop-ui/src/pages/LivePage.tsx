@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  GaugeIcon,
+  HistoryIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SearchIcon,
+  TimerIcon,
 } from 'lucide-react';
 import { Button } from '@/components/panelui/button';
 import { Input } from '@/components/panelui/input';
 import { AgentPic, BrandLogo } from '../art';
-import { Notice, Pick, Seg, Sub } from '../components/shared';
+import { Metric, Metrics } from '../components/Metrics';
+import { Notice, Pick, Seg } from '../components/shared';
 import {
   formatClock,
   formatContext,
@@ -45,56 +50,33 @@ function traceCost(trace: UiTraceRow): { usd: number; estimate: boolean } {
   return { usd: 0, estimate: false };
 }
 
-function TelemetryCell({
-  label,
-  value,
-  sub,
-  tone,
-}: {
-  label: string;
-  value: string;
-  sub?: string;
-  tone?: 'muted' | 'active';
-}) {
-  return (
-    <div className="min-w-0 px-4 py-3">
-      <div className="flex items-center gap-1.5 text-[12px] font-medium text-muted-foreground">
-        {tone === 'active' ? <span className="size-1.5 rounded-full bg-success" aria-hidden /> : null}
-        <span>{label}</span>
-      </div>
-      <div
-        className={`mt-1 truncate text-[20px] font-semibold tracking-[-0.015em] tabular-nums ${
-          tone === 'muted' ? 'text-muted-foreground' : 'text-foreground'
-        }`}
-      >
-        {value}
-      </div>
-      {sub ? <div className="mt-1 truncate text-[12px] text-destructive tabular-nums">{sub}</div> : null}
-    </div>
-  );
-}
-
 function InFlightRow({ item, compact }: { item: UiInFlight; compact: boolean }) {
   const { t } = useI18n();
+  const phaseLabel = item.activeTool ? t('live.inflight.callingTool', { tool: item.activeTool }) : item.phaseText;
   const cachePct =
     item.inputTokens && item.inputTokens > 0 && item.cacheReadTokens && item.cacheReadTokens > 0
       ? Math.min(100, Math.round((item.cacheReadTokens / item.inputTokens) * 100))
       : null;
   return (
     <div
-      className={`flex flex-wrap items-center justify-between gap-3 px-4 ${
+      className={`flex flex-wrap items-center justify-between gap-3 px-3.5 ${
         compact ? 'min-h-[52px] py-1.5' : 'min-h-[60px] py-2'
       }`}
     >
-      <div className="flex min-w-0 items-center gap-3">
-        <span className="grid w-[44px] shrink-0 place-items-center">
+      <div className="flex min-w-0 flex-1 basis-[320px] items-center gap-3">
+        <span className="grid w-8 shrink-0 place-items-center">
           <AgentPic id={item.canonicalId} icon={item.agentIcon ?? null} w={compact ? 24 : 28} s={item.phase} stage />
         </span>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate font-semibold">{item.agentName}</span>
-            <span className="rounded-sm border bg-muted/50 px-1.5 py-0.5 text-[12px] font-medium text-foreground">
-              {item.activeTool ? t('live.inflight.callingTool', { tool: item.activeTool }) : item.phaseText}
+            <span
+              title={phaseLabel}
+              className={`max-w-full truncate rounded-md px-1.5 py-0.5 text-[12px] font-medium ${
+                item.phase === 'failed' ? 'bg-destructive/10 text-destructive' : 'bg-success/10 text-success'
+              }`}
+            >
+              {phaseLabel}
             </span>
             {item.contextWindow ? (
               <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
@@ -142,7 +124,7 @@ function InFlightRow({ item, compact }: { item: UiInFlight; compact: boolean }) 
 }
 
 const TRACE_COLS =
-  'grid-cols-[62px_minmax(180px,1.35fr)_minmax(96px,0.72fr)_minmax(168px,1.1fr)_minmax(118px,0.8fr)_82px]';
+  'grid-cols-[70px_minmax(164px,1.35fr)_minmax(96px,0.72fr)_minmax(154px,1.1fr)_minmax(100px,0.8fr)_82px]';
 
 function TraceItem({
   trace,
@@ -175,18 +157,20 @@ function TraceItem({
         type="button"
         data-t={`trace:${trace.requestId}`}
         aria-expanded={open}
-        className={`grid w-full ${TRACE_COLS} min-h-[52px] items-center gap-x-3 px-3.5 py-2 text-left leading-[1.35] transition-colors ${
-          open ? 'bg-accent/65' : 'hover:bg-accent/40'
+        className={`grid w-full ${TRACE_COLS} min-h-[52px] items-center gap-x-2 px-3 py-2 @min-[800px]:gap-x-3 @min-[800px]:px-3.5 text-left leading-[1.35] transition-colors ${
+          failed
+            ? 'bg-destructive/5 hover:bg-destructive/10'
+            : open ? 'bg-accent/65' : 'hover:bg-accent/40'
         }`}
         onClick={onToggle}
       >
-        <span className="flex items-center gap-1.5 font-mono text-[13px] tabular-nums">
+        <span className="flex items-center gap-1 font-mono text-[12px] tabular-nums">
           <ChevronRightIcon
             className={`size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none ${
               open ? 'rotate-90' : ''
             }`}
           />
-          <span className={failed ? 'font-semibold text-destructive' : 'font-medium text-success'}>
+          <span className={`rounded px-1 py-0.5 font-semibold ${failed ? 'bg-destructive/10 text-destructive' : 'bg-success/10 text-success'}`}>
             {trace.status}
           </span>
           {rerouted ? (
@@ -213,7 +197,7 @@ function TraceItem({
               <span className="shrink-0">{trace.agent}</span>
               {trace.routeName ? (
                 <span
-                  className="min-w-0 truncate rounded-sm border border-border/70 bg-background/80 px-1.5 text-[12px] leading-[14px] text-muted-foreground"
+                  className="min-w-0 truncate border-l pl-1.5 text-[12px] leading-[14px] text-muted-foreground"
                   title={trace.routeName}
                 >
                   {trace.routeName}
@@ -282,12 +266,12 @@ function TraceItem({
       </button>
 
       {open ? (
-        <div className="async-reveal space-y-3 border-t bg-muted/20 px-4 py-3.5 text-[12.5px]">
+        <div className="async-reveal space-y-3 border-t bg-muted/35 px-4 py-3 text-[12.5px]">
           {trace.errorSummary ? <Notice tone="danger">{trace.errorSummary}</Notice> : null}
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div className="rounded-lg border bg-background p-3">
-              <div className="flex items-center justify-between text-[12px] font-medium text-muted-foreground">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 md:divide-x">
+            <div className="min-w-0 first:pr-5">
+              <div className="flex items-center justify-between text-[12px] font-semibold">
                 <span>{t('live.detail.tokensAndContext')}</span>
                 {trace.contextWindow ? (
                   <span className="font-mono tabular-nums">
@@ -360,8 +344,8 @@ function TraceItem({
               </dl>
             </div>
 
-            <div className="rounded-lg border bg-background p-3">
-              <div className="flex items-center justify-between text-[12px] font-medium text-muted-foreground">
+            <div className="min-w-0 first:pr-5">
+              <div className="flex items-center justify-between text-[12px] font-semibold">
                 <span>{t('live.detail.latencyAndRouting')}</span>
                 {trace.stopReason ? <span className="font-mono">{trace.stopReason}</span> : null}
               </div>
@@ -404,7 +388,7 @@ function TraceItem({
                           {h.detail ? <span className="truncate text-muted-foreground">{h.detail}</span> : null}
                         </span>
                         <span className="flex shrink-0 items-center gap-2 font-mono text-muted-foreground">
-                          <span>{h.status ?? h.outcome}</span>
+                          <span className={hopBad ? 'text-destructive' : 'text-success'}>{h.status ?? h.outcome}</span>
                           <span>{formatDuration(h.latencyMs)}</span>
                         </span>
                       </li>
@@ -522,26 +506,28 @@ export function LivePage({
 
   return (
     <div className="space-y-2 pt-3">
-      <div className="grid grid-cols-2 divide-y rounded-xl border sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-        <TelemetryCell
+      <Metrics>
+        <Metric
+          icon={ActivityIcon}
           label={t('live.kpi.inFlight')}
           value={plural(snapshot.inflight.length, {
             one: 'live.kpi.requestsOne',
             other: 'live.kpi.requestsOther',
           })}
-          tone={snapshot.inflight.length > 0 ? 'active' : 'muted'}
+          active={snapshot.inflight.length > 0}
         />
-        <TelemetryCell
+        <Metric
+          icon={GaugeIcon}
           label={t('live.kpi.speed')}
           value={flow && flow.tokPerSec > 0 ? `${flow.tokPerSec.toFixed(1)} tok/s` : '—'}
-          tone={flow && flow.tokPerSec > 0 ? undefined : 'muted'}
         />
-        <TelemetryCell
+        <Metric
+          icon={TimerIcon}
           label={t('live.kpi.ttftP50')}
           value={flow?.p50TtftMs != null ? formatDuration(flow.p50TtftMs) : '—'}
-          tone={flow?.p50TtftMs != null ? undefined : 'muted'}
         />
-        <TelemetryCell
+        <Metric
+          icon={HistoryIcon}
           label={t('live.kpi.lastMin')}
           value={
             flow
@@ -551,31 +537,28 @@ export function LivePage({
                 })
               : '—'
           }
-          sub={
-            flow && flow.requestsLastMin > 0 && recentFailedCount > 0
-              ? plural(recentFailedCount, {
-                  one: 'live.kpi.errorsOne',
-                  other: 'live.kpi.errorsOther',
-                })
-              : undefined
-          }
-          tone={flow ? undefined : 'muted'}
-        />
-      </div>
+        >
+          {flow && flow.requestsLastMin > 0 && recentFailedCount > 0 ? (
+            <span className="text-destructive">
+              {plural(recentFailedCount, { one: 'live.kpi.errorsOne', other: 'live.kpi.errorsOther' })}
+            </span>
+          ) : null}
+        </Metric>
+      </Metrics>
 
       <section>
-        <div className="flex items-center justify-between pt-5 pb-2">
-          <Sub flush>
+        <div className="flex items-center justify-between pt-2 pb-2">
+          <h3 className="shrink-0 text-[15px] font-semibold">
             {t('live.inflight.title')}
             {snapshot.inflight.length > 0 ? (
-              <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">{snapshot.inflight.length}</span>
+              <span className="ml-2 text-[13px] font-normal text-muted-foreground tabular-nums">{snapshot.inflight.length}</span>
             ) : null}
-          </Sub>
+          </h3>
           <Button
             variant="ghost"
             size="sm"
             data-t="live-refresh"
-            className="-mr-2.5 text-muted-foreground"
+            className="text-muted-foreground"
             onClick={onRefresh}
           >
             <RefreshCwIcon className="size-3.5" />
@@ -583,14 +566,14 @@ export function LivePage({
           </Button>
         </div>
         {snapshot.inflight.length > 0 ? (
-          <div data-t="live-inflight" className="overflow-hidden rounded-xl border">
+          <div data-t="live-inflight" className="overflow-hidden rounded-lg bg-muted/45">
             <div className="divide-y">
               {shownInFlight.map((item) => (
                 <InFlightRow key={item.requestId} item={item} compact={compactInFlight} />
               ))}
             </div>
             {snapshot.inflight.length > INFLIGHT_LIMIT ? (
-              <div className="flex items-center justify-between border-t bg-muted/20 px-4 py-2 text-[12px] text-muted-foreground tabular-nums">
+              <div className="flex items-center justify-between border-t px-4 py-1 text-[12px] text-muted-foreground tabular-nums">
                 <span>
                   {inflightExpanded
                     ? t('live.inflight.showingAll', { count: snapshot.inflight.length })
@@ -614,20 +597,20 @@ export function LivePage({
             ) : null}
           </div>
         ) : (
-          <p className="rounded-xl border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground">
+          <p className="rounded-lg bg-muted/40 px-4 py-4 text-center text-[13px] text-muted-foreground">
             {t('live.inflight.empty')}
           </p>
         )}
       </section>
 
       <section>
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-5 pb-2">
-          <Sub flush>
+        <div className="flex flex-wrap items-center gap-3 pt-3 pb-3">
+          <h3 className="shrink-0 text-[15px] font-semibold">
             {t('live.traces.title')}
             {filteredTraces.length > 0 ? (
-              <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">{filteredTraces.length}</span>
+              <span className="ml-2 text-[13px] font-normal text-muted-foreground tabular-nums">{filteredTraces.length}</span>
             ) : null}
-          </Sub>
+          </h3>
           <Seg
             label={t('live.filter.label')}
             t="live-filter"
@@ -638,46 +621,45 @@ export function LivePage({
               setPage(1);
             }}
           />
+          {snapshot.traces.length > 5 ? (
+            <div className="flex min-w-[320px] flex-1 items-center justify-end gap-2">
+              <Input.Group size="sm" className="min-w-[170px] max-w-[300px] flex-1">
+                <Input.Addon>
+                  <SearchIcon className="size-4" />
+                </Input.Addon>
+                <Input
+                  data-t="live-search"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder={t('live.search.placeholder')}
+                />
+              </Input.Group>
+              {distinctAgents.length >= 2 ? (
+                <Pick
+                  label={t('live.agentFilter.label')}
+                  t="live-agent-filter"
+                  size="sm"
+                  v={activeAgent}
+                  opts={[['all', t('live.agentFilter.all')], ...distinctAgents.map((a) => [a, a] as [string, string])]}
+                  on={(v) => {
+                    setAgentFilter(v);
+                    setPage(1);
+                  }}
+                  w="w-[132px]"
+                />
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
-        {snapshot.traces.length > 5 ? (
-          <div className="mb-2.5 flex flex-wrap items-center gap-2">
-            <Input.Group size="sm" className="min-w-[200px] flex-1">
-              <Input.Addon>
-                <SearchIcon className="size-4" />
-              </Input.Addon>
-              <Input
-                data-t="live-search"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setPage(1);
-                }}
-                placeholder={t('live.search.placeholder')}
-              />
-            </Input.Group>
-            {distinctAgents.length >= 2 ? (
-              <Pick
-                label={t('live.agentFilter.label')}
-                t="live-agent-filter"
-                size="sm"
-                v={activeAgent}
-                opts={[['all', t('live.agentFilter.all')], ...distinctAgents.map((a) => [a, a] as [string, string])]}
-                on={(v) => {
-                  setAgentFilter(v);
-                  setPage(1);
-                }}
-                w="w-[152px]"
-              />
-            ) : null}
-          </div>
-        ) : null}
-
         {visibleTraces.length > 0 ? (
-          <div data-t="live-traces" className="overflow-x-auto rounded-xl border">
-            <div className="min-w-[720px]">
+          <div data-t="live-traces" className="@container overflow-x-auto border-y">
+            <div className="min-w-[730px]">
               <div
-                className={`grid ${TRACE_COLS} items-center gap-x-3 border-b bg-muted/35 px-3.5 py-2 text-[12px] font-medium text-muted-foreground`}
+                className={`grid ${TRACE_COLS} items-center gap-x-2 border-b bg-muted/55 px-3 py-2 @min-[800px]:gap-x-3 @min-[800px]:px-3.5 text-[12px] font-medium text-muted-foreground`}
               >
                 <span>{t('live.table.status')}</span>
                 <span>{t('live.table.modelAgent')}</span>
@@ -765,7 +747,7 @@ export function LivePage({
             {t('live.usage.pluginRequired')}
           </Notice>
         ) : (
-          <p className="rounded-xl border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground">
+          <p className="rounded-lg bg-muted/40 px-4 py-4 text-center text-[13px] text-muted-foreground">
             {query.trim() || activeAgent !== 'all' || activeFilter !== 'all'
               ? t('live.traces.emptyFiltered')
               : t('live.traces.empty')}
