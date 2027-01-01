@@ -1,0 +1,19 @@
+apps/desktop-ui/src/pages/ToolsPage.tsx
+  s_21b321445ef3df::t_9a60c7f8ecf4a1 50,347-349
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.58-trip",
+  "base_commit_sha": "ba1c93f967a3e5225ea08b97fb57a7d873cae4bb",
+  "prompts": {},
+  "sessions": {
+    "s_21b321445ef3df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cc71-abbb-7210-9599-74be6d79caa4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YangChengxxyy <yangc27@trip.com>"
+    }
+  }
+}
