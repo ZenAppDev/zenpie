@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react';
-import { CheckIcon, CopyIcon, EyeIcon, PlayIcon, RefreshCwIcon, RotateCwIcon, SquareIcon } from 'lucide-react';
+import {
+  CheckIcon,
+  CopyIcon,
+  EyeIcon,
+  PlayIcon,
+  RefreshCwIcon,
+  RotateCwIcon,
+  SquareIcon,
+  TriangleAlertIcon,
+} from 'lucide-react';
 import { Button } from '@/components/panelui/button';
 import { Checkbox } from '@/components/panelui/checkbox';
 import { BrandLogo } from '../art';
@@ -8,6 +17,7 @@ import {
   issueName,
   launchRequest,
   pendingSources,
+  problemNoticeTone,
   sessionSources,
   toggleSource,
   type AssistantKind,
@@ -24,7 +34,7 @@ import { useAssistant } from './use-assistants';
 
 const note = 'text-[13px] leading-5 text-muted-foreground';
 
-function Pairing({ code, hide }: { code: string; hide: () => void }) {
+function Pairing({ code, hide, hasTopNotice }: { code: string; hide: () => void; hasTopNotice: boolean }) {
   const { t } = useI18n();
   const [copy, setCopy] = useState<'ok' | 'failed' | null>(null);
   const copyCode = async () => {
@@ -50,7 +60,15 @@ function Pairing({ code, hide }: { code: string; hide: () => void }) {
         </Button>
       </div>
       <p className={note}>{t('assistants.secret')}</p>
-      {copy === 'failed' ? <Notice tone="danger">{t('assistants.issue.copyFailed')}</Notice> : null}
+      {copy === 'failed' ? (
+        hasTopNotice ? (
+          <p role="alert" className="text-[13px] leading-5 text-destructive">
+            {t('assistants.issue.copyFailed')}
+          </p>
+        ) : (
+          <Notice tone="danger">{t('assistants.issue.copyFailed')}</Notice>
+        )
+      ) : null}
     </div>
   );
 }
@@ -108,6 +126,7 @@ export function PluginCompanionDrawer({ plugin, kind, marks, open, onGoTools }: 
   const request = snapshot && launchRequest(snapshot, kind, sources);
   const settle = useDraft(open && draft !== null);
   const problem = failure ?? state?.issue ?? state?.last;
+  const problemIssue = problem ? issueName(problem) : null;
   const retry = () => void send({ action: 'status' });
 
   // A rapid reopen can reuse the same drawer during its exit animation.
@@ -171,10 +190,9 @@ export function PluginCompanionDrawer({ plugin, kind, marks, open, onGoTools }: 
       sub={`${plugin.name} v${plugin.version}`}
       foot={actions}
     >
-      {problem ? (
+      {problemIssue ? (
         <Notice
-          tone={state?.issue === 'hubInactive' || state?.issue === 'bridgeMissing' || state?.issue === 'upgradeRequired'
-            ? 'muted' : 'danger'}
+          tone={problemNoticeTone(problemIssue)}
           action={
             <Button variant="secondary" size="sm" disabled={!!busy} loading={busy === 'status'} onClick={retry}>
               <RefreshCwIcon />
@@ -182,7 +200,7 @@ export function PluginCompanionDrawer({ plugin, kind, marks, open, onGoTools }: 
             </Button>
           }
         >
-          {t(`assistants.issue.${issueName(problem)}`)}
+          {t(`assistants.issue.${problemIssue}`)}
         </Notice>
       ) : null}
 
@@ -211,7 +229,7 @@ export function PluginCompanionDrawer({ plugin, kind, marks, open, onGoTools }: 
               <p className={note}>{t('assistants.browserHint')}</p>
               {state.running && state.pid ? (
                 pairing?.pid === state.pid ? (
-                  <Pairing code={pairing.code} hide={hidePairing} />
+                  <Pairing code={pairing.code} hide={hidePairing} hasTopNotice={problemIssue !== null} />
                 ) : (
                   <Button
                     variant="outline"
@@ -237,7 +255,14 @@ export function PluginCompanionDrawer({ plugin, kind, marks, open, onGoTools }: 
           {!browser && !state.issue ? (
             <>
               {draft && state.running ? <p className={note}>{t('assistants.changed')}</p> : null}
-              <Notice tone="warn">{t('assistants.scriptRisk')}</Notice>
+              {problemIssue ? (
+                <p className="my-2 flex items-start gap-2 text-[13px] leading-5 text-muted-foreground">
+                  <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
+                  <span>{t('assistants.scriptRisk')}</span>
+                </p>
+              ) : (
+                <Notice tone="warn">{t('assistants.scriptRisk')}</Notice>
+              )}
               <label className="flex cursor-pointer items-start gap-2 py-1 text-[13px] leading-5">
                 <Checkbox
                   className="mt-0.5"

@@ -2,10 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   editSources,
+  isStaleIssue,
   issueName,
   launchRequest,
   pendingSources,
+  problemNoticeTone,
   sessionSources,
+  shouldClearFailureOnStatus,
   supportedCompanions,
   toggleSource,
   type AssistantSnapshot,
@@ -102,4 +105,85 @@ test('only known error names can reach the UI', () => {
   assert.equal(issueName(new Error('nodeMissing')), 'nodeMissing');
   assert.equal(issueName('portBusy'), 'portBusy');
   assert.equal(issueName(new Error('unsupported gateway: internal detail')), 'unavailable');
+});
+
+test('problem notice tone follows the active problem issue rather than stale snapshot state', () => {
+  for (const muted of ['hubInactive', 'bridgeMissing', 'upgradeRequired']) {
+    assert.equal(problemNoticeTone(muted), 'muted');
+  }
+  for (const danger of ['localOnly', 'unavailable', 'portBusy', 'exited', 'unknown error']) {
+    assert.equal(problemNoticeTone(danger), 'danger');
+  }
+});
+
+test('stale action failures trigger refresh and clear once status catches up', () => {
+  for (const stale of ['alreadyRunning', 'processChanged', 'notRunning', 'pluginChanged'] as const) {
+    assert.equal(isStaleIssue(stale), true);
+  }
+  for (const nonStale of ['portBusy', 'nodeMissing', 'launchFailed', 'unavailable'] as const) {
+    assert.equal(isStaleIssue(nonStale), false);
+  }
+
+  // `alreadyRunning` while UI thought stopped clears once status shows running.
+  assert.equal(
+    shouldClearFailureOnStatus(
+      { issue: 'alreadyRunning', running: false, pid: null, digest: 'sessions-digest', stateIssue: null },
+      { ...snapshot.sessions, running: true, pid: 123 },
+    ),
+    true,
+  );
+  // `processChanged` clears once status shows a different pid or stopped process.
+  assert.equal(
+    shouldClearFailureOnStatus(
+      { issue: 'processChanged', running: true, pid: 42, digest: 'sessions-digest', stateIssue: null },
+      { ...snapshot.sessions, running: false, pid: null, last: 'exited' },
+    ),
+    true,
+  );
+  // `pluginChanged` stays visible if status still reports the exact same unchanged digest/state,
+  // and clears once the gateway reports a new digest.
+  assert.equal(
+    shouldClearFailureOnStatus(
+      { issue: 'pluginChanged', running: false, pid: null, digest: 'sessions-digest', stateIssue: null },
+      snapshot.sessions,
+    ),
+    false,
+  );
+  assert.equal(
+    shouldClearFailureOnStatus(
+      { issue: 'pluginChanged', running: false, pid: null, digest: 'sessions-digest', stateIssue: null },
+      { ...snapshot.sessions, digest: 'sessions-digest-v2' },
+    ),
+    true,
+  );
+  // Non-stale launch errors survive unchanged polls, but clear when state changes or a gateway issue supersedes.
+  assert.equal(
+    shouldClearFailureOnStatus(
+      { issue: 'portBusy', running: false, pid: null, digest: 'sessions-digest', stateIssue: null },
+      snapshot.sessions,
+    ),
+    false,
+  );
+  assert.equal(
+    shouldClearFailureOnStatus(
+      { issue: 'portBusy', running: false, pid: null, digest: 'sessions-digest', stateIssue: null },
+      { ...snapshot.sessions, running: true, pid: 88 },
+    ),
+    true,
+  );
+  // Snapshot-reported prerequisite errors clear on refresh so `state.issue` is the single source of truth.
+  assert.equal(
+    shouldClearFailureOnStatus(
+      { issue: 'hubInactive', running: false, pid: null, digest: 'sessions-digest', stateIssue: null },
+      snapshot.sessions,
+    ),
+    true,
+  );
+  assert.equal(
+    shouldClearFailureOnStatus(
+      { issue: 'unavailable', running: null, pid: null, digest: null, stateIssue: null },
+      snapshot.sessions,
+    ),
+    true,
+  );
 });

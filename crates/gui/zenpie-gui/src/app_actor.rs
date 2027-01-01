@@ -98,6 +98,23 @@ impl StateEdit<'_> {
     }
 }
 
+fn validate_assistants_access(live: &Live, request: &serde_json::Value) -> Result<(), String> {
+    if !live.workspace_active.is_local() {
+        return Err("localOnly".into());
+    }
+    let kind = request.get("kind").and_then(serde_json::Value::as_str);
+    let status = request.get("action").and_then(serde_json::Value::as_str) == Some("status");
+    if !live
+        .installed_plugins()
+        .iter()
+        .filter_map(|plugin| crate::snapshot::plugin_status(live, plugin).companion)
+        .any(|allowed| status || kind == Some(allowed))
+    {
+        return Err("pluginInactive".into());
+    }
+    Ok(())
+}
+
 impl AppActor {
     /// Companion management is local IPC only. Recheck after the await so a workspace
     /// switch or plugin removal cannot deliver a pairing code to a different view.
@@ -110,21 +127,7 @@ impl AppActor {
 
         let check = || -> Result<(), String> {
             let state = self.lock_state();
-            let live = &state.live;
-            if !live.workspace_active.is_local() {
-                return Err("localOnly".into());
-            }
-            let kind = request["kind"].as_str();
-            let status = request["action"] == "status";
-            if !live
-                .installed_plugins()
-                .iter()
-                .filter_map(|plugin| crate::snapshot::plugin_status(live, plugin).companion)
-                .any(|allowed| status || kind == Some(allowed))
-            {
-                return Err("pluginInactive".into());
-            }
-            Ok(())
+            validate_assistants_access(&state.live, &request)
         };
         check()?;
         let dirs = match self.home.as_deref() {
@@ -1408,5 +1411,69 @@ mod tests {
             select_ota_apply_command(None, false, Some(&g_ready), Some(&avail)),
             Command::OtaRestartGui
         ));
+    }
+
+    #[test]
+    fn validate_assistants_access_enforces_local_workspace_and_active_companion() {
+        use zenpie_gui_model::plugins::{InstalledPluginRow, LocalPluginsSnapshot};
+        use zenpie_gui_model::session::InstanceConnectionState;
+
+        let mut live = Live::default();
+        live.service = InstanceConnectionState::Running;
+        let status_req = serde_json::json!({"action": "status"});
+        let sessions_req = serde_json::json!({"action": "start", "kind": "sessions"});
+        let browser_req = serde_json::json!({"action": "pair", "kind": "browser"});
+        let missing_kind_req = serde_json::json!({"action": "start"});
+
+        // No active companion plugins yet.
+        assert_eq!(
+            validate_assistants_access(&live, &status_req),
+            Err("pluginInactive".into())
+        );
+
+        live.receive(Update::LocalPlugins(LocalPluginsSnapshot {
+            installed: vec![InstalledPluginRow {
+                id: "tools-sessions".into(),
+                name: "Sessions".into(),
+                version: "0.0.2".into(),
+                kind: "wasm".into(),
+                slots: vec!["tools".into()],
+                host: PluginHost::Gateway,
+                source: "official".into(),
+                enabled: true,
+                active: true,
+                state_label: String::new(),
+                sha256: None,
+                update: None,
+                can_rollback: false,
+                pinned: false,
+                pending_reasons: Vec::new(),
+                capabilities: Default::default(),
+            }],
+            update_count: 0,
+            icons: Default::default(),
+            descriptions: Default::default(),
+        }));
+
+        assert_eq!(validate_assistants_access(&live, &status_req), Ok(()));
+        assert_eq!(validate_assistants_access(&live, &sessions_req), Ok(()));
+        assert_eq!(
+            validate_assistants_access(&live, &browser_req),
+            Err("pluginInactive".into())
+        );
+        assert_eq!(
+            validate_assistants_access(&live, &missing_kind_req),
+            Err("pluginInactive".into())
+        );
+
+        live.workspace_active = WorkspaceTarget::Remote("remote-1".into());
+        assert_eq!(
+            validate_assistants_access(&live, &status_req),
+            Err("localOnly".into())
+        );
+        assert_eq!(
+            validate_assistants_access(&live, &sessions_req),
+            Err("localOnly".into())
+        );
     }
 }

@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { bridge } from '../bridge';
 import {
+  isStaleIssue,
   issueName,
+  shouldClearFailureOnStatus,
   supportedCompanions,
+  type AssistantFailureContext,
   type AssistantKind,
   type AssistantRequest,
   type AssistantSnapshot,
+  type IssueName,
 } from '../assistants';
 import type { UiInstalledPlugin } from '../types';
 import { FLOATING_OVERLAY_SELECTOR } from '../drawer-state';
@@ -37,9 +41,30 @@ export function useCompanionSupport(plugins: UiInstalledPlugin[]) {
 export function useAssistant(kind: AssistantKind, open: boolean) {
   const [snapshot, setSnapshot] = useState<AssistantSnapshot | null>(null);
   const [busy, setBusy] = useState<AssistantRequest['action'] | null>(null);
-  const [failure, setFailure] = useState<ReturnType<typeof issueName> | null>(null);
+  const [failure, setFailureState] = useState<IssueName | null>(null);
   const [pairing, setPairing] = useState<{ pid: number; code: string } | null>(null);
+  const snapshotRef = useRef<AssistantSnapshot | null>(null);
+  const failureRef = useRef<AssistantFailureContext | null>(null);
   const inFlight = useRef<{ sequence: number; action: AssistantRequest['action'] | null }>({ sequence: 0, action: null });
+
+  const setFailure = useCallback(
+    (next: IssueName | null) => {
+      if (next === null) {
+        failureRef.current = null;
+      } else {
+        const current = snapshotRef.current?.[kind];
+        failureRef.current = {
+          issue: next,
+          running: current?.running ?? null,
+          pid: current?.pid ?? null,
+          digest: current?.digest ?? null,
+          stateIssue: current?.issue ?? null,
+        };
+      }
+      setFailureState(next);
+    },
+    [kind],
+  );
 
   const hidePairing = useCallback(() => {
     const active = inFlight.current;
@@ -51,11 +76,12 @@ export function useAssistant(kind: AssistantKind, open: boolean) {
     setPairing(null);
   }, []);
 
-  const send = useCallback(async (request: AssistantRequest, silent = false) => {
+  const send = useCallback(async function dispatch(request: AssistantRequest, silent = false) {
     const active = inFlight.current;
     if (!open || (active.action && (silent || active.action !== 'status'))) return;
     const id = ++active.sequence;
     active.action = request.action;
+    let refreshAfter = false;
     if (!silent) {
       setBusy(request.action);
       setFailure(null);
@@ -70,22 +96,32 @@ export function useAssistant(kind: AssistantKind, open: boolean) {
         return;
       }
       if (!result[kind]) throw Error('unavailable');
+      snapshotRef.current = result;
       setSnapshot(result);
-      setFailure((prev) => (prev === 'unavailable' ? null : prev));
+      if (shouldClearFailureOnStatus(failureRef.current, result[kind])) {
+        setFailure(null);
+      }
       setPairing((prev) => (prev && result.browser?.running && prev.pid === result.browser.pid ? prev : null));
       return result;
     } catch (error) {
       if (id !== active.sequence) return;
-      setFailure(issueName(error));
+      const issue = issueName(error);
+      setFailure(issue);
       setPairing(null);
-      if (request.action === 'status') setSnapshot(null);
+      if (request.action === 'status') {
+        snapshotRef.current = null;
+        setSnapshot(null);
+      } else if (isStaleIssue(issue)) {
+        refreshAfter = true;
+      }
     } finally {
       if (id === active.sequence) {
         active.action = null;
         setBusy(null);
+        if (refreshAfter) void dispatch({ action: 'status' }, true);
       }
     }
-  }, [kind, open]);
+  }, [kind, open, setFailure]);
 
   useEffect(() => {
     if (!open) return;
@@ -110,7 +146,7 @@ export function useAssistant(kind: AssistantKind, open: boolean) {
       window.removeEventListener('blur', hidePairing);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [hidePairing, open, send]);
+  }, [hidePairing, open, send, setFailure]);
 
   useEffect(() => {
     if (!pairing) return;

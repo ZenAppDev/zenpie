@@ -94,7 +94,78 @@ const issues = [
   'copyFailed',
 ] as const;
 
-export function issueName(error: unknown) {
+export type IssueName = (typeof issues)[number];
+
+export function issueName(error: unknown): IssueName {
   const message = error instanceof Error ? error.message : error;
   return issues.find((issue) => issue === message) ?? 'unavailable';
+}
+
+const mutedIssues: readonly IssueName[] = ['hubInactive', 'bridgeMissing', 'upgradeRequired'];
+
+export function problemNoticeTone(problem: unknown): 'muted' | 'danger' {
+  return mutedIssues.includes(issueName(problem)) ? 'muted' : 'danger';
+}
+
+const staleIssues: readonly IssueName[] = [
+  'alreadyRunning',
+  'processChanged',
+  'notRunning',
+  'pluginChanged',
+];
+
+const snapshotReportedIssues: readonly IssueName[] = [
+  'pluginMissing',
+  'pluginInactive',
+  'upgradeRequired',
+  'hubInactive',
+  'invalidPort',
+  'pairConflict',
+  'bridgeMissing',
+];
+
+export interface AssistantFailureContext {
+  issue: IssueName;
+  running: boolean | null;
+  pid: number | null;
+  digest: string | null;
+  stateIssue: string | null;
+}
+
+export function isStaleIssue(issue: IssueName): boolean {
+  return staleIssues.includes(issue);
+}
+
+/**
+ * Decides whether a freshly fetched status snapshot supersedes an earlier action failure.
+ * Keeps still-relevant launch errors (such as `portBusy` or `nodeMissing`) visible across
+ * unchanged background polls while clearing stale or resolved errors once status refreshes.
+ */
+export function shouldClearFailureOnStatus(
+  failure: AssistantFailureContext | null,
+  next: AssistantState,
+): boolean {
+  if (!failure) return false;
+  if (failure.issue === 'unavailable' || snapshotReportedIssues.includes(failure.issue)) {
+    return true;
+  }
+  const stateChanged =
+    failure.running !== next.running ||
+    failure.pid !== next.pid ||
+    failure.digest !== next.digest ||
+    failure.stateIssue !== next.issue;
+  if (isStaleIssue(failure.issue)) {
+    return (
+      stateChanged ||
+      next.last !== null ||
+      (failure.issue === 'alreadyRunning' && next.running) ||
+      (failure.issue === 'notRunning' && !next.running)
+    );
+  }
+  return (
+    failure.running !== next.running ||
+    failure.pid !== next.pid ||
+    failure.digest !== next.digest ||
+    (next.issue !== null && next.issue !== failure.stateIssue)
+  );
 }

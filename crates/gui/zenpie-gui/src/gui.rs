@@ -472,6 +472,13 @@ fn dispatch_sync(
     }
 }
 
+fn arg_assistants_request(args: &serde_json::Value) -> Result<serde_json::Value, String> {
+    match args.get("request") {
+        Some(value) if value.is_object() => Ok(value.clone()),
+        _ => Err("invalidRequest".to_string()),
+    }
+}
+
 #[inline(never)]
 async fn dispatch_async(
     window: tauri::WebviewWindow,
@@ -481,7 +488,8 @@ async fn dispatch_async(
 ) -> Result<tauri::ipc::InvokeResponseBody, String> {
     match cmd.as_str() {
         "assistants" => {
-            let data = actor.assistants(args["request"].clone()).await?;
+            let request = arg_assistants_request(&args)?;
+            let data = actor.assistants(request).await?;
             ok_json(&data)
         }
         "vendor_add_key" => {
@@ -1223,6 +1231,27 @@ mod external_url_tests {
                 "expected validate_external_url to accept {good:?}"
             );
         }
+    }
+
+    #[test]
+    fn arg_assistants_request_requires_json_object() {
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({"request": null}),
+            serde_json::json!({"request": "status"}),
+            serde_json::json!({"request": []}),
+        ] {
+            assert_eq!(
+                super::arg_assistants_request(&bad),
+                Err("invalidRequest".to_string()),
+                "expected invalidRequest for {bad}"
+            );
+        }
+        let ok = serde_json::json!({"request": {"action": "status"}});
+        assert_eq!(
+            super::arg_assistants_request(&ok),
+            Ok(serde_json::json!({"action": "status"}))
+        );
     }
 
     #[test]
