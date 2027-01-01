@@ -247,6 +247,7 @@ type UsagePluginCache = Option<(
 )>;
 
 pub struct Shared {
+    pub(super) assistants: super::assistants::Manager,
     pub(crate) dirs: Dirs,
     pub(crate) instance_id: String,
     pub(crate) key: MasterKey,
@@ -602,6 +603,7 @@ impl Shared {
             instance_id,
             key,
             config,
+            assistants: super::assistants::Manager::default(),
             config_write_lock: Mutex::new(()),
             network_write_lock: Mutex::new(()),
             keypools_write_lock: Mutex::new(()),

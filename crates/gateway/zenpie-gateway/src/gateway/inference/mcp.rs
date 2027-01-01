@@ -13,6 +13,7 @@ use zenpie_host::bus::PluginError;
 use zenpie_x::json::{Value, json};
 
 mod oauth_retry;
+mod origin;
 mod peer_services;
 mod progressive;
 mod telemetry;
@@ -22,6 +23,7 @@ use oauth_retry::{
     catalog_scoped, invoke_mcp_bus_with_oauth_retry, local_mcp_catalog_scoped,
     resolve_tool_entry_for_call, server_id_from_tool_id,
 };
+use origin::ToolOrigin;
 use progressive::{progressive_find, progressive_instructions, progressive_meta_tools};
 use telemetry::apply_tool_telemetry_to_trace;
 pub(super) use telemetry::{ToolTelemetry, extract_and_strip_tool_telemetry};
@@ -38,6 +40,7 @@ use crate::gateway::pipeline::{
     MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
     scope_violation_response,
 };
+use crate::gateway::state::PeerLocality;
 use crate::gateway::tools_reflect::{
     available_media_models_for_caller, invoke_tools_plugin, request_base_url,
 };
@@ -55,6 +58,8 @@ pub(super) struct CatalogEntry {
     pub(super) annotations: Option<Value>,
     pub(super) keywords: Vec<String>,
     pub(super) placeholder: bool,
+    // 没有 MCP 插件时，反射目录回退到全部工具。该路径未经工具分配。
+    pub(super) via_mcp: bool,
     pub(super) plugin_tool: Option<(String, String)>,
     pub(super) peer: Option<(String, String)>,
 }
@@ -244,13 +249,13 @@ fn normalize_tool_result(v: Value) -> Value {
 async fn call_tool(
     s: &Shared,
     caller: &Caller,
-    base_url: &str,
+    origin: &ToolOrigin,
     fed: &FederationContext,
     agent: Option<&str>,
     entry: &CatalogEntry,
     args: Value,
 ) -> (Value, Option<ToolTelemetry>) {
-    match call_tool_inner(s, caller, base_url, fed, agent, entry, args).await {
+    match call_tool_inner(s, caller, origin, fed, agent, entry, args).await {
         Ok(pair) => pair,
         Err(msg) => (text_result(&json!(msg), true), None),
     }
@@ -259,15 +264,22 @@ async fn call_tool(
 async fn call_tool_inner(
     s: &Shared,
     caller: &Caller,
-    base_url: &str,
+    origin: &ToolOrigin,
     fed: &FederationContext,
     agent: Option<&str>,
     entry: &CatalogEntry,
     args: Value,
 ) -> Result<(Value, Option<ToolTelemetry>), String> {
     if let Some((plugin_id, tool_name)) = &entry.plugin_tool {
+        let mut ctx = plugin_tool_ctx(s, caller, agent, None, Some(&origin.base_url));
+        // agent 允许由请求提示补全，local_mcp_agent 只认鉴权结果。显式 null 与旧网关缺字段区分。
+        ctx["local_mcp_agent"] = if origin.direct_local && entry.via_mcp {
+            json!(caller.agent)
+        } else {
+            Value::Null
+        };
         let payload = json!({
-            "ctx": plugin_tool_ctx(s, caller, agent, None, Some(base_url)),
+            "ctx": ctx,
             "tool": tool_name,
             "name": tool_name,
             "arguments": args.clone(),
@@ -279,7 +291,7 @@ async fn call_tool_inner(
                 .map_err(|e| tool_err(&e))?,
         );
         let telemetry = extract_and_strip_tool_telemetry(&mut res);
-        rewrite_tool_media_result(s, &caller.key_id, base_url, &mut res).await;
+        rewrite_tool_media_result(s, &caller.key_id, &origin.base_url, &mut res).await;
         return Ok((res, telemetry));
     }
 
@@ -542,6 +554,7 @@ fn build_mcp_completed_payload(
 
 pub(super) async fn mcp(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     headers: HeaderMap,
     mut body: Bytes,
 ) -> Response {
@@ -557,7 +570,10 @@ pub(super) async fn mcp(
         Err(r) => return r,
     };
     let agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
-    let base_url = request_base_url(&s, &headers);
+    let origin = ToolOrigin {
+        base_url: request_base_url(&s, &headers),
+        direct_local: origin::direct_local(peer, &headers),
+    };
     let cfg_zone = s.config().zone.clone();
     let started_ms = s.now_ms();
     let emit_failed = |status: u16, code: &str, stage: &str, plugin_err: Option<(&str, &str)>| {
@@ -833,7 +849,7 @@ pub(super) async fn mcp(
                             });
                         }
                         let (result, telemetry) =
-                            call_tool(&s, &caller, &base_url, &fed, agent, &entry, args).await;
+                            call_tool(&s, &caller, &origin, &fed, agent, &entry, args).await;
                         let tool_ms = ms_since(t0);
                         let ok = !result
                             .get("isError")
@@ -969,4 +985,251 @@ pub(super) async fn mcp(
         emit_failed(status, &format!("http_{status}"), "mcp", None);
     }
     final_resp
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, HeaderValue};
+    use zenpie_api::federation_headers;
+    use zenpie_host::Slot;
+    use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
+    use zenpie_x::json::{Value, json};
+
+    use super::mcp;
+    use crate::gateway::admin::{ApiKeySpec, create_api_key};
+    use crate::gateway::state::PeerLocality;
+    use crate::gateway::state::test_support::new_test_gateway;
+
+    struct RecordingToolsPlugin {
+        seen_ctxs: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl SlotHandler for RecordingToolsPlugin {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a CallContext,
+            method: &'a str,
+            payload: &'a [u8],
+        ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
+            let method = method.to_string();
+            let payload = payload.to_vec();
+            let seen = Arc::clone(&self.seen_ctxs);
+            Box::pin(async move {
+                match method.as_str() {
+                    "discover-tools" => Ok(zenpie_x::json::to_vec(&json!([
+                        {
+                            "name": "list_sessions",
+                            "description": "test session list tool",
+                            "input_schema": {"type": "object", "properties": {}}
+                        }
+                    ]))
+                    .unwrap_or_default()),
+                    "call-tool" => {
+                        let req: Value =
+                            zenpie_x::json::from_slice(&payload).unwrap_or(Value::Null);
+                        seen.lock()
+                            .expect("lock recorded ctx")
+                            .push(req.get("ctx").cloned().unwrap_or(Value::Null));
+                        Ok(zenpie_x::json::to_vec(&json!({
+                            "content": [{"type": "text", "text": "ok"}],
+                            "isError": false
+                        }))
+                        .unwrap_or_default())
+                    }
+                    other => panic!("unexpected tools method {other}"),
+                }
+            })
+        }
+    }
+
+    struct PassThroughMcpHub;
+
+    impl SlotHandler for PassThroughMcpHub {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a CallContext,
+            method: &'a str,
+            payload: &'a [u8],
+        ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
+            let method = method.to_string();
+            let payload = payload.to_vec();
+            Box::pin(async move {
+                match method.as_str() {
+                    "discover-catalog" => {
+                        let req: Value =
+                            zenpie_x::json::from_slice(&payload).unwrap_or(Value::Null);
+                        let items: Vec<Value> = req["ctx"]["plugin_tools"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|t| {
+                                json!({
+                                    "id": t["tool_id"],
+                                    "name": t["name"],
+                                    "description": t["description"],
+                                    "load_mode": "static",
+                                    "plugin_tool": {
+                                        "plugin_id": t["plugin_id"],
+                                        "tool": t["name"],
+                                    }
+                                })
+                            })
+                            .collect();
+                        Ok(zenpie_x::json::to_vec(&json!({ "items": items })).unwrap_or_default())
+                    }
+                    other => panic!("unexpected mcp-hub method {other}"),
+                }
+            })
+        }
+    }
+
+    async fn call_list_sessions(
+        s: &Arc<crate::gateway::Shared>,
+        peer: PeerLocality,
+        api_key: &str,
+        extra_headers: &[(&'static str, &'static str)],
+        seen: &Arc<Mutex<Vec<Value>>>,
+    ) -> Value {
+        seen.lock().expect("clear recorded ctx").clear();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {api_key}")).expect("auth header"),
+        );
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+        headers.insert("user-agent", HeaderValue::from_static("node"));
+        headers.insert("sec-fetch-mode", HeaderValue::from_static("cors"));
+        for &(k, v) in extra_headers {
+            headers.insert(k, HeaderValue::from_static(v));
+        }
+        let body = Bytes::from(
+            zenpie_x::json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "list_sessions", "arguments": {}}
+            }))
+            .expect("serialize rpc"),
+        );
+        let resp = mcp(State(Arc::clone(s)), peer, headers, body).await;
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let recorded = seen.lock().expect("read recorded ctx");
+        assert_eq!(recorded.len(), 1, "expected exactly one tools call");
+        recorded[0].clone()
+    }
+
+    #[tokio::test]
+    async fn local_mcp_agent_requires_direct_local_mcp_assignment_and_bound_caller() {
+        let gw = new_test_gateway("mcp-local-agent-ctx", false);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        gw.shared
+            .bus
+            .activate_multi(
+                Slot::Tools,
+                "tools-sessions",
+                Arc::new(RecordingToolsPlugin {
+                    seen_ctxs: Arc::clone(&seen),
+                }),
+            )
+            .expect("register tools-sessions");
+
+        let bound = create_api_key(
+            &gw.shared,
+            ApiKeySpec {
+                label: "bound-codex".into(),
+                agent: Some("agent-codex".into()),
+                models: Vec::new(),
+                allowed_zones: Vec::new(),
+                allowed_envs: Vec::new(),
+                profile: None,
+            },
+        )
+        .expect("create bound key");
+        let unbound = create_api_key(
+            &gw.shared,
+            ApiKeySpec {
+                label: "unbound".into(),
+                agent: None,
+                models: Vec::new(),
+                allowed_zones: Vec::new(),
+                allowed_envs: Vec::new(),
+                profile: None,
+            },
+        )
+        .expect("create unbound key");
+
+        // 1. 无 MCP 插件（via_mcp == false 反射回退路径）：必须显式传 null。
+        let ctx_no_mcp = call_list_sessions(
+            &gw.shared,
+            PeerLocality::LOOPBACK,
+            &bound.secret,
+            &[],
+            &seen,
+        )
+        .await;
+        assert_eq!(ctx_no_mcp.get("local_mcp_agent"), Some(&Value::Null));
+        assert_eq!(ctx_no_mcp["agent"], json!("agent-codex"));
+
+        // 激活 MCP 插件后，工具目录经过 MCP 分配（via_mcp == true）。
+        gw.shared
+            .bus
+            .activate(Slot::Mcp, "mcp-hub", Arc::new(PassThroughMcpHub))
+            .expect("register mcp-hub");
+        gw.shared.invalidate_mcp_catalog_cache();
+
+        // 2. 本机直连 + MCP 分配 + 绑定 Agent 密钥：正确透传 local_mcp_agent。
+        let ctx_ok = call_list_sessions(
+            &gw.shared,
+            PeerLocality::LOOPBACK,
+            &bound.secret,
+            &[],
+            &seen,
+        )
+        .await;
+        assert_eq!(ctx_ok.get("local_mcp_agent"), Some(&json!("agent-codex")));
+        assert_eq!(ctx_ok["agent"], json!("agent-codex"));
+
+        // 3. 未绑定密钥即使带 X-Zenpie-Agent 请求头，也不能伪造 local_mcp_agent。
+        let ctx_spoof = call_list_sessions(
+            &gw.shared,
+            PeerLocality::LOOPBACK,
+            &unbound.secret,
+            &[(federation_headers::AGENT, "agent-codex")],
+            &seen,
+        )
+        .await;
+        assert_eq!(ctx_spoof["agent"], json!("agent-codex"));
+        assert_eq!(ctx_spoof.get("local_mcp_agent"), Some(&Value::Null));
+
+        // 4. 远端连接（PeerLocality::REMOTE）：必须显式传 null。
+        let ctx_remote =
+            call_list_sessions(&gw.shared, PeerLocality::REMOTE, &bound.secret, &[], &seen).await;
+        assert_eq!(ctx_remote.get("local_mcp_agent"), Some(&Value::Null));
+
+        // 5. 回环地址但带转发头或浏览器请求头：必须显式传 null。
+        for header in [
+            ("x-forwarded-for", "198.51.100.1"),
+            ("origin", "https://web.example"),
+            ("user-agent", "Mozilla/5.0"),
+            (federation_headers::VIA, "peer-other"),
+        ] {
+            let ctx_blocked = call_list_sessions(
+                &gw.shared,
+                PeerLocality::LOOPBACK,
+                &bound.secret,
+                &[header],
+                &seen,
+            )
+            .await;
+            assert_eq!(
+                ctx_blocked.get("local_mcp_agent"),
+                Some(&Value::Null),
+                "header {header:?} must clear local_mcp_agent"
+            );
+        }
+    }
 }

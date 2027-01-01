@@ -399,6 +399,7 @@ pub(super) async fn local_mcp_catalog_scoped(
                 annotations: t.annotations,
                 keywords: t.keywords,
                 placeholder: false,
+                via_mcp: false,
                 plugin_tool: Some((t.plugin_id, t.name)),
                 peer: None,
             })
@@ -510,6 +511,7 @@ pub(super) async fn local_mcp_catalog_scoped(
                 .get("placeholder")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            via_mcp: true,
             plugin_tool: declared,
             peer: t.get("peer").and_then(|p| parse_pair(p, "id", "tool")),
         });

@@ -2,6 +2,7 @@
 
 pub(crate) mod admin;
 pub mod agents;
+mod assistants;
 pub mod discovery;
 pub mod federation;
 pub(crate) mod hub;
@@ -549,6 +550,7 @@ async fn start_inner(
         Arc::clone(&shared),
         Arc::clone(&shared.provider_models),
     )));
+    tasks.push(tokio::spawn(assistants::supervise(Arc::clone(&shared))));
     tasks.push(tokio::spawn(admin::background_quota_refresh_loop(
         Arc::clone(&shared),
     )));
