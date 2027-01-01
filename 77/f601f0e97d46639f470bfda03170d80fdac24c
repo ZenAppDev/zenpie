@@ -1,0 +1,31 @@
+apps/desktop-ui/src/components/Metrics.tsx
+  s_cc01d37025f11a::t_8df220fbc3975a 1-44
+apps/desktop-ui/src/pages/LivePage.tsx
+  s_cc01d37025f11a::t_ac2df0dd77f1a9 3,6-7,11,16-17,55,62,66-67,73-79,127,160-163,167,173,200,269,272-274,347-348,391,509-511,517,519-520,524-525,529-530,540-547,550-551,554,556,561,569,576,600,607-608,611,613,624-655,659-660,662,750
+apps/desktop-ui/src/pages/UsagePage.tsx
+  s_cc01d37025f11a::t_b2459cbdfeaf30 2,5-6,88,104,107-108,110,120-125,127-133,143,159-164,167-194,196-199,231-233,240-241,254,261,269,271,280,289,314,319-333,364-366,383,387,484,486,505,513-514,517-522,525,536,600,613,640-665,667-689,692-693,706,709-733
+locales/en-US/desktop-pages.json
+  s_cc01d37025f11a::t_95fb15ceeb41d5 257
+locales/zh-CN/desktop-pages.json
+  s_cc01d37025f11a::t_41467be213a7b2 257
+tests/scenes/drive.js
+  s_cc01d37025f11a::t_c58a45615cffd0 191-201,207
+tests/scenes/gallery.py
+  s_cc01d37025f11a::t_3a17b4dce10487 913-924
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.58-trip",
+  "base_commit_sha": "77f601f0e97d46639f470bfda03170d80fdac24c",
+  "prompts": {},
+  "sessions": {
+    "s_cc01d37025f11a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d1df-e898-7b00-aec5-a10ed5d2391e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YangChengxxyy <yangc27@trip.com>"
+    }
+  }
+}
