@@ -196,3 +196,11 @@ test('transient background status errors preserve existing snapshots and drafts'
   assert.equal(shouldClearSnapshotOnStatusError('unavailable', false), true);
   assert.equal(shouldClearSnapshotOnStatusError('localOnly', false), true);
 });
+
+test('a successful local refresh clears the workspace warning even when the process is unchanged', () => {
+  const { running, pid, digest, issue: stateIssue } = snapshot.sessions;
+  assert.equal(
+    shouldClearFailureOnStatus({ issue: 'localOnly', running, pid, digest, stateIssue }, snapshot.sessions),
+    true,
+  );
+});

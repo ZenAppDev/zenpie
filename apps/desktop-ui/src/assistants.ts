@@ -154,9 +154,9 @@ export function shouldClearFailureOnStatus(
   next: AssistantState,
 ): boolean {
   if (!failure) return false;
-  if (failure.issue === 'unavailable' || snapshotReportedIssues.includes(failure.issue)) {
-    return true;
-  }
+  // A successful status request confirms that the local gateway is accessible again.
+  if (failure.issue === 'unavailable' || failure.issue === 'localOnly') return true;
+  if (snapshotReportedIssues.includes(failure.issue)) return true;
   const stateChanged =
     failure.running !== next.running ||
     failure.pid !== next.pid ||
