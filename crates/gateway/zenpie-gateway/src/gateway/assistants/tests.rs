@@ -112,8 +112,8 @@ fn spawn_sleeper() -> Child {
     };
     #[cfg(windows)]
     let mut cmd = {
-        let mut c = tokio::process::Command::new("cmd");
-        c.args(["/C", "ping", "-n", "30", "127.0.0.1"]);
+        let mut c = tokio::process::Command::new("ping");
+        c.args(["-n", "30", "127.0.0.1"]);
         zenpie_x::process::configure_tokio_no_window(&mut c);
         c
     };
