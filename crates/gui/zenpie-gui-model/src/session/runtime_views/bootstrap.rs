@@ -20,6 +20,7 @@ struct BootstrapMetaTargets {
 fn apply_bootstrap_sync(
     dto: WorkspaceBootstrapDto,
     tx: &UnboundedSender<Update>,
+    request: u64,
 ) -> (u64, String, bool, HashSet<String>, BootstrapMetaTargets) {
     let revision = dto.status.revision;
     let version = dto.status.version.clone();
@@ -155,10 +156,8 @@ fn apply_bootstrap_sync(
         let _ = tx.send(Update::UsageStatus(st));
     }
     if let Ok(sum) = zenpie_x::json::from_value(dto.usage_summary) {
-        let _ = tx.send(Update::UsageSummary(sum));
-    }
-    if let Ok(budget) = zenpie_x::json::from_value(dto.usage_budget) {
-        let _ = tx.send(Update::UsageBudget(Some(budget)));
+        let budget = zenpie_x::json::from_value(dto.usage_budget).ok();
+        super::publish_summary(request, sum, budget, tx);
     }
     if let Ok(fm) = zenpie_x::json::from_value(dto.flow_metrics) {
         let _ = tx.send(Update::FlowMetrics(fm));
@@ -244,8 +243,10 @@ pub(crate) async fn apply_bootstrap_dto(
     admin: &AdminClient,
     dto: WorkspaceBootstrapDto,
     tx: &UnboundedSender<Update>,
+    request: u64,
 ) -> (u64, String, bool, HashSet<String>) {
-    let (revision, version, safe_mode, active_ids, targets) = apply_bootstrap_sync(dto, tx);
+    let (revision, version, safe_mode, active_ids, targets) =
+        apply_bootstrap_sync(dto, tx, request);
     fetch_bootstrap_curated_meta(admin, targets, tx).await;
     (revision, version, safe_mode, active_ids)
 }
@@ -253,6 +254,7 @@ pub(crate) async fn apply_bootstrap_dto(
 pub(crate) fn apply_monitor_dto(
     dto: WorkspaceMonitorDto,
     tx: &UnboundedSender<Update>,
+    request: u64,
 ) -> HashSet<String> {
     let active_ids: HashSet<String> = dto
         .inflight
@@ -296,10 +298,8 @@ pub(crate) fn apply_monitor_dto(
         let _ = tx.send(Update::UsageStatus(st));
     }
     if let Ok(sum) = zenpie_x::json::from_value(dto.usage_summary) {
-        let _ = tx.send(Update::UsageSummary(sum));
-    }
-    if let Ok(budget) = zenpie_x::json::from_value(dto.usage_budget) {
-        let _ = tx.send(Update::UsageBudget(Some(budget)));
+        let budget = zenpie_x::json::from_value(dto.usage_budget).ok();
+        super::publish_summary(request, sum, budget, tx);
     }
     if let Ok(fm) = zenpie_x::json::from_value(dto.flow_metrics) {
         let _ = tx.send(Update::FlowMetrics(fm));

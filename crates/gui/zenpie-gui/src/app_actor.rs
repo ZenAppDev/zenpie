@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
-use zenpie_api::{ProxyProfileDto, UsageSummaryQuery, UsageTracesQuery};
+use zenpie_api::{ProxyProfileDto, UsageSummaryQuery};
 use zenpie_gui_model::hub::{Request, Response};
 use zenpie_gui_model::i18n::{HostKey, host_t};
 use zenpie_gui_model::plugins::PluginHost;
@@ -609,17 +609,9 @@ impl AppActor {
         let cmds = {
             vec![
                 Command::LoadUsageSummary(UsageSummaryQuery {
-                    range: Some(range.clone()),
-                    ..Default::default()
-                }),
-                Command::LoadUsageTraces(UsageTracesQuery {
                     range: Some(range),
-                    limit: Some(60),
                     ..Default::default()
                 }),
-                Command::LoadUsageBudget {
-                    tz_offset_mins: None,
-                },
                 Command::RefreshProviderQuotas,
             ]
         };

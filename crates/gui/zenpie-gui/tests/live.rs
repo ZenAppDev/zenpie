@@ -1553,7 +1553,10 @@ fn workspace_switch_clears_quotas_and_gateway_ota_and_filters_active_remote_node
         }],
     }));
 
-    // Switching workspace to remote node clears stale quotas, remote_quota_nodes, and gateway_ota.
+    live.receive(Update::UsageSummary(Default::default()));
+    live.receive(Update::UsageBudget(Some(Default::default())));
+    live.receive(Update::UsageStatus(Default::default()));
+    // Switching workspace must clear stats and quotas from the previous node.
     live.receive(Update::WorkspaceState {
         active: WorkspaceTarget::Remote("mac-studio".into()),
         local_inference_url: "http://127.0.0.1:3625".into(),
@@ -1572,6 +1575,9 @@ fn workspace_switch_clears_quotas_and_gateway_ota_and_filters_active_remote_node
         }],
     });
     let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    assert!(snap.usage_summary.is_none());
+    assert!(snap.usage_budget.is_none());
+    assert!(snap.usage_status.is_none());
     assert!(snap.remote_quotas.is_empty());
     assert!(snap.remote_quota_nodes.is_empty());
     assert_eq!(snap.ota.gateway.state, "idle");
@@ -2057,4 +2063,38 @@ fn snapshot_effort_stays_none_when_neither_policy_nor_model_policy_set_it() {
 fn reset_date(at: u64) -> String {
     let (_, month, day, hour, minute, ..) = zenpie_x::local_time::civil_local_from_unix_secs(at);
     format!("{month}月{day}日 {hour:02}:{minute:02} 重置")
+}
+
+#[test]
+fn usage_speed_counts_reasoning_only_once_in_traces_and_breakdowns() {
+    use zenpie_api::{UsageBucketDto, UsageSummaryDto};
+    use zenpie_gui::snapshot::UiSnapshot;
+    use zenpie_gui_model::federation::TraceRow;
+
+    let mut live = live();
+    live.receive(Update::Traces(vec![TraceRow {
+        output_tokens: Some(500),
+        reasoning_tokens: Some(120),
+        generation_ms: Some(2_000),
+        ..Default::default()
+    }]));
+    let bucket = UsageBucketDto {
+        requests: 1,
+        output_tokens: 500,
+        reasoning_tokens: 120,
+        generation_ms_sum: 2_000,
+        ..Default::default()
+    };
+    live.receive(Update::UsageSummary(UsageSummaryDto {
+        available: true,
+        requests: 1,
+        output_tps: Some(250.0),
+        by_model: [("test".into(), bucket)].into(),
+        ..Default::default()
+    }));
+    let snap = UiSnapshot::from_live(&live, None, Vec::new());
+    let summary = snap.usage_summary.expect("snapshot should include usage");
+    assert_eq!(summary.output_tps, Some(250.0));
+    assert_eq!(snap.traces[0].tps, summary.output_tps);
+    assert_eq!(summary.by_model[0].avg_tps, summary.output_tps);
 }

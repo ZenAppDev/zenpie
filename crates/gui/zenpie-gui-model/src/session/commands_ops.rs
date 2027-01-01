@@ -13,8 +13,8 @@ use super::commands_sync::dispatch_sync_and_io_command;
 use super::plugin_sync::{mark_models_fresh_checked, push_plugins_local};
 use super::quota_cache::mark_quota_fetched;
 use super::runtime_views::{
-    federated_traces, fetch_filtered_traces, has_active_trace_filter,
-    set_active_usage_summary_query, set_active_usage_traces_query,
+    begin_summary_query, desktop_offset, federated_traces, fetch_filtered_traces,
+    has_active_trace_filter, invalidate_summary, publish_summary, set_active_usage_traces_query,
 };
 use super::views::{
     fetch_agent_rows, fetch_plugin_ui, live_agent_row_from_dto, manual_ota_check_feedback,
@@ -692,7 +692,7 @@ pub async fn dispatch_ops_command(
             }
         }
         Command::LoadUsageSummary(query) => {
-            set_active_usage_summary_query(query.clone());
+            let (request, query) = begin_summary_query(Some(query));
             let Some(admin) = rt.active_admin().cloned() else {
                 return CommandFlow::Continue;
             };
@@ -703,14 +703,12 @@ pub async fn dispatch_ops_command(
                     admin.usage_budget(query.tz_offset_mins),
                 );
                 if let Ok(sum) = sum_res {
-                    let _ = tx.send(Update::UsageSummary(sum));
-                }
-                if let Ok(budget) = budget_res {
-                    let _ = tx.send(Update::UsageBudget(Some(budget)));
+                    publish_summary(request, sum, budget_res.ok(), &tx);
                 }
             });
         }
-        Command::LoadUsageTraces(query) => {
+        Command::LoadUsageTraces(mut query) => {
+            query.tz_offset_mins.get_or_insert_with(desktop_offset);
             let filtered = has_active_trace_filter(&query);
             set_active_usage_traces_query(filtered.then(|| query.clone()));
             let Some(admin) = rt.active_admin().cloned() else {
@@ -779,6 +777,7 @@ pub async fn dispatch_ops_command(
             };
             match admin.usage_clear().await {
                 Ok(_) => {
+                    invalidate_summary();
                     send_notice(tx, host_t(HostKey::OpsUsageCleared));
                     let nodes: &[crate::federation::DesktopNodeRecord] =
                         if rt.active_workspace.is_local() {

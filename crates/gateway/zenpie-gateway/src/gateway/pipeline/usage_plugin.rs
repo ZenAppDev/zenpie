@@ -35,6 +35,16 @@ fn local_tz_offset_mins(now_ms: u64) -> i32 {
     zenpie_x::local_time::local_utc_offset_secs(secs) / 60
 }
 
+/// An explicit offset describes the caller's calendar, even on a remote gateway.
+fn usage_clock(now_ms: u64, requested: Option<i32>) -> (u64, i32) {
+    let Some(offset) = requested else {
+        return (local_day_start_ms(now_ms), local_tz_offset_mins(now_ms));
+    };
+    let offset = offset.clamp(-840, 840);
+    let elapsed = (i128::from(now_ms) + i128::from(offset) * 60_000).rem_euclid(86_400_000);
+    (now_ms.saturating_sub(elapsed as u64), offset)
+}
+
 fn budget_unavailable_payload() -> Value {
     json!({
         "available": false,
@@ -325,13 +335,11 @@ pub(crate) async fn usage_status(s: &Shared) -> Value {
 
 pub(crate) async fn usage_summary(s: &Shared, query: UsageSummaryQuery) -> Value {
     let now_ms = s.now_ms();
-    let tz_offset_mins = query
-        .tz_offset_mins
-        .unwrap_or_else(|| local_tz_offset_mins(now_ms));
+    let (day_start_ms, tz_offset_mins) = usage_clock(now_ms, query.tz_offset_mins);
     let mut params = zenpie_x::json::to_value(&query).unwrap_or_else(|_| json!({}));
     if let Value::Object(ref mut m) = params {
         m.insert("now_ms".into(), json!(now_ms));
-        m.insert("day_start_ms".into(), json!(local_day_start_ms(now_ms)));
+        m.insert("day_start_ms".into(), json!(day_start_ms));
         m.insert("tz_offset_mins".into(), json!(tz_offset_mins));
     }
     proxy_action(s, "usage-summary", params, QUERY_BUDGET).await
@@ -369,16 +377,14 @@ pub(crate) async fn usage_list_traces(s: &Shared, mut query: UsageTracesQuery) -
         .as_deref()
         .map(str::trim)
         .is_some_and(|r| !r.is_empty());
-    let now_ms = s.now_ms();
-    let tz_offset_mins = query
-        .tz_offset_mins
-        .unwrap_or_else(|| local_tz_offset_mins(now_ms));
+    let now_ms = query.now_ms.unwrap_or_else(|| s.now_ms());
+    let (day_start_ms, tz_offset_mins) = usage_clock(now_ms, query.tz_offset_mins);
     let mut params = zenpie_x::json::to_value(query).unwrap_or_else(|_| json!({}));
     if has_range && let Value::Object(ref mut m) = params {
         m.entry("now_ms".to_string())
             .or_insert_with(|| json!(now_ms));
         m.entry("day_start_ms".to_string())
-            .or_insert_with(|| json!(local_day_start_ms(now_ms)));
+            .or_insert_with(|| json!(day_start_ms));
         m.entry("tz_offset_mins".to_string())
             .or_insert_with(|| json!(tz_offset_mins));
     }
@@ -439,15 +445,21 @@ pub(crate) async fn usage_trace_preview(
     .await
 }
 
-pub(crate) async fn usage_flow_metrics(s: &Shared, window_secs: Option<u64>) -> Value {
+pub(crate) async fn usage_flow_metrics(
+    s: &Shared,
+    window_secs: Option<u64>,
+    offset: Option<i32>,
+) -> Value {
     let now_ms = s.now_ms();
+    let (day_start_ms, tz_offset_mins) = usage_clock(now_ms, offset);
     proxy_action(
         s,
         "usage-flow-metrics",
         json!({
             "window_ms": window_secs.map(|sec| sec.saturating_mul(1_000)),
             "now_ms": now_ms,
-            "day_start_ms": local_day_start_ms(now_ms),
+            "day_start_ms": day_start_ms,
+            "tz_offset_mins": tz_offset_mins,
         }),
         QUERY_BUDGET,
     )
@@ -456,4 +468,21 @@ pub(crate) async fn usage_flow_metrics(s: &Shared, window_secs: Option<u64>) -> 
 
 pub(crate) async fn usage_clear(s: &Shared) -> Value {
     proxy_action(s, "usage-clear", json!({}), MUTATE_BUDGET).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_midnight_is_in_the_callers_calendar() {
+        let utc = 20_000 * 86_400_000u64;
+        let hour = 3_600_000;
+        let now = utc + 4 * hour;
+        assert_eq!(usage_clock(now, Some(480)), (utc - 8 * hour, 480));
+        assert_eq!(usage_clock(now, Some(-300)), (utc - 19 * hour, -300));
+        assert_eq!(usage_clock(now, Some(330)), (utc - 330 * 60_000, 330));
+        assert_eq!(usage_clock(now, Some(0)), (utc, 0));
+        assert_eq!(usage_clock(now, None).0, local_day_start_ms(now));
+    }
 }

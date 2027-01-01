@@ -23,9 +23,9 @@ impl AdminClient {
         inflight_requests => paths::REQUESTS_INFLIGHT => Vec<InFlightRequest>,
     );
 
-    rest_action!(
-        usage_clear => paths::USAGE_CLEAR => Value,
-    );
+    pub async fn usage_clear(&self) -> Result<Value, ClientError> {
+        validate_usage_clear(self.post(paths::USAGE_CLEAR, &json!({})).await?)
+    }
 
     pub async fn usage_summary_query(
         &self,
@@ -116,5 +116,36 @@ impl AdminClient {
             params,
         ))
         .await
+    }
+}
+
+// Plugin failures are also returned in successful RPC envelopes.
+fn validate_usage_clear(result: Value) -> Result<Value, ClientError> {
+    if result["ok"] == true && result["available"] != false {
+        return Ok(result);
+    }
+    let reason = result["reason"].as_str().unwrap_or("usage_clear_failed");
+    Err(ClientError::Api {
+        status: 200,
+        code: reason.to_owned(),
+        message: result["message"].as_str().unwrap_or(reason).to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_clear_requires_explicit_confirmation_from_the_plugin() {
+        assert!(validate_usage_clear(json!({"available":true,"ok":true})).is_ok());
+        for reply in [
+            json!({"available":false,"ok":true}),
+            json!({"available":false,"reason":"usage_plugin_required"}),
+            json!({"ok":false,"message":"failed"}),
+            json!({}),
+        ] {
+            assert!(validate_usage_clear(reply).is_err());
+        }
     }
 }
