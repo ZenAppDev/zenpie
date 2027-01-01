@@ -81,8 +81,8 @@ pub fn compute_panel_frame(
     panel_height: f64,
 ) -> PanelRect {
     let min_x = visible_screen.x + PANEL_EDGE_MARGIN;
-    let max_x = (visible_screen.x + visible_screen.width - panel_width - PANEL_EDGE_MARGIN)
-        .max(min_x);
+    let max_x =
+        (visible_screen.x + visible_screen.width - panel_width - PANEL_EDGE_MARGIN).max(min_x);
     let centered_x = anchor.x + (anchor.width - panel_width) * 0.5;
     let x = centered_x.clamp(min_x, max_x);
 
@@ -1315,10 +1315,10 @@ mod macos {
     use zenpie_gui_model::tray_memory::{TrayWindowLifecycle, reclaim_tray_idle_memory};
 
     use super::{
-        PanelRect, StatusTone, TrayDeepLink, TrayQuotaDisplay, TrayQuotaEntry, TrayQuotaMeter,
-        TrayRequestRow, TraySummary, TrayUsageStrip, UsageRange, cached_rasterize_svg_png,
-        compute_panel_frame, live_service_down, showcase_summary, status_icon_alpha,
-        TRAY_ICON_ALPHA_NORMAL,
+        PanelRect, StatusTone, TRAY_ICON_ALPHA_NORMAL, TrayDeepLink, TrayQuotaDisplay,
+        TrayQuotaEntry, TrayQuotaMeter, TrayRequestRow, TraySummary, TrayUsageStrip, UsageRange,
+        cached_rasterize_svg_png, compute_panel_frame, live_service_down, showcase_summary,
+        status_icon_alpha,
     };
     use crate::live::Live;
 
@@ -2850,9 +2850,9 @@ mod macos {
         }
 
         fn position_panel(&self, mtm: MainThreadMarker, panel: &TrayPanel, height: CGFloat) {
-            let anchor_rect = self
-                .status_button_screen_rect(mtm)
-                .unwrap_or_else(|| CGRect::new(CGPoint::new(800.0, 900.0), CGSize::new(24.0, 24.0)));
+            let anchor_rect = self.status_button_screen_rect(mtm).unwrap_or_else(|| {
+                CGRect::new(CGPoint::new(800.0, 900.0), CGSize::new(24.0, 24.0))
+            });
             let anchor_center = CGPoint::new(
                 anchor_rect.origin.x + anchor_rect.size.width * 0.5,
                 anchor_rect.origin.y + anchor_rect.size.height * 0.5,
@@ -2868,9 +2868,9 @@ mod macos {
                         && anchor_center.y <= f.origin.y + f.size.height
                 })
                 .or_else(|| NSScreen::mainScreen(mtm));
-            let visible = target_screen.map(|s| s.visibleFrame()).unwrap_or_else(|| {
-                CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1440.0, 875.0))
-            });
+            let visible = target_screen
+                .map(|s| s.visibleFrame())
+                .unwrap_or_else(|| CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1440.0, 875.0)));
             let frame = compute_panel_frame(
                 PanelRect {
                     x: anchor_rect.origin.x,
@@ -2925,8 +2925,7 @@ mod macos {
             let pal = Palette::for_mode(dark);
             let screenshot_mode =
                 std::env::var_os("ZENPIE_TRAY_SCREENSHOT").is_some_and(|v| !v.is_empty());
-            let (view, height) =
-                build_panel_view(mtm, &snap, self, pal, locale, !screenshot_mode);
+            let (view, height) = build_panel_view(mtm, &snap, self, pal, locale, !screenshot_mode);
             let vc = NSViewController::new(mtm);
             vc.setView(&view);
             if let Some(panel) = self.ivars().panel.borrow().clone() {
@@ -4075,7 +4074,9 @@ mod macos {
                 border
                     .trailingAnchor()
                     .constraintEqualToAnchor(&root.trailingAnchor()),
-                border.topAnchor().constraintEqualToAnchor(&root.topAnchor()),
+                border
+                    .topAnchor()
+                    .constraintEqualToAnchor(&root.topAnchor()),
                 border
                     .bottomAnchor()
                     .constraintEqualToAnchor(&root.bottomAnchor()),
@@ -4964,12 +4965,14 @@ mod tests {
             ..Default::default()
         }));
         let snap = UiSnapshot::from_live(&live, None, Vec::new());
-        let zh = TraySummary::from_snapshot_with_range_locale(&snap, UsageRange::Today, Locale::ZhCn);
+        let zh =
+            TraySummary::from_snapshot_with_range_locale(&snap, UsageRange::Today, Locale::ZhCn);
         assert_eq!(
             zh.usage.as_ref().expect("usage").summary_text,
             "$0.10   12K Token   缓存 0%   5 次"
         );
-        let en = TraySummary::from_snapshot_with_range_locale(&snap, UsageRange::Today, Locale::EnUs);
+        let en =
+            TraySummary::from_snapshot_with_range_locale(&snap, UsageRange::Today, Locale::EnUs);
         assert_eq!(
             en.usage.as_ref().expect("usage").summary_text,
             "$0.10   12K tok   Cache 0%   5 reqs"
@@ -5002,8 +5005,11 @@ mod tests {
             u.cache_write_tokens = 0;
             u.cache_hit_rate_pct = None;
         }
-        let zh_zero =
-            TraySummary::from_snapshot_with_range_locale(&snap_zero, UsageRange::Today, Locale::ZhCn);
+        let zh_zero = TraySummary::from_snapshot_with_range_locale(
+            &snap_zero,
+            UsageRange::Today,
+            Locale::ZhCn,
+        );
         assert!(
             !zh_zero
                 .usage
@@ -5082,9 +5088,13 @@ mod tests {
         // Failed recent trace (429 / 0) and failed inflight request do NOT dim icon.
         let mut s_fail = snap.clone();
         s_fail.traces = vec![mk_trace(429)];
-        assert!((TraySummary::from_snapshot(&s_fail).status_icon_alpha() - 1.0).abs() < f64::EPSILON);
+        assert!(
+            (TraySummary::from_snapshot(&s_fail).status_icon_alpha() - 1.0).abs() < f64::EPSILON
+        );
         s_fail.traces = vec![mk_trace(0)];
-        assert!((TraySummary::from_snapshot(&s_fail).status_icon_alpha() - 1.0).abs() < f64::EPSILON);
+        assert!(
+            (TraySummary::from_snapshot(&s_fail).status_icon_alpha() - 1.0).abs() < f64::EPSILON
+        );
         s_fail.inflight = vec![UiInFlight {
             request_id: "r-fail".into(),
             agent_id: "a1".into(),
@@ -5104,7 +5114,9 @@ mod tests {
             live_tps: None,
             context_window: None,
         }];
-        assert!((TraySummary::from_snapshot(&s_fail).status_icon_alpha() - 1.0).abs() < f64::EPSILON);
+        assert!(
+            (TraySummary::from_snapshot(&s_fail).status_icon_alpha() - 1.0).abs() < f64::EPSILON
+        );
 
         // Low quota (< 10%) on multi-window, single-value, and remote node does NOT dim icon.
         let mut s_low = snap.clone();
