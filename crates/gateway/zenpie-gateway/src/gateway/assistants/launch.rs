@@ -1,4 +1,6 @@
 use std::env;
+use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -12,6 +14,31 @@ use zenpie_x::crypto::{hex_lower, random_bytes, sha256_hex};
 use zenpie_x::json::json;
 
 use super::{Grant, Kind, Outcome, Running, Shared, pairing};
+
+const BASE_ENV_KEYS: &[&str] = &[
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "SystemRoot",
+    "WINDIR",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+];
+
+const SHIM_ENV_KEYS: &[&str] = &[
+    "VOLTA_HOME",
+    "ASDF_DIR",
+    "ASDF_DATA_DIR",
+    "MISE_DATA_DIR",
+    "MISE_CONFIG_DIR",
+    "MISE_CACHE_DIR",
+    "NODENV_ROOT",
+];
 
 pub(super) fn bridge_path(s: &Shared) -> PathBuf {
     s.dirs
@@ -37,24 +64,131 @@ pub(super) fn bridge_installed(binary: &Path) -> bool {
     !binary.is_symlink() && binary.parent().is_some_and(|p| !p.is_symlink()) && executable(binary)
 }
 
-fn node_bin() -> Outcome<PathBuf> {
-    let path = zenpie_x::process::augment_unix_path_env_for_current_user()
-        .or_else(|| env::var_os("PATH"))
-        .unwrap_or_default();
-    // 从图形界面启动时，可能没有交互式 shell 在 PATH 中加入的 fnm 临时目录。
-    let defaults = zenpie_x::dirs::home_dir().into_iter().flat_map(|home| {
-        [
-            home.join(".local/share/fnm/aliases/default/bin"),
-            home.join("Library/Application Support/fnm/aliases/default/bin"),
-        ]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ResolvedNode {
+    pub(super) program: PathBuf,
+    pub(super) is_shim: bool,
+}
+
+fn starts_with_shebang(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0_u8; 2];
+    file.read_exact(&mut magic).is_ok() && magic == *b"#!"
+}
+
+fn looks_like_shim_dir(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let has_shims_component = parent.components().any(|c| {
+        c.as_os_str()
+            .to_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("shims"))
     });
-    env::split_paths(&path)
-        .chain(defaults)
+    if has_shims_component {
+        return true;
+    }
+    let parent_is_bin = parent
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("bin"));
+    let grandparent_is_volta = parent
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case(".volta") || s.eq_ignore_ascii_case("volta"));
+    parent_is_bin && grandparent_is_volta
+}
+
+pub(super) fn resolve_node_candidate(path: &Path) -> Option<ResolvedNode> {
+    if !executable(path) {
+        return None;
+    }
+    let canonical = zenpie_x::canonicalize_clean(path).ok()?;
+    let target_is_node = canonical
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| {
+            stem.eq_ignore_ascii_case("node") || stem.eq_ignore_ascii_case("nodejs")
+        });
+    // Volta multicall 符号链接、asdf/mise 等脚本或 shim 目录必须保留原始 argv[0]，
+    // 否则规范化为 volta-shim/mise 后无法分派到 node。
+    let is_shim = !target_is_node || starts_with_shebang(&canonical) || looks_like_shim_dir(path);
+    let program = if is_shim {
+        zenpie_x::strip_verbatim_prefix(path)
+    } else {
+        canonical
+    };
+    Some(ResolvedNode { program, is_shim })
+}
+
+fn default_node_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    // 从图形界面启动时，可能没有交互式 shell 在 PATH 中加入的 fnm / Node 默认目录。
+    if let Some(home) = zenpie_x::dirs::home_dir() {
+        dirs.push(home.join(".local/share/fnm/aliases/default/bin"));
+        dirs.push(home.join("Library/Application Support/fnm/aliases/default/bin"));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            dirs.push(
+                PathBuf::from(appdata)
+                    .join("fnm")
+                    .join("aliases")
+                    .join("default"),
+            );
+        }
+        if let Some(program_files) = env::var_os("ProgramFiles").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(program_files).join("nodejs"));
+        }
+    }
+    dirs
+}
+
+fn effective_path_env() -> Option<OsString> {
+    zenpie_x::process::augment_unix_path_env_for_current_user()
+        .or_else(|| env::var_os("PATH"))
+        .filter(|v| !v.is_empty())
+}
+
+pub(super) fn find_node_in_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Outcome<ResolvedNode> {
+    dirs.into_iter()
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(format!("node{}", env::consts::EXE_SUFFIX)))
-        .filter(|path| executable(path))
-        .find_map(|path| path.canonicalize().ok())
+        .find_map(|path| resolve_node_candidate(&path))
         .ok_or("nodeMissing")
+}
+
+fn node_bin(path_env: Option<&OsStr>) -> Outcome<ResolvedNode> {
+    let from_path = path_env.map(env::split_paths).into_iter().flatten();
+    find_node_in_dirs(from_path.chain(default_node_dirs()))
+}
+
+pub(super) fn collect_child_env(
+    is_shim: bool,
+    shim_path: Option<&OsStr>,
+    mut get_env: impl FnMut(&str) -> Option<OsString>,
+) -> Vec<(&'static str, OsString)> {
+    let mut vars = Vec::new();
+    for &key in BASE_ENV_KEYS {
+        if let Some(value) = get_env(key) {
+            vars.push((key, value));
+        }
+    }
+    if is_shim {
+        if let Some(path) = shim_path.filter(|v| !v.is_empty()) {
+            vars.push(("PATH", path.to_os_string()));
+        }
+        for &key in SHIM_ENV_KEYS {
+            if let Some(value) = get_env(key) {
+                vars.push((key, value));
+            }
+        }
+    }
+    vars
 }
 
 pub(super) struct Plan {
@@ -64,7 +198,7 @@ pub(super) struct Plan {
     port: u16,
 }
 
-fn check_package(dir: &Path, candidate: &Candidate) -> Outcome<()> {
+pub(super) fn check_package(dir: &Path, candidate: &Candidate) -> Outcome<()> {
     // 确认时的摘要覆盖 plugin.toml、Wasm 及所有配套资源。启动前重新遍历，禁止替换和链接。
     if dir.is_symlink()
         || zenpie_host::digest_dir(dir, &candidate.manifest)
@@ -77,18 +211,23 @@ fn check_package(dir: &Path, candidate: &Candidate) -> Outcome<()> {
     Ok(())
 }
 
-fn session_command(dir: &Path, grant: &Grant) -> Outcome<Command> {
+fn session_command(
+    dir: &Path,
+    grant: &Grant,
+    path_env: Option<&OsStr>,
+) -> Outcome<(Command, bool)> {
     let entry = dir.join("assets/sessions.cjs");
     if !entry.is_file() {
         return Err("pluginChanged");
     }
-    let mut command = Command::new(node_bin()?);
+    let node = node_bin(path_env)?;
+    let mut command = Command::new(&node.program);
     command
         .arg("--no-addons")
         .arg(entry)
         .arg("--sources")
         .arg(grant.sources.join(","));
-    Ok(command)
+    Ok((command, node.is_shim))
 }
 
 pub(super) async fn prepare(
@@ -102,14 +241,15 @@ pub(super) async fn prepare(
     let binary = bridge_path(s);
     tokio::task::spawn_blocking(move || {
         check_package(&dir, &candidate)?;
-        let mut command = match kind {
+        let path_env = effective_path_env();
+        let (mut command, is_shim) = match kind {
             Kind::Browser => {
                 if !bridge_installed(&binary) {
                     return Err("bridgeMissing");
                 }
-                Command::new(binary)
+                (Command::new(binary), false)
             }
-            Kind::Sessions => session_command(&dir, &grant)?,
+            Kind::Sessions => session_command(&dir, &grant, path_env.as_deref())?,
         };
         zenpie_x::process::configure_tokio_no_window(&mut command);
         command
@@ -122,20 +262,10 @@ pub(super) async fn prepare(
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        // 不传管理密钥、代理、NODE_OPTIONS 或网关的其余环境变量。
-        for key in [
-            "HOME",
-            "USERPROFILE",
-            "SystemRoot",
-            "WINDIR",
-            "TMPDIR",
-            "TEMP",
-            "TMP",
-            "LANG",
-        ] {
-            if let Some(value) = env::var_os(key) {
-                command.env(key, value);
-            }
+        // 不传管理密钥、代理、NODE_OPTIONS 或网关的其余环境变量；
+        // 仅在命中 Volta/asdf/mise 等版本管理器 shim 时补充最小运行定位变量。
+        for (key, value) in collect_child_env(is_shim, path_env.as_deref(), |k| env::var_os(k)) {
+            command.env(key, value);
         }
         Ok(Plan {
             command,
@@ -148,7 +278,7 @@ pub(super) async fn prepare(
     .map_err(|_| "launchFailed")?
 }
 
-fn save_initial_key(s: &Shared, kind: Kind, secret: &str) -> Outcome<()> {
+pub(super) fn save_initial_key(s: &Shared, kind: Kind, secret: &str) -> Outcome<()> {
     // 只在监听成功后初始化空池。与手工配对并发时也不修改、覆盖或新增第二把密钥。
     let mut edit = s.begin_config_edit("keypool.changed");
     if edit
