@@ -1406,10 +1406,9 @@ function ModelPickerEffort({
   const labelText = typeof resolvedLabel === 'string' ? resolvedLabel : t('panelui.modelPicker.effort');
   const chosen = picker.items.find((item) => item.value === picker.value);
   const disabled = chosen?.supportsEffort === false;
-  const index = Math.max(
-    0,
-    levels.findIndex((level) => level.value === picker.effort)
-  );
+  const rawIndex = levels.findIndex((level) => level.value === picker.effort);
+  const hasChosen = rawIndex >= 0;
+  const index = hasChosen ? rawIndex : 0;
   const current = levels[index]!;
 
   return (
@@ -1420,16 +1419,18 @@ function ModelPickerEffort({
         aria-label={
           disabled
             ? t('panelui.modelPicker.effortFixedAria', { label: labelText })
-            : t('panelui.modelPicker.effortValueAria', { label: labelText, value: current.label })
+            : hasChosen
+              ? t('panelui.modelPicker.effortValueAria', { label: labelText, value: current.label })
+              : labelText
         }
         className={slots.effortTrigger({ className })}
       >
-        <EffortRing index={index} count={levels.length} muted={disabled} />
+        <EffortRing index={index} count={levels.length} muted={disabled || !hasChosen} />
         <span
           className="transition-colors duration-300"
-          style={disabled ? undefined : { color: effortInk(effortTone(index, levels.length)) }}
+          style={disabled || !hasChosen ? undefined : { color: effortInk(effortTone(index, levels.length)) }}
         >
-          {disabled ? resolvedUnsupportedText : current.label}
+          {disabled ? resolvedUnsupportedText : hasChosen ? current.label : resolvedLabel}
         </span>
         {disabled ? null : <ChevronIcon className={slots.chevron({ className: 'group-data-popup-open/effort:rotate-180' })} />}
       </Menu.Trigger>
@@ -1440,7 +1441,7 @@ function ModelPickerEffort({
               {resolvedLabel}
               {chosen ? <span className="font-normal">{chosen.label}</span> : null}
             </div>
-            <Menu.RadioGroup value={current.value} onValueChange={(value) => picker.setEffort(String(value))}>
+            <Menu.RadioGroup value={hasChosen ? current.value : ''} onValueChange={(value) => picker.setEffort(String(value))}>
               {levels.map((level, position) => (
                 <Menu.RadioItem key={level.value} value={level.value} closeOnClick className={slots.effortItem()}>
                   <EffortRing index={position} count={levels.length} />

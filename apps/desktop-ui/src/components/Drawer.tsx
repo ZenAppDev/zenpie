@@ -190,7 +190,7 @@ function AgentDrawer({
             <Seg
               label={t('drawer.agent.effort')}
               t="eff"
-              v={agent.effort ?? agent.efforts[0]?.value ?? ''}
+              v={agent.effort ?? ''}
               opts={agent.efforts.map((e) => [e.value, e.label])}
               on={(val) => onSetEffort(val)}
             />

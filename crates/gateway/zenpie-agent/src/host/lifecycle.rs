@@ -812,6 +812,8 @@ impl LocalHost {
                     }
                 }
             }
+            let mut applied_fields = prev.map(|p| p.applied_fields.clone()).unwrap_or_default();
+            merge_applied_fields(&mut applied_fields, &preview.applied_fields);
             state.agents.insert(
                 preview.agent.clone(),
                 AgentSyncRecord {
@@ -821,12 +823,41 @@ impl LocalHost {
                     drift_detected: false,
                     keychain,
                     launcher_rollback,
-                    applied_fields: prev.map(|p| p.applied_fields.clone()).unwrap_or_default(),
+                    applied_fields,
                 },
             );
             true
         });
         Ok(snap_id)
+    }
+
+    pub fn record_applied_fields(
+        &self,
+        plugin_id: &str,
+        fields: &BTreeMap<String, Option<String>>,
+    ) -> Result<(), HostError> {
+        if fields.is_empty() {
+            return Ok(());
+        }
+        self.persist_sync_state(|state| {
+            let Some(rec) = state.agents.get_mut(plugin_id) else {
+                return false;
+            };
+            merge_applied_fields(&mut rec.applied_fields, fields)
+        })
+    }
+
+    pub fn clear_applied_fields(&self, plugin_id: &str) -> Result<(), HostError> {
+        self.persist_sync_state(|state| {
+            let Some(rec) = state.agents.get_mut(plugin_id) else {
+                return false;
+            };
+            if rec.applied_fields.is_empty() {
+                return false;
+            }
+            rec.applied_fields.clear();
+            true
+        })
     }
 
     pub fn rollback(&self, snapshot: &str) -> Result<(), HostError> {
@@ -968,4 +999,143 @@ fn parse_list_agents_launch_meta(
             .and_then(Value::as_object)
             .and_then(|ad| opt_str(ad, "agent_key_id")),
     })
+}
+
+fn merge_applied_fields(
+    dst: &mut BTreeMap<String, String>,
+    updates: &BTreeMap<String, Option<String>>,
+) -> bool {
+    let mut changed = false;
+    for (key, value) in updates {
+        match value {
+            Some(v) => {
+                if dst.get(key) != Some(v) {
+                    dst.insert(key.clone(), v.clone());
+                    changed = true;
+                }
+            }
+            None => {
+                if dst.remove(key).is_some() {
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::{FileChange, Preview};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "zenpie-agent-lifecycle-{label}-{}-{}",
+            std::process::id(),
+            zenpie_x::now_unix_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn apply_persists_record_and_clears_applied_fields() {
+        let root = make_temp_dir("applied-fields");
+        let data_dir = root.join("data");
+        let home_dir = root.join("home");
+        let target = home_dir.join(".pi/agent/settings.json");
+        std::fs::create_dir_all(target.parent().expect("parent")).expect("create pi dir");
+
+        let probe = FsLocalProbe::new(home_dir.clone());
+        let host = LocalHost::open(&data_dir, probe).expect("open host");
+
+        // 1. First apply writes "high" and records applied_fields["reasoning_effort"] = "high".
+        let mut p1 = Preview {
+            agent: "agent-pi".into(),
+            changes: vec![FileChange::inline(
+                "~/.pi/agent/settings.json",
+                target.clone(),
+                None,
+                Some(r#"{"defaultThinkingLevel":"high"}"#.into()),
+            )],
+            keychain: Vec::new(),
+            launcher: None,
+            digest: String::new(),
+            applied_fields: BTreeMap::from([("reasoning_effort".into(), Some("high".into()))]),
+        }
+        .with_computed_digest();
+        let d1 = p1.digest.clone();
+        host.apply(&p1, &d1).expect("apply high");
+        assert_eq!(
+            host.agent_sync_state("agent-pi")
+                .and_then(|r| r.applied_fields.get("reasoning_effort").cloned())
+                .as_deref(),
+            Some("high")
+        );
+
+        // 2. Second apply switches to "medium" and MUST update applied_fields to "medium"
+        //    (otherwise switching back to "high" would compute effort_changed = false).
+        let p2 = Preview {
+            agent: "agent-pi".into(),
+            changes: vec![FileChange::inline(
+                "~/.pi/agent/settings.json",
+                target.clone(),
+                Some(r#"{"defaultThinkingLevel":"high"}"#.into()),
+                Some(r#"{"defaultThinkingLevel":"medium"}"#.into()),
+            )],
+            keychain: Vec::new(),
+            launcher: None,
+            digest: String::new(),
+            applied_fields: BTreeMap::from([("reasoning_effort".into(), Some("medium".into()))]),
+        }
+        .with_computed_digest();
+        let d2 = p2.digest.clone();
+        host.apply(&p2, &d2).expect("apply medium");
+        assert_eq!(
+            host.agent_sync_state("agent-pi")
+                .and_then(|r| r.applied_fields.get("reasoning_effort").cloned())
+                .as_deref(),
+            Some("medium")
+        );
+
+        // 3. Reopening the host reads back the updated "medium" from sync_state.json.
+        let reloaded =
+            LocalHost::open(&data_dir, FsLocalProbe::new(home_dir)).expect("reopen host");
+        assert_eq!(
+            reloaded
+                .agent_sync_state("agent-pi")
+                .and_then(|r| r.applied_fields.get("reasoning_effort").cloned())
+                .as_deref(),
+            Some("medium")
+        );
+
+        // 4. record_applied_fields updates even when preview has no file changes.
+        p1.applied_fields = BTreeMap::from([("reasoning_effort".into(), Some("high".into()))]);
+        reloaded
+            .record_applied_fields("agent-pi", &p1.applied_fields)
+            .expect("record applied fields");
+        assert_eq!(
+            reloaded
+                .agent_sync_state("agent-pi")
+                .and_then(|r| r.applied_fields.get("reasoning_effort").cloned())
+                .as_deref(),
+            Some("high")
+        );
+
+        // 5. clear_applied_fields wipes applied_fields on stop-takeover.
+        reloaded
+            .clear_applied_fields("agent-pi")
+            .expect("clear applied fields");
+        assert!(
+            reloaded
+                .agent_sync_state("agent-pi")
+                .expect("record exists")
+                .applied_fields
+                .is_empty()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

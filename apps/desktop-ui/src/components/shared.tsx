@@ -515,7 +515,7 @@ export function AgentModelPicker({
       favorites={favorites}
       onFavoritesChange={onFavoritesChange}
       efforts={agent.efforts}
-      effort={agent.effort ?? undefined}
+      effort={agent.effort}
       onEffortChange={(v) => onSetEffort(v || null)}
     >
       <ModelPicker.Trigger

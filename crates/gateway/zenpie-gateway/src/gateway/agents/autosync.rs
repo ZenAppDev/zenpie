@@ -102,7 +102,9 @@ async fn run_autosync_pass(s: &Arc<Shared>, host: &Arc<LocalHost>, last_event: &
         {
             // Background autosync must never touch OS Keychain without explicit user action.
             let preview = preview.without_keychain();
-            if !preview.is_empty() {
+            if preview.is_empty() {
+                let _ = host.record_applied_fields(&pid, &preview.applied_fields);
+            } else {
                 let _ = capture_takeover_baseline_if_needed(&s.dirs.data, &pid, &preview);
                 let digest = preview.digest.clone();
                 if host.apply(&preview, &digest).is_ok() {

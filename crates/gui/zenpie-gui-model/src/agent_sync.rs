@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 pub use zenpie_api::agent_sync::{
     available_agent_models_with_keypools, collect_known_pure_passthrough_ids,
-    is_inference_model_pure_passthrough, is_provider_entry_configured,
+    explicit_agent_effort, is_inference_model_pure_passthrough, is_provider_entry_configured,
     parse_desktop_sync_key_agent, provider_item_is_pure_passthrough, reconcile_effort_for_model,
     resolve_effective_agent_effort,
 };
