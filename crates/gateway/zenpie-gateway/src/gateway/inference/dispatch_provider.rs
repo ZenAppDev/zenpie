@@ -51,6 +51,23 @@ fn parse_retry_after_header(headers: &[Value]) -> Option<Duration> {
     None
 }
 
+fn is_html_content_type(headers: &[Value]) -> bool {
+    for (name, raw) in iter_wire_headers(headers) {
+        if !name.eq_ignore_ascii_case("content-type") {
+            continue;
+        }
+        if let Ok(s) = std::str::from_utf8(&raw) {
+            let media_type = s.split(';').next().unwrap_or(s).trim();
+            if media_type.eq_ignore_ascii_case("text/html")
+                || media_type.eq_ignore_ascii_case("application/xhtml+xml")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 struct ProviderHttpTarget<'a> {
     provider: &'a str,
     pool: &'a str,
@@ -398,6 +415,17 @@ pub(super) async fn dispatch_provider_candidate(
             );
         }
         if matches!(status, 401..=403) && leased_key_id.is_some() {
+            if status == 403 && is_html_content_type(&upstream_headers_wire) {
+                // HTML 403 通常是 Cloudflare / WAF / 反代风控拦截页，并非 Key 凭据或额度故障，
+                // 避免误冷却 KeyPool 导致后续请求被本地拒绝并报误导性的 429 quota-exhausted。
+                state.s.keypools.report_key_outcome(
+                    &eff_plugin_id,
+                    &pool,
+                    leased_key_id.as_deref(),
+                    KeyOutcome::TransientError,
+                );
+                break (out, status, upstream, upstream_headers_wire);
+            }
             let outcome = match status {
                 401 => KeyOutcome::Unauthorized,
                 402 => KeyOutcome::QuotaExhausted(parse_retry_after_header(&upstream_headers_wire)),
@@ -711,4 +739,31 @@ pub(super) async fn dispatch_provider_candidate(
             leases: Vec::new(),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::pipeline::b64;
+
+    #[test]
+    fn html_content_type_detects_waf_403_pages_only() {
+        let html = vec![json!({
+            "name": "Content-Type",
+            "value": b64(b"text/html; charset=UTF-8"),
+        })];
+        let xhtml = vec![json!({
+            "name": "content-type",
+            "value": b64(b"application/xhtml+xml"),
+        })];
+        let json_ct = vec![json!({
+            "name": "content-type",
+            "value": b64(b"application/json; charset=utf-8"),
+        })];
+
+        assert!(is_html_content_type(&html));
+        assert!(is_html_content_type(&xhtml));
+        assert!(!is_html_content_type(&json_ct));
+        assert!(!is_html_content_type(&[]));
+    }
 }
