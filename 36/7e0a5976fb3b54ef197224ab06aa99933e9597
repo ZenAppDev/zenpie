@@ -1,0 +1,65 @@
+crates/gui/zenpie-gui/src/snapshot/extra.rs
+  s_21b321445ef3df::t_a469e83b8ca6c3 1360,1363-1410
+  s_21b321445ef3df::t_02a2a8d0c78c76 16-17,231-232,1011,1024-1026
+  s_21b321445ef3df::t_1e23f332b7cbfe 988-1010,1012-1023,1031,1045-1046,1048,1361-1362
+  s_21b321445ef3df::t_7b9136a69c13f7 1359
+docs/guides/界面规范.md
+  s_21b321445ef3df::t_d544683c0c5a87 24-29
+apps/desktop-ui/tests/assistants.test.ts
+  s_21b321445ef3df::t_39b8c9cc04505d 1-105
+README.md
+  s_21b321445ef3df::t_d544683c0c5a87 93
+apps/desktop-ui/src/components/PluginCompanionDrawer.tsx
+  s_21b321445ef3df::t_31ee68833e3274 236
+  s_21b321445ef3df::t_c19d5914f73a9b 1-235,237-274
+crates/gui/zenpie-gui/src/app_actor.rs
+  s_21b321445ef3df::t_02a2a8d0c78c76 102-121,123-144
+  s_21b321445ef3df::t_1e23f332b7cbfe 122
+apps/desktop-ui/src/types.ts
+  s_21b321445ef3df::t_02a2a8d0c78c76 574,779
+locales/en-US/desktop-components.json
+  s_21b321445ef3df::t_d31d3b79756adc 56
+  s_21b321445ef3df::t_c19d5914f73a9b 52-55,57-105
+apps/desktop-ui/src/components/use-assistants.ts
+  s_21b321445ef3df::t_31ee68833e3274 75
+  s_21b321445ef3df::t_ed889c2e98edda 1-10,12-29,31-74,76-103,108-117,119-131
+  s_21b321445ef3df::t_c19d5914f73a9b 11,30,104-107,118
+apps/desktop-ui/src/assistants.ts
+  s_21b321445ef3df::t_45cd850fc28e3d 1-100
+locales/zh-CN/desktop-components.json
+  s_21b321445ef3df::t_c19d5914f73a9b 52-55,57-105
+  s_21b321445ef3df::t_d31d3b79756adc 56
+apps/desktop-ui/src/components/Drawer.tsx
+  s_21b321445ef3df::t_782d4e6df5180b 38,1668-1683
+apps/desktop-ui/src/App.tsx
+  s_21b321445ef3df::t_782d4e6df5180b 341-344,1055-1063
+  s_21b321445ef3df::t_31ee68833e3274 666,668,1110
+apps/desktop-ui/src/pages/SettingsPage.tsx
+  s_21b321445ef3df::t_782d4e6df5180b 17,20,47-48,55-56,65-67,118-124,169-183,1378-1379,1412-1413,1486-1487
+README-ZH.md
+  s_21b321445ef3df::t_d544683c0c5a87 93
+apps/desktop-ui/src/bridge.ts
+  s_21b321445ef3df::t_a4eae13176190b 4,71-72
+crates/gui/zenpie-gui/src/gui.rs
+  s_21b321445ef3df::t_7231f51224afc3 472-475
+locales/en-US/desktop-pages.json
+  s_21b321445ef3df::t_62aff95c54696a 307-308
+locales/zh-CN/desktop-pages.json
+  s_21b321445ef3df::t_96cfb007751a8e 307-308
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.58-trip",
+  "base_commit_sha": "367e0a5976fb3b54ef197224ab06aa99933e9597",
+  "prompts": {},
+  "sessions": {
+    "s_21b321445ef3df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cc71-abbb-7210-9599-74be6d79caa4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YangChengxxyy <yangc27@trip.com>"
+    }
+  }
+}
