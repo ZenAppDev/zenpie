@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.3] - 2027-01-01
+
 ### Changed
 
 - 统一全站列表与表格行高（`Agent`、`供应商` 与模型路由主列表 `80px`，达到 6 项自动紧凑为 `64px`；`实时` 与 `用量` 两行明细为 `52px`；`工具` 矩阵为 `44px`），并移除侧栏顶部多余的 Logo 边框（#310、#345）。
@@ -763,7 +765,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/ZenAppDev/zenpie/compare/v0.4.2...v0.4.3
 [0.4.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.4.0
 [0.2.8]: https://github.com/ZenAppDev/zenpie/compare/v0.2.7...v0.2.8
