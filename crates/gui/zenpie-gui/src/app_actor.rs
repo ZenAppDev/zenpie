@@ -251,6 +251,18 @@ impl AppActor {
         st.commit(cmds)
     }
 
+    pub fn agent_set_fallback(
+        &self,
+        plugin_id: &str,
+        fallback_model_id: Option<String>,
+    ) -> UiSnapshot {
+        let mut st = self.begin_mutate();
+        let cmds = st
+            .live
+            .set_fallback(plugin_id, fallback_model_id.as_deref());
+        st.commit(cmds)
+    }
+
     pub fn agent_set_effort(&self, plugin_id: &str, effort: Option<String>) -> UiSnapshot {
         let mut st = self.begin_mutate();
         let before = st.live.prepare_change(plugin_id);

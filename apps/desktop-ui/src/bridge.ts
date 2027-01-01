@@ -70,6 +70,8 @@ export const bridge = {
 
   agentTurn: (pluginId: string, on: boolean) => act('agent_turn', { pluginId, on }),
   agentChooseModel: (pluginId: string, modelId: string) => act('agent_choose_model', { pluginId, modelId }),
+  agentSetFallback: (pluginId: string, fallbackModelId: string | null) =>
+    act('agent_set_fallback', { pluginId, fallbackModelId }),
   agentSetEffort: (pluginId: string, effort: string | null) => act('agent_set_effort', { pluginId, effort }),
   agentUpdatePolicy: (args: {
     pluginId: string;

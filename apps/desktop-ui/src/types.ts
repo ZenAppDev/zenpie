@@ -79,7 +79,20 @@ export interface UiChoice {
   vendorName: string;
   context: number | null;
   contextText: string | null;
+  maxOutput: number | null;
   seesImages: boolean;
+  inputModalities: string[];
+  outputModalities: string[];
+  reasoning: boolean;
+  toolCall: boolean;
+  structuredOutput: boolean;
+  webSearch: boolean;
+  caching: boolean;
+  inputPricePerMillion: number | null;
+  outputPricePerMillion: number | null;
+  isRoute: boolean;
+  routeStrategy: string | null;
+  routeCandidateCount: number;
   efforts: UiEffort[];
 }
 
