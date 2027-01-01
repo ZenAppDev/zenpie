@@ -13,6 +13,7 @@ use zenpie_host::bus::PluginError;
 use zenpie_x::json::{Value, json};
 
 mod oauth_retry;
+mod origin;
 mod peer_services;
 mod progressive;
 mod telemetry;
@@ -22,6 +23,7 @@ use oauth_retry::{
     catalog_scoped, invoke_mcp_bus_with_oauth_retry, local_mcp_catalog_scoped,
     resolve_tool_entry_for_call, server_id_from_tool_id,
 };
+use origin::ToolOrigin;
 use progressive::{progressive_find, progressive_instructions, progressive_meta_tools};
 use telemetry::apply_tool_telemetry_to_trace;
 pub(super) use telemetry::{ToolTelemetry, extract_and_strip_tool_telemetry};
@@ -38,6 +40,7 @@ use crate::gateway::pipeline::{
     MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
     scope_violation_response,
 };
+use crate::gateway::state::PeerLocality;
 use crate::gateway::tools_reflect::{
     available_media_models_for_caller, invoke_tools_plugin, request_base_url,
 };
@@ -55,6 +58,8 @@ pub(super) struct CatalogEntry {
     pub(super) annotations: Option<Value>,
     pub(super) keywords: Vec<String>,
     pub(super) placeholder: bool,
+    // 没有 MCP 插件时，反射目录回退到全部工具。该路径未经工具分配。
+    pub(super) via_mcp: bool,
     pub(super) plugin_tool: Option<(String, String)>,
     pub(super) peer: Option<(String, String)>,
 }
@@ -244,13 +249,13 @@ fn normalize_tool_result(v: Value) -> Value {
 async fn call_tool(
     s: &Shared,
     caller: &Caller,
-    base_url: &str,
+    origin: &ToolOrigin,
     fed: &FederationContext,
     agent: Option<&str>,
     entry: &CatalogEntry,
     args: Value,
 ) -> (Value, Option<ToolTelemetry>) {
-    match call_tool_inner(s, caller, base_url, fed, agent, entry, args).await {
+    match call_tool_inner(s, caller, origin, fed, agent, entry, args).await {
         Ok(pair) => pair,
         Err(msg) => (text_result(&json!(msg), true), None),
     }
@@ -259,15 +264,22 @@ async fn call_tool(
 async fn call_tool_inner(
     s: &Shared,
     caller: &Caller,
-    base_url: &str,
+    origin: &ToolOrigin,
     fed: &FederationContext,
     agent: Option<&str>,
     entry: &CatalogEntry,
     args: Value,
 ) -> Result<(Value, Option<ToolTelemetry>), String> {
     if let Some((plugin_id, tool_name)) = &entry.plugin_tool {
+        let mut ctx = plugin_tool_ctx(s, caller, agent, None, Some(&origin.base_url));
+        // agent 允许由请求提示补全，local_mcp_agent 只认鉴权结果。显式 null 与旧网关缺字段区分。
+        ctx["local_mcp_agent"] = if origin.direct_local && entry.via_mcp {
+            json!(caller.agent)
+        } else {
+            Value::Null
+        };
         let payload = json!({
-            "ctx": plugin_tool_ctx(s, caller, agent, None, Some(base_url)),
+            "ctx": ctx,
             "tool": tool_name,
             "name": tool_name,
             "arguments": args.clone(),
@@ -279,7 +291,7 @@ async fn call_tool_inner(
                 .map_err(|e| tool_err(&e))?,
         );
         let telemetry = extract_and_strip_tool_telemetry(&mut res);
-        rewrite_tool_media_result(s, &caller.key_id, base_url, &mut res).await;
+        rewrite_tool_media_result(s, &caller.key_id, &origin.base_url, &mut res).await;
         return Ok((res, telemetry));
     }
 
@@ -542,6 +554,7 @@ fn build_mcp_completed_payload(
 
 pub(super) async fn mcp(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     headers: HeaderMap,
     mut body: Bytes,
 ) -> Response {
@@ -557,7 +570,10 @@ pub(super) async fn mcp(
         Err(r) => return r,
     };
     let agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
-    let base_url = request_base_url(&s, &headers);
+    let origin = ToolOrigin {
+        base_url: request_base_url(&s, &headers),
+        direct_local: origin::direct_local(peer, &headers),
+    };
     let cfg_zone = s.config().zone.clone();
     let started_ms = s.now_ms();
     let emit_failed = |status: u16, code: &str, stage: &str, plugin_err: Option<(&str, &str)>| {
@@ -833,7 +849,7 @@ pub(super) async fn mcp(
                             });
                         }
                         let (result, telemetry) =
-                            call_tool(&s, &caller, &base_url, &fed, agent, &entry, args).await;
+                            call_tool(&s, &caller, &origin, &fed, agent, &entry, args).await;
                         let tool_ms = ms_since(t0);
                         let ok = !result
                             .get("isError")

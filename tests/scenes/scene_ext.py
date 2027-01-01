@@ -46,7 +46,9 @@ def dropped():
 
 
 def kits():
-    saved = json.loads(read(HOME / '.zenpie/config/desktop.json') or '{}').get('kits', [])
+    prefs = json.loads(read(HOME / '.zenpie/config/desktop.json') or '{}')
+    # Match DesktopPrefs::load, including older files with top-level kits.
+    saved = prefs.get('extra', {}).get('kits', prefs.get('kits', []))
     return {k['name']: k['items'] for k in saved}
 
 

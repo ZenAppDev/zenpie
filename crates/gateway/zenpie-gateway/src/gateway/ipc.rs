@@ -26,6 +26,10 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
     let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or_default();
     let result: Result<Value, String> = async {
         match cmd {
+            // 仅限本机 IPC。远端管理接口和 MCP 都不能启动本机进程。
+            "assistants" => super::assistants::handle(&s, &req["request"])
+                .await
+                .map_err(str::to_owned),
             "status" => {
                 let mut val = zenpie_x::json::to_value(s.status_snapshot()).unwrap_or(Value::Null);
                 let headless = !s.local_host_enabled;
