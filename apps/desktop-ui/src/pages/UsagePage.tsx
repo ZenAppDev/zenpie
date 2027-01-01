@@ -471,9 +471,9 @@ function QuotaCard({
               const low = rem < 20;
               return (
                 <div key={w.name} className="flex items-center justify-between gap-2 text-[12px]">
-                  <span className="flex min-w-0 items-baseline gap-1.5">
+                  <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                     <span className="truncate text-muted-foreground">{w.name}</span>
-                    <ResetTime at={w.resetsAt} className="shrink-0" />
+                    <ResetTime at={w.resetsAt} className="shrink-0 whitespace-nowrap" />
                   </span>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="h-[5px] w-12 overflow-hidden rounded-[2px] bg-foreground/10">
@@ -594,7 +594,7 @@ export function UsagePage({
       ) : null}
 
       {quotedVendors.length > 0 || remoteQuotas.length > 0 ? (
-        <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {quotedVendors.map((v) => (
             <QuotaCard key={`${v.plugin}:${v.id}`} name={v.name} icon={v.icon} quota={v.quota!} marks={snapshot.marks} />
           ))}

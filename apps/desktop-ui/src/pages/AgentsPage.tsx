@@ -319,7 +319,7 @@ function AddStrip({
   const { t } = useI18n();
   const more = found.length - FIRST;
   return (
-    <div data-t="add-strip" className="mt-4 flex min-h-12 items-center gap-2 rounded-xl bg-secondary/55 px-3 py-2">
+    <div data-t="add-strip" className="mt-4 flex min-h-12 flex-wrap items-center gap-2 rounded-xl bg-secondary/55 px-3 py-2">
       {found.length > 0 ? (
         <span className="mr-1 shrink-0 text-[13px] text-muted-foreground">{t('agents.available')}</span>
       ) : null}
@@ -330,7 +330,7 @@ function AddStrip({
           data-t={`add:${a.id}`}
           title={a.name}
           aria-label={t('agents.addAria', { name: a.name })}
-          className={`flex h-8 min-w-0 items-center gap-1.5 rounded-full pr-2 pl-2.5 text-[13px] font-medium transition-colors ${
+          className={`flex h-8 max-w-full shrink-0 items-center gap-1.5 rounded-full pr-2 pl-2.5 text-[13px] font-medium transition-colors ${
             adding?.id === a.id ? 'bg-accent' : 'bg-background hover:bg-accent'
           }`}
           onClick={() => onOpen(a.id)}
