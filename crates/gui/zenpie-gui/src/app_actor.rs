@@ -99,35 +99,6 @@ impl StateEdit<'_> {
 }
 
 impl AppActor {
-    /// Only the local workspace may manage the local gateway's two companion processes.
-    /// This command never goes through the remote workspace or the general admin API.
-    pub async fn assistants(
-        &self,
-        request: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        use zenpie_x::dirs::Dirs;
-        use zenpie_x::ipc::{Endpoint, call_with_timeout, take_envelope_response};
-
-        if !self.lock_state().live.workspace_active.is_local() {
-            return Err("localOnly".into());
-        }
-        let dirs = match self.home.as_deref() {
-            Some(root) => Dirs::under(root),
-            None => Dirs::resolve(None).map_err(|_| "unavailable")?,
-        };
-        let endpoint = Endpoint::for_runtime(&dirs.runtime);
-        let bytes = serde_json::to_vec(&serde_json::json!({"cmd":"assistants","request":request}))
-            .map_err(|_| "invalidRequest")?;
-        let response = call_with_timeout(&endpoint, &bytes, Duration::from_secs(12))
-            .await
-            .map_err(|_| "unavailable")?;
-        let mut value = serde_json::from_slice(&response).map_err(|_| "unavailable")?;
-        if !self.lock_state().live.workspace_active.is_local() {
-            return Err("localOnly".into());
-        }
-        take_envelope_response(&mut value).ok_or("unavailable")?
-    }
-
     pub fn spawn(
         app: AppHandle,
         home: Option<std::path::PathBuf>,

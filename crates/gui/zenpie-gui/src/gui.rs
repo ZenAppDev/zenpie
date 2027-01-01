@@ -469,10 +469,6 @@ async fn dispatch_async(
     args: serde_json::Value,
 ) -> Result<tauri::ipc::InvokeResponseBody, String> {
     match cmd.as_str() {
-        "assistants" => {
-            let data = actor.assistants(args["request"].clone()).await?;
-            ok_json(&data)
-        }
         "vendor_add_key" => {
             let plugin = arg_string(&args, "plugin")?;
             let id = arg_string(&args, "id")?;

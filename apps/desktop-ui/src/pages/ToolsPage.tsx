@@ -2,7 +2,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   ChevronRightIcon,
-  CableIcon,
   CircleAlertIcon,
   CircleDashedIcon,
   PackageIcon,
@@ -17,7 +16,6 @@ import { NavRail } from '@/components/panelui/nav-rail';
 import { ScrollArea } from '@/components/panelui/scroll-area';
 import { AgentPic } from '../art';
 import { bridge } from '../bridge';
-import { LocalAssistants } from '../components/LocalAssistants';
 import { Pick } from '../components/shared';
 import { AgentSwitch, Faces } from '../components/tools';
 import { KINDS, membersOf, type Apply } from '../components/tools-meta';
@@ -49,7 +47,7 @@ function useFits(count: number) {
 export function ToolsPage({
   snapshot,
   drawer,
-  view: selected,
+  view,
   onView,
   onOpenDrawer,
   onGoAgents,
@@ -78,7 +76,6 @@ export function ToolsPage({
         : t('tools.kind.mcp');
 
   const isRemote = snapshot.workspace.active !== 'local';
-  const view = isRemote && selected === 'assistants' ? 'all' : selected;
   const agents = isRemote ? [] : snapshot.agents.filter((a) => a.on);
   const { box, fits } = useFits(agents.length);
   /** Beside the names of many agents there is no room left for the search. */
@@ -215,16 +212,6 @@ export function ToolsPage({
               <NavRail.Item icon={<PlusIcon />} data-t="addext" onClick={() => onOpenDrawer({ kind: 'new-ext' })}>
                 {t('tools.nav.addTool')}
               </NavRail.Item>
-              {!isRemote ? (
-                <NavRail.Item
-                  icon={<CableIcon />}
-                  active={view === 'assistants'}
-                  data-t="view:assistants"
-                  onClick={() => onView('assistants')}
-                >
-                  {t('assistants.title')}
-                </NavRail.Item>
-              ) : null}
             </NavRail.Group>
             <NavRail.Group label={t('tools.nav.kits')}>
               {snapshot.kits.map((k) => (
@@ -249,14 +236,6 @@ export function ToolsPage({
 
       <Scroll at={`${view}|${use}`} className="min-w-0" inset="px-6 pb-10">
         <div ref={box} />
-        {view === 'assistants' ? <LocalAssistants /> : renderExtensions()}
-      </Scroll>
-    </div>
-  );
-
-  function renderExtensions() {
-    return (
-      <>
         <div className="sticky top-0 z-10 -mx-2 grid items-end border-b bg-background px-2 pt-3 pb-2.5" style={cols}>
           <div className={`flex min-w-0 items-center gap-2 pr-4 ${wide ? 'col-span-full pb-3' : ''}`}>
             <Input.Group size="sm" className="max-w-52 min-w-0">
@@ -365,7 +344,7 @@ export function ToolsPage({
             )}
           </div>
         ) : null}
-      </>
-    );
-  }
+      </Scroll>
+    </div>
+  );
 }

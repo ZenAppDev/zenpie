@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
-import type { AssistantRequest, AssistantSnapshot } from './assistants';
 import { translate } from './i18n';
 import { CHANGES, FOUND_IN, SAMPLE, WORST } from './sample';
 import type {
@@ -68,8 +67,6 @@ export const bridge = {
   },
 
   restartDaemon: () => ask<void>('restart_daemon', {}, undefined),
-  assistants: (request: AssistantRequest) =>
-    ask<AssistantSnapshot | { code: string; pid: number } | null>('assistants', { request }, null),
 
   agentTurn: (pluginId: string, on: boolean) => act('agent_turn', { pluginId, on }),
   agentChooseModel: (pluginId: string, modelId: string) => act('agent_choose_model', { pluginId, modelId }),

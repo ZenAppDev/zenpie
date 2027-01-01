@@ -71,7 +71,6 @@ zenpie key rotate <key-id>
 
 ### 按 AI 工具分配 MCPs、技能库与全局规则
 
-- **本机助手。** 在「工具 → 本机助手」管理浏览器桥接程序和会话助手。启用 `mcp-hub` 与对应插件后，[浏览器桥接程序](https://github.com/ZenAppDev/zenpie-plugins/tree/main/tools/browser) 可连接 Chrome 或 Edge 扩展。[会话助手](https://github.com/ZenAppDev/zenpie-plugins/tree/main/tools/sessions) 使用 Node.js 22.15+，选择会话来源并启动后，分配了会话工具的本机 Agent 即可跨项目检索历史对话。访问权限由 MCP 工具分配管理。助手随网关停止。
 - **一张矩阵表管好全部工具。** 安装 `mcp` 与 `skills` 核心组件后，在一张全宽表格里管理远程 HTTP 或本地 stdio MCP 服务、自动反射的 `tools` 插件以及 `SKILL.md` 技能。每一列对应一款已安装的 AI 工具，点一格即可为该 AI 工具单独开关，点列头可整列切换。MCP 接口列表默认折叠显示，两个核心组件会按规范标识自动去重。
 - **MCP OAuth 2.1 与按需展开。** 远程 MCP 支持 OAuth 2.1 自动发现（RFC 9728 / RFC 8414）、动态客户端注册（RFC 7591）、浏览器 PKCE 登录及加密令牌自动续期，令牌统一由宿主密钥池加密保管。每项能力可设为常驻或按需加载，工具数量较多时先向 AI 暴露名称与简介，用到再展开完整定义（`zenpie_find_tools` / `zenpie_call_tool` 与 `zenpie-skills`）。
 - **逛精选目录、粘贴导入与全局规则。** 同一页面即可浏览活跃插件提供的精选目录与多技能 Git 仓库，也支持直接粘贴 `mcpServers` JSON、MCP 地址或 `owner/repo` 链接。粘贴内容中的密钥会自动打码，远端技能按提交哈希锁定并在安装前审阅；全局 `AGENTS.md` 指令可在「全局规则」中编辑，并自动同步到已接管的 AI 工具。
