@@ -68,8 +68,9 @@ objc2-app-kit = { version = "0.3", features = [
   "NSLayoutAnchor",
   "NSLayoutConstraint",
   "NSParagraphStyle",
-  "NSPopover",
+  "NSPanel",
   "NSResponder",
+  "NSScreen",
   "NSStackView",
   "NSStatusBar",
   "NSStatusBarButton",
@@ -80,6 +81,7 @@ objc2-app-kit = { version = "0.3", features = [
   "NSViewController",
   "NSVisualEffectView",
   "NSWindow",
+  "block2",
 ] }
 objc2-core-foundation = "0.3"
 objc2-foundation = { version = "0.3", features = [

@@ -390,7 +390,7 @@ pub(crate) fn align_running_tray_version(runtime: &Path) {
 
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod tests {
-    use super::{TrayCommand, handle_tray_ipc};
+    use super::{GuiCommand, GuiIpcRequest, TrayCommand, handle_gui_ipc, handle_tray_ipc};
     use tokio::sync::mpsc::unbounded_channel;
 
     #[test]
@@ -399,5 +399,23 @@ mod tests {
         let reply = handle_tray_ipc(br#"{"cmd":"reload_prefs"}"#, &tx);
         assert_eq!(reply, br#"{"ok":"reloading"}"#);
         assert_eq!(rx.try_recv().ok(), Some(TrayCommand::ReloadPrefs));
+    }
+
+    #[test]
+    fn gui_ipc_dispatches_open_deep_link_pages() {
+        let (tx, mut rx) = unbounded_channel();
+        for page in ["live", "vendors", "usage"] {
+            let req = GuiIpcRequest::open(Some(page.into()), None, None);
+            let reply = handle_gui_ipc(&req.to_json(), &tx);
+            assert_eq!(reply, br#"{"ok":"opened"}"#);
+            assert_eq!(
+                rx.try_recv().ok(),
+                Some(GuiCommand::Open {
+                    page: Some(page.into()),
+                    agent: None,
+                    trace: None,
+                })
+            );
+        }
     }
 }
