@@ -4,6 +4,7 @@ import {
   isStaleIssue,
   issueName,
   shouldClearFailureOnStatus,
+  shouldClearSnapshotOnStatusError,
   supportedCompanions,
   type AssistantFailureContext,
   type AssistantKind,
@@ -109,8 +110,10 @@ export function useAssistant(kind: AssistantKind, open: boolean) {
       setFailure(issue);
       setPairing(null);
       if (request.action === 'status') {
-        snapshotRef.current = null;
-        setSnapshot(null);
+        if (shouldClearSnapshotOnStatusError(issue, snapshotRef.current !== null)) {
+          snapshotRef.current = null;
+          setSnapshot(null);
+        }
       } else if (isStaleIssue(issue)) {
         refreshAfter = true;
       }

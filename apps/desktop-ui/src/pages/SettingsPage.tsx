@@ -114,15 +114,11 @@ function PluginsSection({
 
       {snapshot.plugins.length > 0 ? (
         <div className="divide-y border-y">
-          {snapshot.plugins.map((p) => (
-            <div
-              key={`${p.host}:${p.id}`}
-              data-drawer-row={canManage(p) ? '' : undefined}
-              className={`flex min-h-[52px] items-center justify-between gap-3 py-1.5 ${canManage(p)
-                ? managedPlugin === p.id ? 'bg-accent' : 'cursor-pointer hover:bg-accent/45'
-                : ''}`}
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-3">
+          {snapshot.plugins.map((p) => {
+            const manageable = Boolean(canManage(p));
+            const toggleManage = () => onManagePlugin(managedPlugin === p.id ? null : p.id);
+            const info = (
+              <>
                 <span className="grid size-7 shrink-0 place-items-center">
                   <BrandLogo hint={p.name} icon={p.icon} w={20} marks={snapshot.marks} />
                 </span>
@@ -146,62 +142,84 @@ function PluginsSection({
                     </span>
                   </div>
                 </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {confirmRemove === `${p.host}:${p.id}` ? (
-                  <>
-                    <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(null)}>
-                      {t('settings.plugins.cancel')}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      onClick={() => {
-                        onRemovePlugin(p.id, p.host);
-                        setConfirmRemove(null);
-                      }}
-                    >
-                      {t('settings.plugins.confirmRemove')}
-                    </Button>
-                  </>
+              </>
+            );
+            return (
+              <div
+                key={`${p.host}:${p.id}`}
+                data-drawer-row={manageable ? '' : undefined}
+                className={`flex min-h-[52px] items-center justify-between ${manageable
+                  ? managedPlugin === p.id ? 'bg-accent' : 'hover:bg-accent/45'
+                  : ''}`}
+              >
+                {manageable ? (
+                  <button
+                    type="button"
+                    aria-label={t('settings.plugins.manageAria', { name: p.name })}
+                    aria-expanded={managedPlugin === p.id}
+                    onClick={toggleManage}
+                    className="flex min-h-[52px] min-w-0 flex-1 cursor-pointer items-center gap-3 py-1.5 pr-3 text-left"
+                  >
+                    {info}
+                  </button>
                 ) : (
-                  <>
-                    {canManage(p) ? (
-                      <Button
-                        data-t={'manage:' + p.id}
-                        data-drawer-open=""
-                        size="sm"
-                        variant="secondary"
-                        className="gap-1 px-2.5"
-                        aria-label={t('settings.plugins.manageAria', { name: p.name })}
-                        aria-expanded={managedPlugin === p.id}
-                        onClick={() => onManagePlugin(managedPlugin === p.id ? null : p.id)}
-                      >
-                        {t('settings.plugins.manage')}
-                        <ChevronRightIcon className="size-3.5 opacity-60" />
-                      </Button>
-                    ) : null}
-                    <Switch
-                      checked={p.enabled}
-                      pending={Boolean(p.updating)}
-                      aria-label={p.name}
-                      onCheckedChange={(on) => onTogglePlugin(p.id, p.host, on)}
-                    />
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      disabled={Boolean(p.updating)}
-                      aria-label={t('settings.plugins.removeAria', { name: p.name })}
-                      className="text-muted-foreground hover:text-destructive"
-                      onClick={() => setConfirmRemove(`${p.host}:${p.id}`)}
-                    >
-                      <Trash2Icon className="size-3.5" />
-                    </Button>
-                  </>
+                  <div className="flex min-w-0 flex-1 items-center gap-3 py-1.5 pr-3">{info}</div>
                 )}
+                <div className="flex shrink-0 items-center gap-2 py-1.5">
+                  {confirmRemove === `${p.host}:${p.id}` ? (
+                    <>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(null)}>
+                        {t('settings.plugins.cancel')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        onClick={() => {
+                          onRemovePlugin(p.id, p.host);
+                          setConfirmRemove(null);
+                        }}
+                      >
+                        {t('settings.plugins.confirmRemove')}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      {manageable ? (
+                        <Button
+                          data-t={'manage:' + p.id}
+                          size="sm"
+                          variant="secondary"
+                          className="gap-1 px-2.5"
+                          aria-label={t('settings.plugins.manageAria', { name: p.name })}
+                          aria-expanded={managedPlugin === p.id}
+                          onClick={toggleManage}
+                        >
+                          {t('settings.plugins.manage')}
+                          <ChevronRightIcon className="size-3.5 opacity-60" />
+                        </Button>
+                      ) : null}
+                      <Switch
+                        checked={p.enabled}
+                        pending={Boolean(p.updating)}
+                        aria-label={p.name}
+                        onCheckedChange={(on) => onTogglePlugin(p.id, p.host, on)}
+                      />
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={Boolean(p.updating)}
+                        aria-label={t('settings.plugins.removeAria', { name: p.name })}
+                        className="text-muted-foreground hover:text-destructive"
+                        onClick={() => setConfirmRemove(`${p.host}:${p.id}`)}
+                      >
+                        <Trash2Icon className="size-3.5" />
+                      </Button>
+                    </>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <p className="rounded-xl border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground">

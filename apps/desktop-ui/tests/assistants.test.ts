@@ -9,6 +9,7 @@ import {
   problemNoticeTone,
   sessionSources,
   shouldClearFailureOnStatus,
+  shouldClearSnapshotOnStatusError,
   supportedCompanions,
   toggleSource,
   type AssistantSnapshot,
@@ -186,4 +187,12 @@ test('stale action failures trigger refresh and clear once status catches up', (
     ),
     true,
   );
+});
+
+test('transient background status errors preserve existing snapshots and drafts', () => {
+  assert.equal(shouldClearSnapshotOnStatusError('unavailable', true), false);
+  assert.equal(shouldClearSnapshotOnStatusError('pluginInactive', true), false);
+  assert.equal(shouldClearSnapshotOnStatusError('localOnly', true), true);
+  assert.equal(shouldClearSnapshotOnStatusError('unavailable', false), true);
+  assert.equal(shouldClearSnapshotOnStatusError('localOnly', false), true);
 });

@@ -137,6 +137,14 @@ export function isStaleIssue(issue: IssueName): boolean {
 }
 
 /**
+ * Keeps an existing snapshot during transient background status failures so unsaved
+ * session source drafts stay intact. Clears only for `localOnly` or initial load failures.
+ */
+export function shouldClearSnapshotOnStatusError(issue: IssueName, hasSnapshot: boolean): boolean {
+  return issue === 'localOnly' || !hasSnapshot;
+}
+
+/**
  * Decides whether a freshly fetched status snapshot supersedes an earlier action failure.
  * Keeps still-relevant launch errors (such as `portBusy` or `nodeMissing`) visible across
  * unchanged background polls while clearing stale or resolved errors once status refreshes.
