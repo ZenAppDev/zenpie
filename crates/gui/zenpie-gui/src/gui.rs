@@ -452,6 +452,17 @@ fn dispatch_sync(
                     .and_then(|_| ok_unit())
                     .map(Some)
             }
+            #[cfg(debug_assertions)]
+            "verify_set_size" => {
+                let _ = verify_dir()?;
+                let width = arg_u64(args, "width")?;
+                let height = arg_u64(args, "height")?;
+                let (w, h) = validate_verify_size(width, height)?;
+                window
+                    .set_size(tauri::LogicalSize::new(w, h))
+                    .map_err(|e| e.to_string())?;
+                ok_unit().map(Some)
+            }
             _ => Ok(None),
         }
     })();
@@ -813,6 +824,19 @@ fn safe_verify_file(name: &str) -> Result<std::path::PathBuf, String> {
 }
 
 #[cfg(debug_assertions)]
+fn validate_verify_size(width: u64, height: u64) -> Result<(f64, f64), String> {
+    let w = u16::try_from(width)
+        .ok()
+        .filter(|w| (860..=4096).contains(w))
+        .ok_or_else(|| format!("invalid verify window width: {width}"))?;
+    let h = u16::try_from(height)
+        .ok()
+        .filter(|h| (520..=4096).contains(h))
+        .ok_or_else(|| format!("invalid verify window height: {height}"))?;
+    Ok((f64::from(w), f64::from(h)))
+}
+
+#[cfg(debug_assertions)]
 fn verify_write_json(name: String, data: serde_json::Value) -> Result<(), String> {
     let path = safe_verify_file(&name)?;
     let bytes = serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?;
@@ -1115,7 +1139,20 @@ pub fn run_window(options: crate::GuiStartOptions) {
 
 #[cfg(all(test, debug_assertions))]
 mod tests {
-    use super::{safe_verify_file, safe_verify_file_in};
+    use super::{safe_verify_file, safe_verify_file_in, validate_verify_size};
+
+    #[test]
+    fn validate_verify_size_bounds_minimum_and_maximum() {
+        assert_eq!(validate_verify_size(860, 520), Ok((860.0, 520.0)));
+        assert_eq!(validate_verify_size(1024, 720), Ok((1024.0, 720.0)));
+        assert_eq!(validate_verify_size(1200, 800), Ok((1200.0, 800.0)));
+        for (w, h) in [(0, 520), (859, 520), (860, 519), (4097, 800), (1200, 4097)] {
+            assert!(
+                validate_verify_size(w, h).is_err(),
+                "expected validate_verify_size({w}, {h}) to fail"
+            );
+        }
+    }
 
     #[test]
     fn safe_verify_file_rejects_path_traversal_and_separators() {
