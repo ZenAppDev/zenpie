@@ -1,0 +1,22 @@
+apps/desktop-ui/src/assistants.ts
+  s_21b321445ef3df::t_f24d5358adba56 157-159
+apps/desktop-ui/tests/assistants.test.ts
+  s_21b321445ef3df::t_57e3db211c0293 199-205
+  s_21b321445ef3df::t_f43b860d598056 206
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.58-trip",
+  "base_commit_sha": "75a031a3c14402b7fd30cf06d4a4c329cd8777b6",
+  "prompts": {},
+  "sessions": {
+    "s_21b321445ef3df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cc71-abbb-7210-9599-74be6d79caa4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YangChengxxyy <yangc27@trip.com>"
+    }
+  }
+}
