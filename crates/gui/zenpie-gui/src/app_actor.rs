@@ -99,6 +99,49 @@ impl StateEdit<'_> {
 }
 
 impl AppActor {
+    /// Companion management is local IPC only. Recheck after the await so a workspace
+    /// switch or plugin removal cannot deliver a pairing code to a different view.
+    pub async fn assistants(
+        &self,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        use zenpie_x::dirs::Dirs;
+        use zenpie_x::ipc::{Endpoint, call_with_timeout, take_envelope_response};
+
+        let check = || -> Result<(), String> {
+            let state = self.lock_state();
+            let live = &state.live;
+            if !live.workspace_active.is_local() {
+                return Err("localOnly".into());
+            }
+            let kind = request["kind"].as_str();
+            let status = request["action"] == "status";
+            if !live
+                .installed_plugins()
+                .iter()
+                .filter_map(|plugin| crate::snapshot::plugin_status(live, plugin).companion)
+                .any(|allowed| status || kind == Some(allowed))
+            {
+                return Err("pluginInactive".into());
+            }
+            Ok(())
+        };
+        check()?;
+        let dirs = match self.home.as_deref() {
+            Some(root) => Dirs::under(root),
+            None => Dirs::resolve(None).map_err(|_| "unavailable")?,
+        };
+        let endpoint = Endpoint::for_runtime(&dirs.runtime);
+        let bytes = serde_json::to_vec(&serde_json::json!({"cmd":"assistants","request":request}))
+            .map_err(|_| "invalidRequest")?;
+        let response = call_with_timeout(&endpoint, &bytes, Duration::from_secs(12))
+            .await
+            .map_err(|_| "unavailable")?;
+        let mut value = serde_json::from_slice(&response).map_err(|_| "unavailable")?;
+        check()?;
+        take_envelope_response(&mut value).ok_or("unavailable")?
+    }
+
     pub fn spawn(
         app: AppHandle,
         home: Option<std::path::PathBuf>,

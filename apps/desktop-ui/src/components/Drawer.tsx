@@ -35,6 +35,7 @@ import { Changes, FileChange } from './Changes';
 import { Waiting } from './Dither';
 import { KitDrawer } from './KitDrawer';
 import { NewAgentDrawer } from './NewAgentDrawer';
+import { PluginCompanionDrawer } from './PluginCompanionDrawer';
 import { Frame, IndexState, Opt, PluginGate } from './PluginGate';
 import { AgentModelPicker, Facts, Fold, Folds, Line, Notice, OfferModelsPicker, Pick, QuotaBar, Seg, Sub } from './shared';
 import { RulesDrawer, ToolDrawer } from './ToolDrawer';
@@ -1664,6 +1665,22 @@ export function DrawerHost({
     snap: UiSnapshot,
     isOpen: boolean,
   ): { key: string; body: ReactNode } | null => {
+    if (target.kind === 'plugin-companion') {
+      const plugin = snap.plugins.find((p) => p.id === target.id && p.companion);
+      if (!plugin?.companion) return null;
+      return {
+        key: `plugin-companion:${plugin.id}:${plugin.version}`,
+        body: (
+          <PluginCompanionDrawer
+            kind={plugin.companion}
+            plugin={plugin}
+            marks={snap.marks}
+            open={isOpen}
+            onGoTools={onGoTools}
+          />
+        ),
+      };
+    }
     if (target.kind === 'agent') {
       const agent = snap.agents.find((a) => a.id === target.id);
       if (!agent) return null;

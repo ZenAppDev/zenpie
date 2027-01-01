@@ -304,6 +304,8 @@
   "settings.plugins.disabled": "Disabled",
   "settings.plugins.cancel": "Cancel",
   "settings.plugins.confirmRemove": "Confirm Remove",
+  "settings.plugins.manage": "Manage",
+  "settings.plugins.manageAria": "Manage {name}",
   "settings.plugins.removeAria": "Remove {name}",
   "settings.plugins.empty": "No plugins installed",
   "settings.network.title": "Network & Proxy",

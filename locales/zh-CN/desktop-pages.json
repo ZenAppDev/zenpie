@@ -304,6 +304,8 @@
   "settings.plugins.disabled": "已停用",
   "settings.plugins.cancel": "取消",
   "settings.plugins.confirmRemove": "确认移除",
+  "settings.plugins.manage": "管理",
+  "settings.plugins.manageAria": "管理 {name}",
   "settings.plugins.removeAria": "移除 {name}",
   "settings.plugins.empty": "暂无已安装插件",
   "settings.network.title": "网络与代理",

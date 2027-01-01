@@ -14,9 +14,10 @@ import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { BrandLogo } from '../art';
 import { Facts, Line, Notice, Seg, Sub } from '../components/shared';
+import { useCompanionSupport } from '../components/use-assistants';
 import { installGatewayLabel, localGatewayText } from '../format';
 import { useI18n } from '../i18n';
-import type { LocalePreference, UiOtaComponentState, UiOtaPrefs, UiSnapshot } from '../types';
+import type { LocalePreference, UiInstalledPlugin, UiOtaComponentState, UiOtaPrefs, UiSnapshot } from '../types';
 
 const splitHosts = (list: string) => [...new Set(list.split(/[,，\s]+/).filter(Boolean))];
 
@@ -43,12 +44,16 @@ function SectionHeader({
 
 function PluginsSection({
   snapshot,
+  managedPlugin,
+  onManagePlugin,
   onSyncIndex,
   onApplyUpdates,
   onTogglePlugin,
   onRemovePlugin,
 }: {
   snapshot: UiSnapshot;
+  managedPlugin: string | null;
+  onManagePlugin: (id: string | null) => void;
   onSyncIndex: () => void;
   onApplyUpdates: () => void;
   onTogglePlugin: (id: string, host: 'local' | 'gateway', enabled: boolean) => void;
@@ -57,6 +62,9 @@ function PluginsSection({
   const { t, plural } = useI18n();
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const updatable = snapshot.plugins.filter((p) => p.hasUpdate).length;
+  const supported = useCompanionSupport(snapshot.plugins);
+  const canManage = (p: UiInstalledPlugin) =>
+    p.companion && supported.includes(p.companion) && confirmRemove !== `${p.host}:${p.id}`;
 
   return (
     <div>
@@ -107,7 +115,13 @@ function PluginsSection({
       {snapshot.plugins.length > 0 ? (
         <div className="divide-y border-y">
           {snapshot.plugins.map((p) => (
-            <div key={`${p.host}:${p.id}`} className="flex min-h-[52px] items-center justify-between gap-3 py-1.5">
+            <div
+              key={`${p.host}:${p.id}`}
+              data-drawer-row={canManage(p) ? '' : undefined}
+              className={`flex min-h-[52px] items-center justify-between gap-3 py-1.5 ${canManage(p)
+                ? managedPlugin === p.id ? 'bg-accent' : 'cursor-pointer hover:bg-accent/45'
+                : ''}`}
+            >
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 <span className="grid size-7 shrink-0 place-items-center">
                   <BrandLogo hint={p.name} icon={p.icon} w={20} marks={snapshot.marks} />
@@ -152,6 +166,21 @@ function PluginsSection({
                   </>
                 ) : (
                   <>
+                    {canManage(p) ? (
+                      <Button
+                        data-t={'manage:' + p.id}
+                        data-drawer-open=""
+                        size="sm"
+                        variant="secondary"
+                        className="gap-1 px-2.5"
+                        aria-label={t('settings.plugins.manageAria', { name: p.name })}
+                        aria-expanded={managedPlugin === p.id}
+                        onClick={() => onManagePlugin(managedPlugin === p.id ? null : p.id)}
+                      >
+                        {t('settings.plugins.manage')}
+                        <ChevronRightIcon className="size-3.5 opacity-60" />
+                      </Button>
+                    ) : null}
                     <Switch
                       checked={p.enabled}
                       pending={Boolean(p.updating)}
@@ -1346,6 +1375,8 @@ function GeneralSection({
 
 export function SettingsPage({
   snapshot,
+  managedPlugin,
+  onManagePlugin,
   section,
   onSection,
   themeMode,
@@ -1378,6 +1409,8 @@ export function SettingsPage({
   onRestartDaemon,
 }: {
   snapshot: UiSnapshot;
+  managedPlugin: string | null;
+  onManagePlugin: (id: string | null) => void;
   section: SettingsSection;
   onSection: (next: SettingsSection) => void;
   themeMode: 'system' | 'light' | 'dark';
@@ -1450,6 +1483,8 @@ export function SettingsPage({
       {section === 'plugins' ? (
         <PluginsSection
           snapshot={snapshot}
+          managedPlugin={managedPlugin}
+          onManagePlugin={onManagePlugin}
           onSyncIndex={onSyncIndex}
           onApplyUpdates={onApplyUpdates}
           onTogglePlugin={onTogglePlugin}

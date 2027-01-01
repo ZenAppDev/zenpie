@@ -90,6 +90,7 @@ zenpie key rotate <key-id>
 
 ## Plugin ecosystem
 
+- **Manage local processes.** On a local gateway with process management support, open **Settings → Plugins** and select **Manage** beside an enabled plugin. Pair the [browser bridge](https://github.com/ZenAppDev/zenpie-plugins/tree/main/tools/browser) with Chrome or Edge, or choose sources for the [session helper](https://github.com/ZenAppDev/zenpie-plugins/tree/main/tools/sessions) (Node.js 22.15+). Each source covers all projects. Enable `mcp-hub` and assign tools only to trusted agents in **Tools**. Managed processes stop when the gateway exits.
 - **Installed, Marketplace, and permission diffs.** Switch between **Installed** and **Plugin Marketplace** across seven categories: **All**, **Core Components**, **Model Providers**, **AI Tools**, **Utilities**, **Request Processing**, and **Usage & Analytics**. Every installation and every newly added permission must be explicitly confirmed against a source-bound SHA-256 digest. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins)
 - **Wasm sandbox with a declarative UI contract.** Runnable plugins compile to Core Wasm (`.wasm`) and execute inside a `wasmi` sandbox. Instead of shipping custom GUI code, plugins declare their settings fields, actions, and status views through the `zenpie-decl` contract ([`crates/shared/zenpie-decl/src/lib.rs`](crates/shared/zenpie-decl/src/lib.rs)) so the desktop app renders them natively. [Changelog](CHANGELOG.md)
 

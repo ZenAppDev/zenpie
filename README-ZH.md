@@ -90,6 +90,7 @@ zenpie key rotate <key-id>
 
 ## 插件生态
 
+- **管理本机进程。** 在支持托管的本机网关上，进入「设置 → 插件」，点击已启用插件旁的「管理」。[浏览器桥接程序](https://github.com/ZenAppDev/zenpie-plugins/tree/main/tools/browser)可与 Chrome 或 Edge 扩展配对。[会话助手](https://github.com/ZenAppDev/zenpie-plugins/tree/main/tools/sessions)需要 Node.js 22.15+，所选来源覆盖所有项目。请启用 `mcp-hub`，在「工具」中只向可信的 Agent 分配权限。网关退出时会停止托管的进程。
 - **已安装、插件市场与权限变更确认。** 提供**已安装**与**插件市场**两个视图，按**全部**、**核心组件**、**模型供应商**、**AI 工具**、**实用工具**、**请求处理**和**用量统计**七类筛选。每次安装以及每次新增权限，都需要核对取自插件源码的 SHA-256 摘要并逐项确认。[官方插件仓库](https://github.com/ZenAppDev/zenpie-plugins)
 - **Wasm 沙箱与声明式界面契约。** 可执行插件编译为 `.wasm` 文件，在 `wasmi` 沙箱中运行。插件不自带任意界面代码，而是通过 `zenpie-decl` 契约（[`crates/shared/zenpie-decl/src/lib.rs`](crates/shared/zenpie-decl/src/lib.rs)）声明设置字段、快捷动作与状态条目，由桌面端统一原生绘制。[变更日志](CHANGELOG.md)
 

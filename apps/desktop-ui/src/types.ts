@@ -571,6 +571,7 @@ export interface UiInstalledPlugin {
   hasUpdate: boolean;
   updating?: boolean;
   icon?: string | null;
+  companion?: 'browser' | 'sessions';
 }
 
 export interface UiProxyProfile {
@@ -775,4 +776,5 @@ export type DrawerState =
   | { kind: 'ext'; key: string }
   | { kind: 'new-ext'; paths?: string[] }
   | { kind: 'plugin'; id: string; title: string }
+  | { kind: 'plugin-companion'; id: string }
   | null;
