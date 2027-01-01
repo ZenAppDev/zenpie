@@ -1,0 +1,47 @@
+crates/gui/zenpie-gui/tests/live.rs
+  s_b1ebcab7b91b38::t_a0a012bf7b9b06 1556-1559,1578-1580,2067-2099
+apps/desktop-ui/src/pages/UsagePage.tsx
+  s_b1ebcab7b91b38::t_c46ce0f478c032 7,9-10,490
+apps/desktop-ui/src/usage-chart.ts
+  s_b1ebcab7b91b38::t_1a700f70e2593a 1-86
+apps/desktop-ui/tests/usage-chart.test.ts
+  s_b1ebcab7b91b38::t_c0e48a5419394f 1-41
+crates/gateway/zenpie-gateway/src/gateway/admin/bootstrap.rs
+  s_b1ebcab7b91b38::t_2b5bcd966cf4d5 123,239
+crates/gateway/zenpie-gateway/src/gateway/pipeline/usage_plugin.rs
+  s_b1ebcab7b91b38::t_e5efebdf39f354 38-47,338,342,380-381,387,448-452,454,461-462,472-488
+crates/gui/zenpie-gui-model/src/session/commands_ops.rs
+  s_b1ebcab7b91b38::t_290430076deea8 16-17,695,706,710-711,780
+crates/gui/zenpie-gui-model/src/session/runtime_views.rs
+  s_b1ebcab7b91b38::t_efeb1126286a2d 9-12,29-35,38-56,58-65,69-75,78-112,136,278,283,294,302,344-370
+crates/gui/zenpie-gui-model/src/session/runtime_views/bootstrap.rs
+  s_b1ebcab7b91b38::t_084c9b66252608 23,159-160,246,248-249,257,301-302
+crates/gui/zenpie-gui-model/src/session/worker/switch.rs
+  s_b1ebcab7b91b38::t_7650554cf4b347 17,139,192
+crates/gui/zenpie-gui/src/app_actor.rs
+  s_b1ebcab7b91b38::t_1bf346b4f9da48 17
+crates/gui/zenpie-gui/src/live.rs
+  s_b1ebcab7b91b38::t_c3fd7eb4ca3e72 225-227
+crates/gui/zenpie-gui/src/snapshot/extra.rs
+  s_b1ebcab7b91b38::t_e84d90fd761312 512-513,597
+crates/gui/zenpie-gui/src/tray.rs
+  s_b1ebcab7b91b38::t_affec227c13596 2321-2322
+crates/shared/zenpie-client/src/usage.rs
+  s_b1ebcab7b91b38::t_60864ddd7d3d0e 26-28,121-151
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.58-trip",
+  "base_commit_sha": "8185524250afb4f8cb4bc31dc6cc9fbc9833cf01",
+  "prompts": {},
+  "sessions": {
+    "s_b1ebcab7b91b38": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d342-fd54-76f0-8206-b506588709cc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YangChengxxyy <yangc27@trip.com>"
+    }
+  }
+}
