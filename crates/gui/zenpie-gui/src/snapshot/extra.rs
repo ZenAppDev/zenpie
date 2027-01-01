@@ -13,8 +13,8 @@ use zenpie_gui_model::federation::TraceRow;
 use zenpie_gui_model::local_gateway::LocalGatewayAvailability;
 use zenpie_gui_model::matrix::canonical_agent_id;
 use zenpie_gui_model::model_names::{agent_title, bare_id};
-use zenpie_gui_model::plugins::PluginHost;
-use zenpie_gui_model::session::{OtaSnapshot, WorkspaceTarget};
+use zenpie_gui_model::plugins::{InstalledPluginRow, PluginHost};
+use zenpie_gui_model::session::{InstanceConnectionState, OtaSnapshot, WorkspaceTarget};
 use zenpie_x::ota::{UpdateChannel, UpdateState};
 
 use crate::live::{Live, phase_text_for};
@@ -228,6 +228,8 @@ pub struct UiInstalledPlugin {
     pub has_update: bool,
     pub updating: bool,
     pub icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub companion: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -983,17 +985,50 @@ pub fn build_router_routes_with_plugins(
         .collect()
 }
 
+pub(crate) struct PluginStatus {
+    has_update: bool,
+    updating: bool,
+    pub companion: Option<&'static str>,
+}
+
+/// The row and the IPC guard must agree even during a batch update. Only the
+/// desktop host can associate an installed plugin with a local operation.
+pub(crate) fn plugin_status(live: &Live, plugin: &InstalledPluginRow) -> PluginStatus {
+    let has_update = live
+        .catalog_plugins()
+        .iter()
+        .find(|c| c.entry.id == plugin.id)
+        .is_some_and(|c| c.entry.version != plugin.version);
+    let updating =
+        (live.plugins_updating && has_update) || live.updating_plugins.contains(&plugin.id);
+    let companion = if live.workspace_active.is_local()
+        && matches!(live.service, InstanceConnectionState::Running)
+        && plugin.host == PluginHost::Gateway
+        && plugin.enabled
+        && plugin.active
+        && !updating
+        && plugin.slots.iter().any(|slot| slot == "tools")
+    {
+        match plugin.id.as_str() {
+            "tools-browser" => Some("browser"),
+            "tools-sessions" => Some("sessions"),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    PluginStatus {
+        has_update,
+        updating,
+        companion,
+    }
+}
+
 pub fn project_plugins(live: &Live) -> Vec<UiInstalledPlugin> {
-    let offered = live.catalog_plugins();
     live.installed_plugins()
         .iter()
         .map(|p| {
-            let has_update = offered
-                .iter()
-                .find(|c| c.entry.id == p.id)
-                .is_some_and(|c| c.entry.version != p.version);
-            let updating =
-                (live.plugins_updating && has_update) || live.updating_plugins.contains(&p.id);
+            let status = plugin_status(live, p);
             UiInstalledPlugin {
                 id: p.id.clone(),
                 name: p.name.clone(),
@@ -1007,9 +1042,10 @@ pub fn project_plugins(live: &Live) -> Vec<UiInstalledPlugin> {
                 enabled: p.enabled,
                 active: p.active,
                 state_label: p.state_label.clone(),
-                has_update,
-                updating,
+                has_update: status.has_update,
+                updating: status.updating,
                 icon: live.icon(&p.id).map(Into::into),
+                companion: status.companion,
             }
         })
         .collect()
@@ -1319,6 +1355,58 @@ mod tests {
     use zenpie_api::RouterCandidateDto;
 
     use super::*;
+
+    #[test]
+    fn only_enabled_local_gateway_tools_can_offer_companion_controls() {
+        let companion_kind =
+            |live: &Live, row: &InstalledPluginRow| plugin_status(live, row).companion;
+        let mut live = Live::default();
+        live.service = InstanceConnectionState::Running;
+        let mut row = InstalledPluginRow {
+            id: "tools-sessions".into(),
+            name: "Sessions".into(),
+            version: "0.0.2".into(),
+            kind: "wasm".into(),
+            slots: vec!["tools".into()],
+            host: PluginHost::Gateway,
+            source: "official".into(),
+            enabled: true,
+            active: true,
+            state_label: String::new(),
+            sha256: None,
+            update: None,
+            can_rollback: false,
+            pinned: false,
+            pending_reasons: Vec::new(),
+            capabilities: Default::default(),
+        };
+        assert_eq!(companion_kind(&live, &row), Some("sessions"));
+        row.id = "tools-browser".into();
+        assert_eq!(companion_kind(&live, &row), Some("browser"));
+        live.workspace_active = WorkspaceTarget::Remote("remote".into());
+        assert_eq!(companion_kind(&live, &row), None);
+        live.workspace_active = WorkspaceTarget::Local;
+        live.service = InstanceConnectionState::Disconnected;
+        assert_eq!(companion_kind(&live, &row), None);
+        live.service = InstanceConnectionState::Running;
+        live.updating_plugins.insert(row.id.clone());
+        assert_eq!(companion_kind(&live, &row), None);
+        live.updating_plugins.clear();
+        row.enabled = false;
+        assert_eq!(companion_kind(&live, &row), None);
+        row.enabled = true;
+        row.active = false;
+        assert_eq!(companion_kind(&live, &row), None);
+        row.active = true;
+        row.host = PluginHost::Local;
+        assert_eq!(companion_kind(&live, &row), None);
+        row.host = PluginHost::Gateway;
+        row.slots.clear();
+        assert_eq!(companion_kind(&live, &row), None);
+        row.slots.push("tools".into());
+        row.id = "tools-other".into();
+        assert_eq!(companion_kind(&live, &row), None);
+    }
 
     #[test]
     fn build_router_routes_normalizes_optional_display_name_and_preserves_metadata() {

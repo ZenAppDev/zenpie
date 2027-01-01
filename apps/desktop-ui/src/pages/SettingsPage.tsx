@@ -14,9 +14,10 @@ import { Input } from '@/components/panelui/input';
 import { Switch } from '@/components/panelui/switch';
 import { BrandLogo } from '../art';
 import { Facts, Line, Notice, Seg, Sub } from '../components/shared';
+import { useCompanionSupport } from '../components/use-assistants';
 import { installGatewayLabel, localGatewayText } from '../format';
 import { useI18n } from '../i18n';
-import type { LocalePreference, UiOtaComponentState, UiOtaPrefs, UiSnapshot } from '../types';
+import type { LocalePreference, UiInstalledPlugin, UiOtaComponentState, UiOtaPrefs, UiSnapshot } from '../types';
 
 const splitHosts = (list: string) => [...new Set(list.split(/[,，\s]+/).filter(Boolean))];
 
@@ -43,12 +44,16 @@ function SectionHeader({
 
 function PluginsSection({
   snapshot,
+  managedPlugin,
+  onManagePlugin,
   onSyncIndex,
   onApplyUpdates,
   onTogglePlugin,
   onRemovePlugin,
 }: {
   snapshot: UiSnapshot;
+  managedPlugin: string | null;
+  onManagePlugin: (id: string | null) => void;
   onSyncIndex: () => void;
   onApplyUpdates: () => void;
   onTogglePlugin: (id: string, host: 'local' | 'gateway', enabled: boolean) => void;
@@ -57,6 +62,9 @@ function PluginsSection({
   const { t, plural } = useI18n();
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const updatable = snapshot.plugins.filter((p) => p.hasUpdate).length;
+  const supported = useCompanionSupport(snapshot.plugins);
+  const canManage = (p: UiInstalledPlugin) =>
+    p.companion && supported.includes(p.companion) && confirmRemove !== `${p.host}:${p.id}`;
 
   return (
     <div>
@@ -106,9 +114,11 @@ function PluginsSection({
 
       {snapshot.plugins.length > 0 ? (
         <div className="divide-y border-y">
-          {snapshot.plugins.map((p) => (
-            <div key={`${p.host}:${p.id}`} className="flex min-h-[52px] items-center justify-between gap-3 py-1.5">
-              <div className="flex min-w-0 flex-1 items-center gap-3">
+          {snapshot.plugins.map((p) => {
+            const manageable = Boolean(canManage(p));
+            const toggleManage = () => onManagePlugin(managedPlugin === p.id ? null : p.id);
+            const info = (
+              <>
                 <span className="grid size-7 shrink-0 place-items-center">
                   <BrandLogo hint={p.name} icon={p.icon} w={20} marks={snapshot.marks} />
                 </span>
@@ -132,47 +142,84 @@ function PluginsSection({
                     </span>
                   </div>
                 </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {confirmRemove === `${p.host}:${p.id}` ? (
-                  <>
-                    <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(null)}>
-                      {t('settings.plugins.cancel')}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      onClick={() => {
-                        onRemovePlugin(p.id, p.host);
-                        setConfirmRemove(null);
-                      }}
-                    >
-                      {t('settings.plugins.confirmRemove')}
-                    </Button>
-                  </>
+              </>
+            );
+            return (
+              <div
+                key={`${p.host}:${p.id}`}
+                data-drawer-row={manageable ? '' : undefined}
+                className={`flex min-h-[52px] items-center justify-between ${manageable
+                  ? managedPlugin === p.id ? 'bg-accent' : 'hover:bg-accent/45'
+                  : ''}`}
+              >
+                {manageable ? (
+                  <button
+                    type="button"
+                    aria-label={t('settings.plugins.manageAria', { name: p.name })}
+                    aria-expanded={managedPlugin === p.id}
+                    onClick={toggleManage}
+                    className="flex min-h-[52px] min-w-0 flex-1 cursor-pointer items-center gap-3 py-1.5 pr-3 text-left"
+                  >
+                    {info}
+                  </button>
                 ) : (
-                  <>
-                    <Switch
-                      checked={p.enabled}
-                      pending={Boolean(p.updating)}
-                      aria-label={p.name}
-                      onCheckedChange={(on) => onTogglePlugin(p.id, p.host, on)}
-                    />
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      disabled={Boolean(p.updating)}
-                      aria-label={t('settings.plugins.removeAria', { name: p.name })}
-                      className="text-muted-foreground hover:text-destructive"
-                      onClick={() => setConfirmRemove(`${p.host}:${p.id}`)}
-                    >
-                      <Trash2Icon className="size-3.5" />
-                    </Button>
-                  </>
+                  <div className="flex min-w-0 flex-1 items-center gap-3 py-1.5 pr-3">{info}</div>
                 )}
+                <div className="flex shrink-0 items-center gap-2 py-1.5">
+                  {confirmRemove === `${p.host}:${p.id}` ? (
+                    <>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(null)}>
+                        {t('settings.plugins.cancel')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        onClick={() => {
+                          onRemovePlugin(p.id, p.host);
+                          setConfirmRemove(null);
+                        }}
+                      >
+                        {t('settings.plugins.confirmRemove')}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      {manageable ? (
+                        <Button
+                          data-t={'manage:' + p.id}
+                          size="sm"
+                          variant="secondary"
+                          className="gap-1 px-2.5"
+                          aria-label={t('settings.plugins.manageAria', { name: p.name })}
+                          aria-expanded={managedPlugin === p.id}
+                          onClick={toggleManage}
+                        >
+                          {t('settings.plugins.manage')}
+                          <ChevronRightIcon className="size-3.5 opacity-60" />
+                        </Button>
+                      ) : null}
+                      <Switch
+                        checked={p.enabled}
+                        pending={Boolean(p.updating)}
+                        aria-label={p.name}
+                        onCheckedChange={(on) => onTogglePlugin(p.id, p.host, on)}
+                      />
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={Boolean(p.updating)}
+                        aria-label={t('settings.plugins.removeAria', { name: p.name })}
+                        className="text-muted-foreground hover:text-destructive"
+                        onClick={() => setConfirmRemove(`${p.host}:${p.id}`)}
+                      >
+                        <Trash2Icon className="size-3.5" />
+                      </Button>
+                    </>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <p className="rounded-xl border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground">
@@ -1346,6 +1393,8 @@ function GeneralSection({
 
 export function SettingsPage({
   snapshot,
+  managedPlugin,
+  onManagePlugin,
   section,
   onSection,
   themeMode,
@@ -1378,6 +1427,8 @@ export function SettingsPage({
   onRestartDaemon,
 }: {
   snapshot: UiSnapshot;
+  managedPlugin: string | null;
+  onManagePlugin: (id: string | null) => void;
   section: SettingsSection;
   onSection: (next: SettingsSection) => void;
   themeMode: 'system' | 'light' | 'dark';
@@ -1450,6 +1501,8 @@ export function SettingsPage({
       {section === 'plugins' ? (
         <PluginsSection
           snapshot={snapshot}
+          managedPlugin={managedPlugin}
+          onManagePlugin={onManagePlugin}
           onSyncIndex={onSyncIndex}
           onApplyUpdates={onApplyUpdates}
           onTogglePlugin={onTogglePlugin}

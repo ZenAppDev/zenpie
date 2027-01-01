@@ -338,6 +338,10 @@ function DesktopShell() {
 
       const hasWaitingVendor = next.vendors.some((v) => v.fetchState === 'waiting');
       const workspaceChanged = next.workspace.active !== activeWorkspaceRef.current;
+      const current = drawerRef.current;
+      if (current?.kind === 'plugin-companion' && !next.plugins.some((p) => p.id === current.id && p.companion)) {
+        setDrawer(null);
+      }
       const freshError =
         !workspaceChanged && next.lastError !== null && next.lastError !== prevLastErrorRef.current;
       const waitingFetchSettled =
@@ -659,8 +663,9 @@ function DesktopShell() {
   );
 
   const goTab = useCallback(
-    (next: TabKey) => {
+    (next: TabKey, toolsView?: string) => {
       guardLeave(() => {
+        if (next === 'ext' && toolsView) setExtView(toolsView);
         setTab(next);
         setDrawer(null);
         setWaiting(null);
@@ -1047,7 +1052,15 @@ function DesktopShell() {
                 <SettingsPage
                   snapshot={snapshot}
                   section={settingsSection}
-                  onSection={setSettingsSection}
+                  onSection={(section) => {
+                    if (section === settingsSection) return;
+                    guardLeave(() => {
+                      setSettingsSection(section);
+                      setDrawer(null);
+                    });
+                  }}
+                  managedPlugin={drawer?.kind === 'plugin-companion' ? drawer.id : null}
+                  onManagePlugin={(id) => openDrawer(id ? { kind: 'plugin-companion', id } : null)}
                   themeMode={themeMode}
                   onThemeMode={handleThemeMode}
                   localeMode={localeMode}
@@ -1094,7 +1107,7 @@ function DesktopShell() {
           onClose={closeDrawer}
           apply={apply}
           onExtView={setExtView}
-          onGoTools={() => goTab('ext')}
+          onGoTools={() => goTab('ext', drawer?.kind === 'plugin-companion' ? 'mcp' : undefined)}
           onOpenDrawer={openDrawer}
           onChooseModel={(id, m) => apply(bridge.agentChooseModel(id, m))}
           onSetEffort={(id, e) => apply(bridge.agentSetEffort(id, e))}
