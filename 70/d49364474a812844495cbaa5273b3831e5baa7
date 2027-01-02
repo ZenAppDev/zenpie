@@ -1,0 +1,83 @@
+crates/gui/zenpie-gui/src/tray.rs
+  s_90c93d3b4689f8::t_4a84afee42e85c 939-943,4758-4759,4779-4780,4826,5040,5107-5108
+apps/desktop-ui/src/App.tsx
+  s_90c93d3b4689f8::t_9cff3cd3b04dfd 737
+apps/desktop-ui/src/bridge.ts
+  s_90c93d3b4689f8::t_97e8e64eeba97c 22,245-247
+apps/desktop-ui/src/components/TraceInspection.tsx
+  s_90c93d3b4689f8::t_7a93a23e81539c 1-209
+apps/desktop-ui/src/pages/LivePage.tsx
+  s_90c93d3b4689f8::t_e3c0f4c1c7f776 16,21,29,56-62,64-66,72-99,101-116,120-143,146-150,152,163,168,174-177,230-231,254-259,262-267,269-285,287,298,316,319-349,351-367,371-380,382-389,391-442,450-455,457,459,537,539-541,569,612,662-669,773
+apps/desktop-ui/src/sample.ts
+  s_90c93d3b4689f8::t_20e20de1e9f6ed 210-211,231,256,264,289,298,330
+apps/desktop-ui/src/trace-inspection.ts
+  s_90c93d3b4689f8::t_8bd205657c95ee 1-76
+apps/desktop-ui/src/types.ts
+  s_90c93d3b4689f8::t_495231b9d53a1a 397-398,424-430,432,442,469,474-491,493
+apps/desktop-ui/tests/trace-inspection.test.ts
+  s_90c93d3b4689f8::t_446b75d2ca8c30 1-68
+crates/gateway/zenpie-gateway/src/gateway/admin/bootstrap.rs
+  s_90c93d3b4689f8::t_44e0d3e4fbc06c 11,61,179-180,243-244
+crates/gateway/zenpie-gateway/src/gateway/inference/dispatch.rs
+  s_90c93d3b4689f8::t_b702add4b84e22 157,416,419-435,1148-1168,1171-1181,1183-1185,1194,1206-1208,1539
+crates/gateway/zenpie-gateway/src/gateway/inference/mcp.rs
+  s_90c93d3b4689f8::t_45934d89736d58 748,839-865,868-877,881,896,905-915,939-959,998-1004,1098-1102,1205-1255
+crates/gateway/zenpie-gateway/src/gateway/inference/reasoning.rs
+  s_90c93d3b4689f8::t_ec39bfe068915f 373,378-380
+crates/gateway/zenpie-gateway/src/gateway/inference/telemetry.rs
+  s_90c93d3b4689f8::t_d43b39f61b06b1 2-3,86,150,159-162,164-172,335-336,338-355,382-391,393,453,455,458-478,480,537-548,550-567,570-586,696,698,742,746,969,1004-1122
+crates/gateway/zenpie-gateway/src/gateway/inference/telemetry/preview.rs
+  s_90c93d3b4689f8::t_b324104fedf426 1-504
+crates/gateway/zenpie-gateway/src/gateway/inference/telemetry/preview/browser.rs
+  s_90c93d3b4689f8::t_be15cf68392311 1-210
+crates/gateway/zenpie-gateway/src/gateway/inference/telemetry/stream.rs
+  s_90c93d3b4689f8::t_99de2a8da8e5d3 73,118,127-174,188-191,196-203,206-209,220-223,244-247,810-811,913,924-929,957-958,981-982,1004-1005,1009-1015,1040-1065,1089-1095
+crates/gateway/zenpie-gateway/src/gateway/pipeline/observer.rs
+  s_90c93d3b4689f8::t_94555d3198a060 16,53-63,184-201,226-236,252-280,282-292,325-329,464
+crates/gateway/zenpie-gateway/src/gateway/pipeline/usage_plugin.rs
+  s_90c93d3b4689f8::t_9ad42eab962eb4 215,287-289,306,418-421,438-460,471-476,501-503
+crates/gateway/zenpie-gateway/src/gateway/state.rs
+  s_90c93d3b4689f8::t_5a61111ce9ee31 274,627,1196-1211,1213-1215
+crates/gateway/zenpie-gateway/src/gateway/trace.rs
+  s_90c93d3b4689f8::t_4c702df2efea5b 1-3,43,69,124,146,157,357,478-480,514,603
+crates/gateway/zenpie-gateway/src/gateway/trace/browser_images.rs
+  s_90c93d3b4689f8::t_0344884f37565f 1-179
+crates/gateway/zenpie-gateway/src/gateway/trace/preview.rs
+  s_90c93d3b4689f8::t_ac76b35a638be4 1-268
+crates/gui/zenpie-gui-model/src/session.rs
+  s_90c93d3b4689f8::t_fa6c86a218f1c4 294-300,411-416,719-722
+crates/gui/zenpie-gui-model/src/session/commands_ops.rs
+  s_90c93d3b4689f8::t_5c68d899174503 743-790
+crates/gui/zenpie-gui-model/src/session/runtime_views.rs
+  s_90c93d3b4689f8::t_b6b35faf449f16 279,284,297,304,318,327-330
+crates/gui/zenpie-gui-model/src/session/runtime_views/bootstrap.rs
+  s_90c93d3b4689f8::t_d354f551780eb1 24,50-53,251,254,263,293-296
+crates/gui/zenpie-gui-model/src/session/worker.rs
+  s_90c93d3b4689f8::t_355c2290c4dffc 739,932-955,958-961,966,979-981,989-991
+crates/gui/zenpie-gui-model/src/session/worker/switch.rs
+  s_90c93d3b4689f8::t_c99ad9ca73d1b2 149,193-199
+crates/gui/zenpie-gui-model/src/state.rs
+  s_90c93d3b4689f8::t_f22f4d6923fc59 699-714
+crates/gui/zenpie-gui-model/src/state/usage_state.rs
+  s_90c93d3b4689f8::t_5cbde6e7a0bcda 1-2,154-156,379-423,426,493
+crates/gui/zenpie-gui/src/app_actor.rs
+  s_90c93d3b4689f8::t_bb6fbb57cf8331 607-628
+crates/gui/zenpie-gui/src/gui.rs
+  s_90c93d3b4689f8::t_4b02fe46978f62 296-299,487-491
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.58-trip",
+  "base_commit_sha": "70d49364474a812844495cbaa5273b3831e5baa7",
+  "prompts": {},
+  "sessions": {
+    "s_90c93d3b4689f8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d3d3-3de2-7af1-9b75-89eae3e6d540",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "YangChengxxyy <yangc27@trip.com>"
+    }
+  }
+}
