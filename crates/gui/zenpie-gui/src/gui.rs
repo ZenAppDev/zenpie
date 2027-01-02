@@ -184,6 +184,11 @@ fn dispatch_sync(
                 let model_id = arg_string(args, "modelId")?;
                 ok_snapshot(actor.agent_choose_model(&plugin_id, &model_id)).map(Some)
             }
+            "agent_set_fallback" => {
+                let plugin_id = arg_string(args, "pluginId")?;
+                let fallback_model_id = arg_opt_string(args, "fallbackModelId")?;
+                ok_snapshot(actor.agent_set_fallback(&plugin_id, fallback_model_id)).map(Some)
+            }
             "agent_set_effort" => {
                 let plugin_id = arg_string(args, "pluginId")?;
                 let effort = arg_opt_string(args, "effort")?;
