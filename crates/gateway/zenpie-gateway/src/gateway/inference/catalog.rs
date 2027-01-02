@@ -604,13 +604,13 @@ fn for_each_visible_peer_model(
         }
         let prefix = format!("{}/", peer.id);
         for m in &cat.models {
-            let qualified = if m.id.starts_with(&prefix) {
-                m.id.clone()
-            } else {
-                format!("{prefix}{}", m.id)
-            };
+            let raw = m.id.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let qualified = format!("{prefix}{raw}");
             if cfg.router.is_direct_model_disabled(&qualified)
-                || !caller.allows_model(&qualified, &m.id)
+                || !caller.allows_model(&qualified, raw)
             {
                 continue;
             }
@@ -1248,11 +1248,7 @@ pub(crate) async fn detailed_models_for_admin(
             if raw.is_empty() {
                 continue;
             }
-            let qualified = if raw.starts_with(&prefix) {
-                raw.to_string()
-            } else {
-                format!("{}/{raw}", peer.id)
-            };
+            let qualified = format!("{prefix}{raw}");
             if cfg.router.is_direct_model_disabled(&qualified) || !seen.insert(qualified.clone()) {
                 continue;
             }

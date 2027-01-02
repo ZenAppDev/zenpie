@@ -554,9 +554,15 @@ pub(super) async fn get_router(s: Arc<Shared>) -> Json<RouterConfigDto> {
 }
 
 pub(super) async fn put_router(s: Arc<Shared>, req: RouterConfigDto) -> AdminResult<Value> {
-    let router_cfg: RouterConfig = convert_json(&req).map_err(|e| bad_req(e.to_string()))?;
+    let mut router_cfg: RouterConfig = convert_json(&req).map_err(|e| bad_req(e.to_string()))?;
     let active_router = s.bus.active(Slot::Router);
     let mut edit = s.begin_config_edit("router.updated");
+    router_cfg.normalize();
+    crate::gateway::state::heal_legacy_prefixed_candidates(
+        &mut router_cfg,
+        &edit.config,
+        &s.provider_models,
+    );
     let pids: Vec<&str> = active_router
         .as_ref()
         .map(|r| r.plugin_id.as_str())
@@ -741,8 +747,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn put_router_normalizes_local_prefix_and_legacy_peer_candidates() {
+    async fn put_router_heals_catalog_verified_legacy_and_preserves_same_prefix_models() {
         let gw = new_test_gateway("config-routes-normalize-peer", false);
+        gw.shared.provider_models.seed_models_for_test(
+            "provider-tencent",
+            "tencent-intranet",
+            &["gpt-6.3-astra"],
+        );
+        gw.shared.provider_models.seed_models_for_test(
+            "provider-openrouter",
+            "openrouter",
+            &["openrouter/free", "anthropic/claude-sonnet-4"],
+        );
+
         let dto: RouterConfigDto = zenpie_x::json::from_value(json!({
             "routes": [{
                 "name": "gpt-astra-latest",
@@ -756,8 +773,24 @@ mod tests {
                     },
                     {
                         "enabled": true,
+                        "provider": "openrouter",
+                        "model": "openrouter/free"
+                    },
+                    {
+                        "enabled": true,
+                        "provider": "openrouter",
+                        "model": "openrouter/openrouter/free"
+                    },
+                    {
+                        "enabled": true,
                         "provider": "peer:vm-us-0-5",
                         "model": "vm-us-0-5/codex/gpt-6.3-astra"
+                    },
+                    {
+                        "enabled": true,
+                        "target": "peer",
+                        "peer_id": "alpha",
+                        "model": "alpha/foo"
                     }
                 ]
             }],
@@ -776,17 +809,86 @@ mod tests {
             .iter()
             .find(|r| r.name == "gpt-astra-latest")
             .expect("route saved");
-        assert_eq!(route.candidates.len(), 2);
+        assert_eq!(route.candidates.len(), 5);
+
+        // Legacy pre-#320 local candidate verified against catalog is healed once.
         assert!(!route.candidates[0].is_peer());
+        assert_eq!(route.candidates[0].target.as_deref(), Some("provider"));
+        assert_eq!(
+            route.candidates[0].plugin.as_deref(),
+            Some("provider-tencent")
+        );
         assert_eq!(
             route.candidates[0].provider.as_deref(),
             Some("tencent-intranet")
         );
         assert_eq!(route.candidates[0].model, "gpt-6.3-astra");
 
-        assert!(route.candidates[1].is_peer());
-        assert_eq!(route.candidates[1].peer_id.as_deref(), Some("vm-us-0-5"));
-        assert_eq!(route.candidates[1].provider, None);
-        assert_eq!(route.candidates[1].model, "codex/gpt-6.3-astra");
+        // Canonical same-prefix upstream model ID (`openrouter/free`) MUST NOT be truncated.
+        assert!(!route.candidates[1].is_peer());
+        assert_eq!(route.candidates[1].provider.as_deref(), Some("openrouter"));
+        assert_eq!(route.candidates[1].model, "openrouter/free");
+
+        // Legacy double-prefixed `openrouter/openrouter/free` heals once to `openrouter/free`.
+        assert!(!route.candidates[2].is_peer());
+        assert_eq!(route.candidates[2].target.as_deref(), Some("provider"));
+        assert_eq!(
+            route.candidates[2].plugin.as_deref(),
+            Some("provider-openrouter")
+        );
+        assert_eq!(route.candidates[2].provider.as_deref(), Some("openrouter"));
+        assert_eq!(route.candidates[2].model, "openrouter/free");
+
+        // Legacy `provider: "peer:<id>"` migrates cleanly.
+        assert!(route.candidates[3].is_peer());
+        assert_eq!(route.candidates[3].peer_id.as_deref(), Some("vm-us-0-5"));
+        assert_eq!(route.candidates[3].provider, None);
+        assert_eq!(route.candidates[3].model, "codex/gpt-6.3-astra");
+
+        // Canonical peer candidate whose remote model starts with `<peer_id>/` stays intact.
+        assert!(route.candidates[4].is_peer());
+        assert_eq!(route.candidates[4].peer_id.as_deref(), Some("alpha"));
+        assert_eq!(route.candidates[4].model, "alpha/foo");
+
+        // Reloading / re-saving / reading effective config must be strictly idempotent.
+        let reloaded = crate::gateway::state::effective_router_config(&gw.shared);
+        let roundtrip_dto = router_to_dto(&reloaded);
+        put_router(Arc::clone(&gw.shared), roundtrip_dto)
+            .await
+            .expect("second put_router");
+        let after = gw.shared.config();
+        let after_route = after
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "gpt-astra-latest")
+            .expect("route still saved");
+        assert_eq!(after_route.candidates[1].model, "openrouter/free");
+        assert_eq!(after_route.candidates[2].model, "openrouter/free");
+        assert_eq!(after_route.candidates[4].model, "alpha/foo");
+    }
+
+    #[tokio::test]
+    async fn put_router_never_truncates_same_prefix_model_when_catalog_empty() {
+        let gw = new_test_gateway("config-routes-offline-same-prefix", false);
+        let dto: RouterConfigDto = zenpie_x::json::from_value(json!({
+            "routes": [{
+                "name": "free-route",
+                "candidates": [{
+                    "enabled": true,
+                    "provider": "openrouter",
+                    "model": "openrouter/free"
+                }]
+            }],
+            "aliases": {}
+        }))
+        .expect("dto");
+
+        put_router(Arc::clone(&gw.shared), dto)
+            .await
+            .expect("put_router");
+
+        let reloaded = crate::gateway::state::effective_router_config(&gw.shared);
+        assert_eq!(reloaded.routes[0].candidates[0].model, "openrouter/free");
     }
 }

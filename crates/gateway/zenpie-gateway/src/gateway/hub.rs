@@ -575,7 +575,7 @@ fn persist_router_save(s: &Shared, target_pid: &str, next: Value) -> Result<Valu
     if !next.is_object() {
         return Err(bad_req("路由设置必须是 JSON 对象"));
     }
-    let parsed_router = RouterConfig::from_legacy_value(&next);
+    let mut parsed_router = RouterConfig::from_legacy_value(&next);
     let mut edit = s.begin_config_edit("router.updated");
     let saved = {
         let cfg = &mut edit.config;
@@ -583,6 +583,11 @@ fn persist_router_save(s: &Shared, target_pid: &str, next: Value) -> Result<Valu
             .entry(target_pid.to_string())
             .or_default()
             .insert("default".into(), next);
+        crate::gateway::state::heal_legacy_prefixed_candidates(
+            &mut parsed_router,
+            cfg,
+            &s.provider_models,
+        );
         crate::gateway::state::apply_router_config(cfg, &[target_pid], parsed_router)?;
         cfg.settings(target_pid, "default")
     };

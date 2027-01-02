@@ -557,8 +557,11 @@ export interface UiBudget {
 
 export interface UiRouteCandidate {
   enabled: boolean;
+  target?: string | null;
   provider: string | null;
+  peerId?: string | null;
   model: string;
+  qualifiedId?: string | null;
 }
 
 export interface UiRoute {
@@ -572,10 +575,12 @@ export interface UiRoute {
 
 export interface UiDirectModel {
   id: string;
+  model?: string;
   name: string;
   vendorId: string;
   vendorName: string;
   vendorIcon?: string | null;
+  peerId?: string | null;
   enabled: boolean;
   isPeer: boolean;
 }

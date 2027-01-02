@@ -46,18 +46,76 @@ fn strip_legacy_cross_zone_fallback_json(val: &mut Value) {
     }
 }
 
+/// Safely heal pre-#320 legacy local route candidates whose `model` was saved
+/// with a redundant `<provider>/` prefix (e.g. `tencent-intranet/gpt-6.3-astra`),
+/// using the live provider catalog as ground truth.
+///
+/// Only mutates a candidate when all conditions hold:
+/// 1. It is a local provider candidate with legacy markers (`target.is_none()` and `plugin.is_none()`).
+/// 2. `provider = Some(p)` and `model` starts with `"{p}/"` with a non-empty suffix `rest`.
+/// 3. `model` itself does NOT exist in provider `p`'s catalog/custom models, while `rest` DOES.
+///
+/// When healed, sets `target = Some("provider")` and `plugin = Some(plugin_id)` so subsequent
+/// loads/saves never re-enter this legacy path.
+pub(crate) fn heal_legacy_prefixed_candidates(
+    router: &mut zenpie_core::router::RouterConfig,
+    cfg: &GatewayConfig,
+    provider_models: &ProviderModelsStore,
+) -> usize {
+    let mut healed = 0usize;
+    for route in &mut router.routes {
+        for cand in &mut route.candidates {
+            if cand.is_peer() || cand.target.is_some() || cand.plugin.is_some() {
+                continue;
+            }
+            let Some(provider) = cand.provider.as_deref() else {
+                continue;
+            };
+            let prefix = format!("{provider}/");
+            let Some(rest) = cand
+                .model
+                .strip_prefix(&prefix)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if provider_models
+                .resolve_catalog_model_plugin(cfg, provider, &cand.model)
+                .is_some()
+            {
+                continue;
+            }
+            if let Some(plugin_id) =
+                provider_models.resolve_catalog_model_plugin(cfg, provider, rest)
+            {
+                cand.model = rest.to_string();
+                cand.target = Some("provider".to_string());
+                cand.plugin = Some(plugin_id);
+                healed += 1;
+            }
+        }
+    }
+    healed
+}
+
 pub(crate) fn effective_router_config(s: &Shared) -> zenpie_core::router::RouterConfig {
     let cfg = s.config();
     if !cfg.router.is_empty() {
         let mut router = cfg.router.clone();
         router.normalize();
+        heal_legacy_prefixed_candidates(&mut router, &cfg, &s.provider_models);
         return router;
     }
     if let Some(active) = s.bus.active(Slot::Router) {
-        return legacy_router_config(&cfg.settings(&active.plugin_id, "default"));
+        let mut router = legacy_router_config(&cfg.settings(&active.plugin_id, "default"));
+        heal_legacy_prefixed_candidates(&mut router, &cfg, &s.provider_models);
+        return router;
     }
     if let Some(pid) = s.installed_slot_plugin_id(Slot::Router) {
-        return legacy_router_config(&cfg.settings(&pid, "default"));
+        let mut router = legacy_router_config(&cfg.settings(&pid, "default"));
+        heal_legacy_prefixed_candidates(&mut router, &cfg, &s.provider_models);
+        return router;
     }
     zenpie_core::router::RouterConfig::default()
 }
@@ -216,6 +274,9 @@ fn synthesize_router_settings_inner(
     };
     let mut normalized_router = cfg.router.clone();
     normalized_router.normalize();
+    if let Some(pm) = provider_models {
+        heal_legacy_prefixed_candidates(&mut normalized_router, cfg, pm);
+    }
     let routes_val = if filter_disabled_candidates {
         let mut active_routes: Vec<_> = normalized_router
             .routes

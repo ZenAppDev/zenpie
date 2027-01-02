@@ -261,6 +261,101 @@ impl Default for RouterCandidateDto {
     }
 }
 
+impl RouterCandidateDto {
+    pub fn is_peer(&self) -> bool {
+        self.target.as_deref() == Some("peer")
+    }
+
+    pub fn resolved_peer_id(&self) -> Option<&str> {
+        self.peer_id.as_deref().filter(|s| !s.trim().is_empty())
+    }
+
+    /// Lossless, idempotent structural normalization for route candidates.
+    ///
+    /// - Trims whitespace and converts blank optional fields to `None`.
+    /// - Migrates legacy `provider: "peer:<id>"` payloads into canonical
+    ///   `target: Some("peer")` + `peer_id: Some("<id>")` and strips the
+    ///   redundant `<id>/` prefix from `model` once during that transition.
+    /// - Normalizes `target: "peer"` / `plugin: "peer"` routing fields.
+    /// - Never strips `<provider>/` or canonical `<peer_id>/` prefixes from
+    ///   `model`, preserving upstream IDs such as `openrouter/free`.
+    pub fn normalize(&mut self) {
+        let trim_opt = |opt: &Option<String>| -> Option<String> {
+            opt.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        self.model = self.model.trim().to_string();
+        self.target = trim_opt(&self.target);
+        self.plugin = trim_opt(&self.plugin);
+        self.provider = trim_opt(&self.provider);
+        self.pool = trim_opt(&self.pool);
+        self.peer_id = trim_opt(&self.peer_id);
+
+        if let Some(peer_from_provider) = self
+            .provider
+            .as_deref()
+            .and_then(|p| p.strip_prefix("peer:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        {
+            self.target = Some("peer".to_string());
+            if self.peer_id.is_none() {
+                self.peer_id = Some(peer_from_provider);
+            }
+            self.provider = None;
+            self.plugin = None;
+            self.pool = None;
+            if let Some(peer_id) = self.peer_id.as_deref() {
+                let prefix = format!("{peer_id}/");
+                if let Some(stripped) = self.model.strip_prefix(&prefix) {
+                    let trimmed = stripped.trim();
+                    if !trimmed.is_empty() {
+                        self.model = trimmed.to_string();
+                    }
+                }
+            }
+        } else if self.target.as_deref() == Some("peer") || self.plugin.as_deref() == Some("peer") {
+            self.target = Some("peer".to_string());
+            if self.peer_id.is_none()
+                && let Some(prov) = self.provider.as_deref()
+            {
+                let pid = prov.strip_prefix("peer:").unwrap_or(prov).trim();
+                if !pid.is_empty() {
+                    self.peer_id = Some(pid.to_string());
+                }
+            }
+            self.provider = None;
+            self.plugin = None;
+            self.pool = None;
+        }
+    }
+
+    /// Unconditionally format the qualified direct-call / UI display ID
+    /// (`{peer_id}/{model}` or `{provider}/{model}`).
+    pub fn qualified_model_id(&self) -> String {
+        let model = self.model.trim();
+        if model.is_empty() {
+            return String::new();
+        }
+        if self.is_peer() {
+            if let Some(pid) = self.resolved_peer_id() {
+                return format!("{pid}/{model}");
+            }
+        } else if let Some(prov) = self
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return format!("{prov}/{model}");
+        }
+        model.to_string()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterRouteDto {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -782,4 +877,44 @@ pub fn parse_custom_provider_presets(value: &Value) -> CustomProviderPresetsMeta
         };
     }
     meta
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn router_candidate_dto_normalize_preserves_same_prefix_and_is_idempotent() {
+        let mut openrouter_free = RouterCandidateDto {
+            provider: Some("openrouter".into()),
+            model: "openrouter/free".into(),
+            ..Default::default()
+        };
+        openrouter_free.normalize();
+        assert!(!openrouter_free.is_peer());
+        assert_eq!(openrouter_free.provider.as_deref(), Some("openrouter"));
+        assert_eq!(openrouter_free.model, "openrouter/free");
+        assert_eq!(
+            openrouter_free.qualified_model_id(),
+            "openrouter/openrouter/free"
+        );
+        let snap = openrouter_free.clone();
+        openrouter_free.normalize();
+        assert_eq!(openrouter_free, snap);
+
+        let mut legacy_peer = RouterCandidateDto {
+            provider: Some("peer:alpha".into()),
+            model: "alpha/alpha/foo".into(),
+            ..Default::default()
+        };
+        legacy_peer.normalize();
+        assert!(legacy_peer.is_peer());
+        assert_eq!(legacy_peer.peer_id.as_deref(), Some("alpha"));
+        assert_eq!(legacy_peer.provider, None);
+        assert_eq!(legacy_peer.model, "alpha/foo");
+        assert_eq!(legacy_peer.qualified_model_id(), "alpha/alpha/foo");
+        let snap = legacy_peer.clone();
+        legacy_peer.normalize();
+        assert_eq!(legacy_peer, snap);
+    }
 }

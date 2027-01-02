@@ -86,9 +86,14 @@ impl RouteCandidateConfig {
         self.peer_id.as_deref().filter(|s| !s.trim().is_empty())
     }
 
-    /// Normalize candidate target/peer/provider/model fields and heal legacy GUI
-    /// payloads that stored `provider: "peer:<id>"` or `<provider>/<model>` /
-    /// `<peer_id>/<remote_model>` prefixes directly in `model`.
+    /// Lossless, idempotent structural normalization for candidate routing fields.
+    ///
+    /// Trims whitespace and migrates legacy `provider: "peer:<id>"` payloads into
+    /// canonical `target: Some("peer")` + `peer_id: Some("<id>")` (stripping the
+    /// `<id>/` prefix from `model` once during that structural transition).
+    /// Canonical `model` values are never prefix-stripped here so upstream IDs
+    /// sharing a prefix with `provider` or `peer_id` (e.g. `openrouter/free`)
+    /// remain intact across repeated loads and saves.
     pub fn normalize(&mut self) {
         let trim_opt = |opt: &Option<String>| -> Option<String> {
             opt.as_deref()
@@ -118,6 +123,17 @@ impl RouteCandidateConfig {
             self.provider = None;
             self.plugin = None;
             self.pool = None;
+            // Safe one-shot legacy migration: `provider` is cleared above, so
+            // subsequent `normalize()` calls will never strip again.
+            if let Some(peer_id) = self.peer_id.as_deref() {
+                let prefix = format!("{peer_id}/");
+                if let Some(stripped) = self.model.strip_prefix(&prefix) {
+                    let trimmed = stripped.trim();
+                    if !trimmed.is_empty() {
+                        self.model = trimmed.to_string();
+                    }
+                }
+            }
         } else if self.target.as_deref() == Some("peer") || self.plugin.as_deref() == Some("peer") {
             self.target = Some("peer".to_string());
             if self.peer_id.is_none()
@@ -131,26 +147,6 @@ impl RouteCandidateConfig {
             self.provider = None;
             self.plugin = None;
             self.pool = None;
-        }
-
-        if self.is_peer() {
-            if let Some(peer_id) = self.peer_id.as_deref() {
-                let prefix = format!("{peer_id}/");
-                if let Some(stripped) = self.model.strip_prefix(&prefix) {
-                    let trimmed = stripped.trim();
-                    if !trimmed.is_empty() {
-                        self.model = trimmed.to_string();
-                    }
-                }
-            }
-        } else if let Some(provider) = self.provider.as_deref() {
-            let prefix = format!("{provider}/");
-            if let Some(stripped) = self.model.strip_prefix(&prefix) {
-                let trimmed = stripped.trim();
-                if !trimmed.is_empty() {
-                    self.model = trimmed.to_string();
-                }
-            }
         }
     }
 }
@@ -425,14 +421,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_heals_legacy_peer_provider_and_strips_redundant_prefixes() {
+    fn normalize_heals_legacy_peer_provider_and_preserves_same_prefix_model_ids() {
         let mut cfg = RouterConfig {
             routes: vec![RouteGroupConfig {
-                name: "gpt-astra-latest".into(),
+                name: "same-prefix-and-peer".into(),
                 candidates: vec![
                     RouteCandidateConfig {
-                        provider: Some("tencent-intranet".into()),
-                        model: "tencent-intranet/gpt-6.3-astra".into(),
+                        provider: Some("openrouter".into()),
+                        model: "openrouter/free".into(),
+                        ..Default::default()
+                    },
+                    RouteCandidateConfig {
+                        provider: Some("openrouter".into()),
+                        model: "openrouter/openrouter/free".into(),
                         ..Default::default()
                     },
                     RouteCandidateConfig {
@@ -441,8 +442,19 @@ mod tests {
                         ..Default::default()
                     },
                     RouteCandidateConfig {
+                        provider: Some("peer:alpha".into()),
+                        model: "alpha/alpha/foo".into(),
+                        ..Default::default()
+                    },
+                    RouteCandidateConfig {
+                        target: Some("peer".into()),
+                        peer_id: Some("alpha".into()),
+                        model: "alpha/foo".into(),
+                        ..Default::default()
+                    },
+                    RouteCandidateConfig {
                         provider: Some("openrouter".into()),
-                        model: "openrouter/anthropic/claude-sonnet-4".into(),
+                        model: "anthropic/claude-sonnet-4".into(),
                         ..Default::default()
                     },
                 ],
@@ -455,22 +467,36 @@ mod tests {
         let cands = &cfg.routes[0].candidates;
 
         assert!(!cands[0].is_peer());
-        assert_eq!(cands[0].provider.as_deref(), Some("tencent-intranet"));
-        assert_eq!(cands[0].model, "gpt-6.3-astra");
+        assert_eq!(cands[0].provider.as_deref(), Some("openrouter"));
+        assert_eq!(cands[0].model, "openrouter/free");
 
-        assert!(cands[1].is_peer());
-        assert_eq!(cands[1].target.as_deref(), Some("peer"));
-        assert_eq!(cands[1].peer_id.as_deref(), Some("vm-us-0-5"));
-        assert_eq!(cands[1].provider, None);
-        assert_eq!(cands[1].plugin, None);
-        assert_eq!(cands[1].model, "codex/gpt-6.3-astra");
+        assert!(!cands[1].is_peer());
+        assert_eq!(cands[1].provider.as_deref(), Some("openrouter"));
+        assert_eq!(cands[1].model, "openrouter/openrouter/free");
 
-        assert!(!cands[2].is_peer());
-        assert_eq!(cands[2].provider.as_deref(), Some("openrouter"));
-        assert_eq!(cands[2].model, "anthropic/claude-sonnet-4");
+        assert!(cands[2].is_peer());
+        assert_eq!(cands[2].target.as_deref(), Some("peer"));
+        assert_eq!(cands[2].peer_id.as_deref(), Some("vm-us-0-5"));
+        assert_eq!(cands[2].provider, None);
+        assert_eq!(cands[2].plugin, None);
+        assert_eq!(cands[2].model, "codex/gpt-6.3-astra");
 
-        // Normalization must be idempotent.
+        assert!(cands[3].is_peer());
+        assert_eq!(cands[3].peer_id.as_deref(), Some("alpha"));
+        assert_eq!(cands[3].model, "alpha/foo");
+
+        assert!(cands[4].is_peer());
+        assert_eq!(cands[4].peer_id.as_deref(), Some("alpha"));
+        assert_eq!(cands[4].model, "alpha/foo");
+
+        assert!(!cands[5].is_peer());
+        assert_eq!(cands[5].provider.as_deref(), Some("openrouter"));
+        assert_eq!(cands[5].model, "anthropic/claude-sonnet-4");
+
+        // Normalization must be strictly idempotent for all inputs, including
+        // models sharing a prefix with their provider or peer_id.
         let snapshot = cfg.clone();
+        cfg.normalize();
         cfg.normalize();
         assert_eq!(cfg, snapshot);
     }

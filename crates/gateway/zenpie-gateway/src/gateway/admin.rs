@@ -792,13 +792,18 @@ async fn put_settings(
                 || obj.contains_key("disabled_direct_models")
                 || obj.contains_key("auto_group_models")
         });
-    let parsed_router = is_router_payload.then(|| RouterConfig::from_legacy_value(&value));
+    let mut parsed_router = is_router_payload.then(|| RouterConfig::from_legacy_value(&value));
     edit.config
         .plugin_settings
         .entry(id.clone())
         .or_default()
         .insert(module.clone(), value);
-    if let Some(router_cfg) = parsed_router {
+    if let Some(mut router_cfg) = parsed_router.take() {
+        super::state::heal_legacy_prefixed_candidates(
+            &mut router_cfg,
+            &edit.config,
+            &s.provider_models,
+        );
         super::state::apply_router_config(&mut edit.config, &[id.as_str()], router_cfg)?;
     }
     edit.commit()?;
