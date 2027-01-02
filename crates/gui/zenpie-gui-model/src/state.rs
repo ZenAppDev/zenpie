@@ -696,8 +696,22 @@ impl LiveMatrix {
                 self.traces = traces;
                 self.usage_last_refreshed = Some(zenpie_x::now_unix_secs());
             }
-            Update::InFlightSnapshot(items) => self.usage.set_inflight_snapshot(items),
-            Update::RequestPhaseEvent(ev) => self.usage.apply_phase_event(ev),
+            Update::InFlightSnapshot {
+                requested_at,
+                mut items,
+            } => {
+                if self.usage.flight_order.reconcile(
+                    requested_at,
+                    &mut items,
+                    self.usage.inflight.iter(),
+                ) {
+                    self.usage.set_inflight_snapshot(items);
+                }
+            }
+            Update::RequestPhaseEvent(ev) => {
+                self.usage.flight_order.observe(&ev);
+                self.usage.apply_phase_event(ev);
+            }
             Update::UsageStatus(st) => self.usage.status = Some(st),
             Update::UsageSummary(sum) => {
                 self.usage.summary = Some(sum);

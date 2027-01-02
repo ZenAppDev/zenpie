@@ -276,11 +276,12 @@ pub fn build_live_overview(
 pub async fn push_runtime_views(admin: &AdminClient, tx: &UnboundedSender<Update>) {
     Box::pin(async move {
         let (request, summary_query) = begin_summary_query(None);
+        let requested_at = std::time::Instant::now();
         if let Ok(dto) = admin
             .workspace_bootstrap(summary_query.range.as_deref(), summary_query.tz_offset_mins)
             .await
         {
-            let _ = Box::pin(apply_bootstrap_dto(admin, dto, tx, request)).await;
+            let _ = Box::pin(apply_bootstrap_dto(admin, dto, tx, request, requested_at)).await;
         }
     })
     .await
@@ -293,13 +294,14 @@ pub async fn push_monitor_views(
 ) -> Option<HashSet<String>> {
     let (request, summary_query) = begin_summary_query(None);
     let traces_query = active_usage_traces_query();
+    let requested_at = std::time::Instant::now();
     let dto = admin
         .workspace_monitor(summary_query.range.as_deref(), summary_query.tz_offset_mins)
         .await
         .ok()?;
     let need_peer_enrichment =
         traces_query.is_none() && !nodes.is_empty() && traces_have_forwarded_peer_hop(&dto.traces);
-    let active_ids = apply_monitor_dto(dto, tx, request);
+    let active_ids = apply_monitor_dto(dto, tx, request, requested_at);
     if let Some(q) = traces_query.as_ref() {
         let _ = tx.send(Update::Traces(fetch_filtered_traces(admin, q).await));
     } else if need_peer_enrichment {
@@ -313,6 +315,7 @@ pub async fn reconcile_inflight_snapshot(
     active_ids: &mut std::collections::HashSet<String>,
     tx: &UnboundedSender<Update>,
 ) {
+    let requested_at = std::time::Instant::now();
     if let Ok(items) = admin.inflight_requests().await {
         active_ids.clear();
         active_ids.extend(
@@ -321,7 +324,10 @@ pub async fn reconcile_inflight_snapshot(
                 .filter(|f| !f.phase.is_terminal() && !f.request_id.trim().is_empty())
                 .map(|f| f.request_id.clone()),
         );
-        let _ = tx.send(Update::InFlightSnapshot(items));
+        let _ = tx.send(Update::InFlightSnapshot {
+            requested_at,
+            items,
+        });
     }
 }
 

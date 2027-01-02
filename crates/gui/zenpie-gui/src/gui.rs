@@ -293,6 +293,10 @@ fn dispatch_sync(
                 let range = arg_string(args, "range")?;
                 ok_snapshot(actor.usage_load(range)).map(Some)
             }
+            "refresh_live" => {
+                actor.refresh_live();
+                ok_unit().map(Some)
+            }
             "usage_clear" => ok_snapshot(actor.usage_clear()).map(Some),
             "router_save" => {
                 let routes: Vec<UiRoute> = arg_json(args, "routes")?;
@@ -480,6 +484,11 @@ async fn dispatch_async(
     args: serde_json::Value,
 ) -> Result<tauri::ipc::InvokeResponseBody, String> {
     match cmd.as_str() {
+        "inspect_trace" => {
+            let request_id = arg_string(&args, "requestId")?;
+            let image_id = arg_opt_string(&args, "imageId")?;
+            ok_json(&actor.inspect_trace(request_id, image_id).await?)
+        }
         "vendor_add_key" => {
             let plugin = arg_string(&args, "plugin")?;
             let id = arg_string(&args, "id")?;

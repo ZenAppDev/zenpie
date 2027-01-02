@@ -13,6 +13,7 @@ use zenpie_x::json::{Value, json};
 use zenpie_x::now_unix_ms;
 
 use super::{OBSERVER_DRAIN_BUDGET, PipelineManager, Shared, lock, redact_value_in_place};
+use crate::gateway::trace::preview::PreviewPermit;
 
 const CIRCUIT_FAILURE_THRESHOLD: u32 = 5;
 const CIRCUIT_COOLDOWN_MS: u64 = 30_000;
@@ -49,6 +50,17 @@ impl ObserverMetrics {
 #[derive(Debug)]
 struct ObserverEvent {
     wire_args: Arc<[u8]>,
+    private: Option<(PreviewPermit, Arc<[u8]>)>,
+}
+
+impl ObserverEvent {
+    // A queued event may outlive a change to the recorder's privacy setting.
+    fn payload(&self) -> &[u8] {
+        match &self.private {
+            Some((permit, bytes)) if permit.active() => bytes,
+            _ => &self.wire_args,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -169,6 +181,24 @@ impl PipelineManager {
         self.obs_targets.store(Arc::new(targets));
     }
 
+    #[cfg(test)]
+    pub(crate) fn listen_for_test(&self, id: &str, event: &str) -> impl FnMut() -> Value + use<> {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut targets = self.obs_targets.load_full().as_ref().clone();
+        targets.push(ObserverTarget {
+            plugin_id: id.to_owned(),
+            events: HashSet::from([event.to_owned()]),
+            tx,
+            metrics: Arc::default(),
+        });
+        self.obs_targets.store(Arc::new(targets));
+        move || {
+            let message = rx.try_recv().expect("observer event");
+            let envelope: Value = zenpie_x::json::from_slice(message.payload()).expect("envelope");
+            envelope["payload"].clone()
+        }
+    }
+
     pub(crate) fn has_observer_for(&self, event_type: &str) -> bool {
         let targets_snap = self.obs_targets.load();
         !targets_snap.is_empty() && targets_snap.iter().any(|t| t.events.contains(event_type))
@@ -194,6 +224,17 @@ impl PipelineManager {
         payload: Value,
         extra_secrets: &[&str],
     ) {
+        self.emit_with_preview(shared, event_type, payload, extra_secrets, None);
+    }
+
+    pub(crate) fn emit_with_preview(
+        &self,
+        shared: &Shared,
+        event_type: &str,
+        payload: Value,
+        extra_secrets: &[&str],
+        permit: Option<&PreviewPermit>,
+    ) {
         let targets_snap = self.obs_targets.load();
         if targets_snap.is_empty() || !targets_snap.iter().any(|t| t.events.contains(event_type)) {
             return;
@@ -208,13 +249,47 @@ impl PipelineManager {
                 .or_insert_with(|| Value::from(now));
         }
         redact_value_in_place(&shared.keypools, extra_secrets, &mut envelope);
-        let wire_bytes = zenpie_x::json::to_vec(&json!({
-            "event-type": event_type,
-            "payload": envelope,
-        }))
-        .unwrap_or_default();
+        let encode = |payload: &Value| -> Arc<[u8]> {
+            let wire = zenpie_x::json::to_vec(&json!({
+                "event-type": event_type, "payload": payload,
+            }))
+            .unwrap_or_default();
+            Arc::from(wire)
+        };
+        // Only the selected usage recorder may receive in-memory content.
+        let private = if envelope["preview_sections"].is_array() {
+            let recorder = shared
+                .usage_plugin_cache
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .and_then(|(rev, generation, _, plugin, enabled)| {
+                    (*enabled
+                        && *rev == shared.revision.load(Ordering::Acquire)
+                        && *generation == shared.discovery_generation.load(Ordering::Acquire))
+                    .then(|| plugin.as_ref().map(|p| p.plugin_id.clone()))
+                    .flatten()
+                });
+            let private = recorder
+                .zip(permit.filter(|p| p.active()))
+                .map(|(id, permit)| (id, (permit.clone(), encode(&envelope))));
+            envelope["preview_sections"] = Value::Null;
+            private
+        } else {
+            None
+        };
         let event = Arc::new(ObserverEvent {
-            wire_args: Arc::from(wire_bytes),
+            wire_args: encode(&envelope),
+            private: None,
+        });
+        let private = private.map(|(id, payload)| {
+            (
+                id,
+                Arc::new(ObserverEvent {
+                    wire_args: Arc::clone(&event.wire_args),
+                    private: Some(payload),
+                }),
+            )
         });
 
         for target in targets_snap
@@ -247,7 +322,11 @@ impl PipelineManager {
                 ObserverCircuitState::Closed | _ => {}
             }
 
-            match target.tx.try_send(Arc::clone(&event)) {
+            let message = private
+                .as_ref()
+                .filter(|(id, _)| *id == target.plugin_id)
+                .map_or(&event, |(_, event)| event);
+            match target.tx.try_send(Arc::clone(message)) {
                 Ok(()) => {
                     target.metrics.queued.fetch_add(1, Ordering::Relaxed);
                 }
@@ -382,7 +461,7 @@ async fn deliver_one_event(
         },
     );
     let res = plugin
-        .call(&call_ctx, "observer", "on-event", ev.wire_args.to_vec())
+        .call(&call_ctx, "observer", "on-event", ev.payload().to_vec())
         .await;
     match res.and_then(|mut out| {
         unwrap_result(out.value.take().unwrap_or(Value::Null))

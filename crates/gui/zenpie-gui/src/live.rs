@@ -86,6 +86,8 @@ pub struct Live {
     router: Value,
     limits: ModelPolicyDto,
     inflight: HashMap<String, InFlightRequest>,
+    flight_order: zenpie_gui_model::state::usage_state::InFlightOrder,
+    finished_requests: std::collections::VecDeque<(String, u64)>,
     /// Short-lived completed/failed outcome per canonical agent id so terminal poses remain visible briefly.
     recent_terminal: HashMap<String, (RequestPhase, Instant)>,
     descriptors: Vec<ProviderDescriptorInfo>,
@@ -222,6 +224,12 @@ impl Live {
                 self.workspace_servers = servers;
                 if changed {
                     self.peers.clear();
+                    self.inflight.clear();
+                    self.flight_order.clear();
+                    self.finished_requests.clear();
+                    self.recent_terminal.clear();
+                    self.flow = None;
+                    self.traces.clear();
                     self.usage_summary = None;
                     self.usage_budget = None;
                     self.usage_status = None;
@@ -354,11 +362,50 @@ impl Live {
                 self.templates = meta.templates;
                 self.settle_vendors();
             }
-            Update::InFlightSnapshot(all) => {
-                self.inflight = all.into_iter().map(|r| (r.request_id.clone(), r)).collect();
+            Update::ActiveConnectionLost | Update::SseConnected(false) => {
+                self.inflight.clear();
+                self.flight_order.clear();
+                self.recent_terminal.clear();
+            }
+            Update::InFlightSnapshot {
+                requested_at,
+                mut items,
+            } => {
+                if !self
+                    .flight_order
+                    .reconcile(requested_at, &mut items, self.inflight.values())
+                {
+                    return None;
+                }
+                let mut previous = std::mem::take(&mut self.inflight);
+                for mut req in items {
+                    if req.phase.is_terminal() || self.ignore_flight(&req) {
+                        continue;
+                    }
+                    if let Some(prior) = previous.remove(&req.request_id)
+                        && prior.started_at_ms == req.started_at_ms
+                        && (prior.phase_since_ms > req.phase_since_ms
+                            || (prior.phase_since_ms == req.phase_since_ms
+                                && prior.output_tokens_est > req.output_tokens_est))
+                    {
+                        req = prior;
+                    }
+                    self.inflight.insert(req.request_id.clone(), req);
+                }
             }
             Update::RequestPhaseEvent(r) if r.phase.is_terminal() => {
+                if self.inflight.get(&r.request_id).is_some_and(|newer| {
+                    newer.started_at_ms > r.started_at_ms && r.started_at_ms > 0
+                }) {
+                    return None;
+                }
+                self.flight_order.observe(&r);
                 self.inflight.remove(&r.request_id);
+                self.finished_requests
+                    .push_back((r.request_id.clone(), r.started_at_ms));
+                if self.finished_requests.len() > 256 {
+                    self.finished_requests.pop_front();
+                }
                 if let Some(agent) = r.agent.as_deref()
                     && matches!(r.phase, RequestPhase::Completed | RequestPhase::Failed)
                 {
@@ -374,9 +421,18 @@ impl Live {
                 }
             }
             Update::RequestPhaseEvent(r) => {
+                if self.ignore_flight(&r)
+                    || self
+                        .inflight
+                        .get(&r.request_id)
+                        .is_some_and(|prev| prev.phase_since_ms > r.phase_since_ms)
+                {
+                    return None;
+                }
                 if let Some(agent) = r.agent.as_deref() {
                     self.recent_terminal.remove(&canonical_agent_id(agent));
                 }
+                self.flight_order.observe(&r);
                 self.inflight.insert(r.request_id.clone(), r);
             }
             Update::Snapshot(_, rows, _, _) => self.listed_rows(rows),
@@ -608,6 +664,14 @@ impl Live {
                     .cmp(&b.phase_since_ms)
                     .then_with(|| a.request_id.cmp(&b.request_id))
             })
+    }
+
+    fn ignore_flight(&self, r: &InFlightRequest) -> bool {
+        r.request_id.trim().is_empty()
+            || self
+                .finished_requests
+                .iter()
+                .any(|(id, start)| *start == r.started_at_ms && *id == r.request_id)
     }
 
     pub fn busy(&self) -> bool {

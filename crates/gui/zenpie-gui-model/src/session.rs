@@ -291,6 +291,13 @@ impl OtaSnapshot {
     }
 }
 
+/// Returned directly to the requesting view, never included in a UI snapshot.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct TraceInspection {
+    pub context: Option<zenpie_api::ContextBreakdownDto>,
+    pub sections: Vec<zenpie_api::ContextPreviewSectionDto>,
+}
+
 #[derive(Debug)]
 pub enum Command {
     SelectWorkspaceScope(WorkspaceTarget),
@@ -400,6 +407,12 @@ pub enum Command {
     LoadUsageTraces(UsageTracesQuery),
     LoadUsageBudget {
         tz_offset_mins: Option<i32>,
+    },
+    RefreshLive,
+    InspectTrace {
+        request_id: String,
+        image_id: Option<String>,
+        reply: tokio::sync::oneshot::Sender<TraceInspection>,
     },
     LoadTraceDetail {
         request_id: String,
@@ -703,7 +716,10 @@ pub enum Update {
     IssuedKey(IssuedKeyBanner),
     Logs(Vec<LogEntry>),
     Traces(Vec<TraceRow>),
-    InFlightSnapshot(Vec<InFlightRequest>),
+    InFlightSnapshot {
+        requested_at: std::time::Instant,
+        items: Vec<InFlightRequest>,
+    },
     RequestPhaseEvent(InFlightRequest),
     UsageStatus(UsageStatusDto),
     UsageSummary(UsageSummaryDto),

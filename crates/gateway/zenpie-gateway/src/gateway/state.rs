@@ -271,6 +271,7 @@ pub struct Shared {
     pub(crate) keypools: Arc<HostKeyPools>,
     pub(crate) peers: Arc<super::federation::PeerManager>,
     pub(crate) inflight: Arc<super::trace::InFlightRegistry>,
+    pub(crate) browser_images: Arc<super::trace::browser_images::BrowserImages>,
     pub(crate) activity: Arc<activity::GatewayActivity>,
     pub(crate) pipeline: super::pipeline::PipelineManager,
     pub(crate) usage_plugin_cache: RwLock<UsagePluginCache>,
@@ -623,6 +624,7 @@ impl Shared {
             keypools,
             peers: Arc::new(super::federation::PeerManager::default()),
             inflight: Arc::new(super::trace::InFlightRegistry::default()),
+            browser_images: Arc::default(),
             activity: Arc::new(activity::GatewayActivity::new(started)),
             pipeline: super::pipeline::PipelineManager::default(),
             usage_plugin_cache: RwLock::new(None),
@@ -1191,7 +1193,26 @@ impl ConfigEdit<'_> {
             config,
         } = self;
         let mcp_dirty = mcp_config_changed(&prev, &config);
+        // All configuration edits, including resets, must revoke old preview permits.
+        let capture_changed = prev.plugin_settings != config.plugin_settings
+            && prev
+                .plugin_settings
+                .keys()
+                .chain(config.plugin_settings.keys())
+                .any(|id| {
+                    let flag = |cfg: &GatewayConfig| {
+                        let settings = cfg.plugin_settings.get(id)?.get("default")?;
+                        settings
+                            .get("capture_prompt_preview")
+                            .or_else(|| settings.get("record_prompt_preview"))
+                            .and_then(Value::as_bool)
+                    };
+                    flag(&prev) != flag(&config)
+                });
         shared.persist_config(config)?;
+        if capture_changed {
+            shared.clear_previews();
+        }
         drop(_guard);
         if mcp_dirty {
             shared.bump_mcp_cache_epoch();

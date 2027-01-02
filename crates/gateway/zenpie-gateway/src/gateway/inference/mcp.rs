@@ -745,6 +745,7 @@ pub(super) async fn mcp(
             phase_since_ms: started_ms,
             ttft_ms: None,
             active_tool: Some(tool_name),
+            input_tokens_est: None,
             output_tokens_est: None,
             input_tokens: None,
             cache_read_tokens: None,
@@ -835,12 +836,49 @@ pub(super) async fn mcp(
                 {
                     Err(e) => rpc_err(&id, -32603, e.to_string()),
                     Ok(Some(entry)) => {
+                        let browser_action = entry
+                            .plugin_tool
+                            .as_ref()
+                            .filter(|(plugin, tool)| plugin == "tools-browser" && tool == "browser")
+                            .and_then(|_| super::telemetry::browser_action(&args))
+                            .map(str::to_owned);
+                        let browser_label = browser_action
+                            .as_ref()
+                            .map(|action| format!("browser.{action}"));
+                        let capture =
+                            crate::gateway::pipeline::usage_plugin::context_capture_flags(&s)
+                                .await
+                                .1;
+                        let mut sections = capture.then(|| {
+                            json!([super::telemetry::mcp_section(
+                                "arguments",
+                                &entry.name,
+                                &args
+                            )])
+                        });
+                        let argument_tokens_est = browser_action.as_ref().map(|_| {
+                            let bytes = sections
+                                .as_ref()
+                                .and_then(|v| v[0]["pieces"][0]["size"].as_u64())
+                                .unwrap_or_else(|| args.to_string().len() as u64);
+                            bytes.div_ceil(4)
+                        });
                         let t0 = Instant::now();
                         if let Some(ref g) = guard {
+                            if sections.is_some() || argument_tokens_est.is_some() {
+                                let estimate =
+                                    argument_tokens_est.map(|tokens| json!({"tokens":tokens}));
+                                g.publisher().inspect(
+                                    &s,
+                                    &extra_secrets,
+                                    estimate.as_ref(),
+                                    sections.as_ref(),
+                                );
+                            }
                             g.set_target(None, Some(&entry.name), s.now_ms());
                             g.update_phase(crate::gateway::trace::PhaseUpdate {
                                 phase: RequestPhase::ToolCalling,
-                                active_tool: Some(&entry.name),
+                                active_tool: Some(browser_label.as_deref().unwrap_or(&entry.name)),
                                 ttft_ms: None,
                                 output_tokens_est: None,
                                 input_tokens: None,
@@ -855,7 +893,7 @@ pub(super) async fn mcp(
                             .get("isError")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                        let tr = mcp_trace(
+                        let mut tr = mcp_trace(
                             &s,
                             &caller,
                             &fed,
@@ -864,6 +902,17 @@ pub(super) async fn mcp(
                             &result,
                             (telemetry.as_ref(), t0),
                         );
+                        // Keep usage grouped under the original tool name across all actions.
+                        if let (Some(action), Some(estimate)) =
+                            (browser_action, argument_tokens_est)
+                            && let Some(hop) = tr
+                                .hops
+                                .iter_mut()
+                                .find(|h| h.plugin.as_deref() == Some("tools-browser"))
+                        {
+                            hop.browser_call =
+                                Some(super::telemetry::browser_usage(action, estimate, &result));
+                        }
                         let source = match (&entry.peer, &entry.plugin_tool) {
                             (Some((pid, _)), _) => format!("peer:{pid}"),
                             (None, Some((plugin_id, _))) => format!("tool:{plugin_id}"),
@@ -887,6 +936,27 @@ pub(super) async fn mcp(
                             "error_summary": tr.error_summary,
                             "hops": tr.hops,
                         });
+                        let permit = guard.as_ref().map(|g| &g.preview);
+                        if let Some(Value::Array(mut pieces)) = sections.take()
+                            && permit.is_some_and(|p| p.active())
+                        {
+                            let mut output =
+                                super::telemetry::mcp_section("results", &entry.name, &result);
+                            if browser_label.is_some()
+                                && output["pieces"].as_array().is_some_and(|pieces| {
+                                    pieces.iter().any(|p| p["role"] == "image")
+                                })
+                                && crate::gateway::pipeline::usage_plugin::context_capture_flags(&s)
+                                    .await
+                                    .1
+                                && permit.is_some_and(|p| p.active())
+                            {
+                                s.browser_images
+                                    .attach(&fed.request_id, &result, &mut output);
+                            }
+                            pieces.push(output);
+                            ev["preview_sections"] = Value::Array(pieces);
+                        }
                         if let Some(tel) = telemetry.as_ref() {
                             let actual = tel.resolved_actual_model();
                             if let Some(pid) = &tel.provider_id {
@@ -925,8 +995,13 @@ pub(super) async fn mcp(
                             &mcp_ctx_for!(tool_call_provider.as_deref()),
                         );
                         invoked_tool = Some((entry.id.clone(), entry.name.clone(), tr, mcp_meta));
-                        s.pipeline
-                            .emit_event(&s, "mcp.tool_called", ev, &extra_secrets);
+                        s.pipeline.emit_with_preview(
+                            &s,
+                            "mcp.tool_called",
+                            ev,
+                            &extra_secrets,
+                            permit,
+                        );
                         rpc_ok(&id, result)
                     }
                     Ok(None) => rpc_err(&id, -32602, format!("未知工具 {target}")),
@@ -1020,6 +1095,11 @@ mod tests {
             let seen = Arc::clone(&self.seen_ctxs);
             Box::pin(async move {
                 match method.as_str() {
+                    "ui-decl#invoke-action" => Ok(zenpie_x::json::to_vec(&json!({
+                        "capability": "usage-recorder",
+                        "capture_prompt_preview": true
+                    }))
+                    .unwrap_or_default()),
                     "discover-tools" => Ok(zenpie_x::json::to_vec(&json!([
                         {
                             "name": "list_sessions",
@@ -1120,6 +1200,57 @@ mod tests {
         let recorded = seen.lock().expect("read recorded ctx");
         assert_eq!(recorded.len(), 1, "expected exactly one tools call");
         recorded[0].clone()
+    }
+
+    #[tokio::test]
+    async fn direct_mcp_preview_is_only_delivered_to_the_usage_recorder() {
+        let gw = new_test_gateway("mcp-preview", false);
+        let s = &gw.shared;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        for (slot, id) in [
+            (Slot::Tools, "tools-sessions"),
+            (Slot::Observer, "recorder"),
+        ] {
+            s.bus
+                .activate_multi(
+                    slot,
+                    id,
+                    Arc::new(RecordingToolsPlugin {
+                        seen_ctxs: Arc::clone(&seen),
+                    }),
+                )
+                .expect("register fixture");
+        }
+        let mut usage = s.pipeline.listen_for_test("recorder", "mcp.tool_called");
+        let mut other = s.pipeline.listen_for_test("other", "mcp.tool_called");
+        let key = create_api_key(
+            s,
+            ApiKeySpec {
+                label: "preview".into(),
+                agent: None,
+                models: Vec::new(),
+                allowed_zones: Vec::new(),
+                allowed_envs: Vec::new(),
+                profile: None,
+            },
+        )
+        .expect("test key");
+        call_list_sessions(s, PeerLocality::LOOPBACK, &key.secret, &[], &seen).await;
+        let payload = usage();
+        let sections = &payload["preview_sections"];
+        assert_eq!(sections[0]["item_name"], "list_sessions");
+        assert_eq!(sections[0]["pieces"][0]["text"], "{}");
+        assert_eq!(sections[1]["pieces"][0]["text"], "ok");
+        assert!(other()["preview_sections"].is_null());
+        assert!(payload["input_tokens"].is_null());
+        assert!(payload["output_tokens"].is_null());
+
+        // Revocation must also cover a completion waiting in the observer queue.
+        call_list_sessions(s, PeerLocality::LOOPBACK, &key.secret, &[], &seen).await;
+        s.clear_previews();
+        let queued = usage();
+        assert!(queued["preview_sections"].is_null());
+        assert_eq!(queued["tool"], "list_sessions");
     }
 
     #[tokio::test]

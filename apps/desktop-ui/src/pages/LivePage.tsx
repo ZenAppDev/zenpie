@@ -13,10 +13,12 @@ import {
 import { Button } from '@/components/panelui/button';
 import { Input } from '@/components/panelui/input';
 import { AgentPic, BrandLogo } from '../art';
+import { TraceInspection } from '../components/TraceInspection';
 import { Metric, Metrics } from '../components/Metrics';
 import { Notice, Pick, Seg } from '../components/shared';
 import {
   formatClock,
+  formatCount,
   formatContext,
   formatDuration,
   formatTokens,
@@ -24,6 +26,7 @@ import {
   formatUsd,
 } from '../format';
 import { useI18n } from '../i18n';
+import { browserCall, traceTarget } from '../trace-inspection';
 import type { UiInFlight, UiSnapshot, UiTraceRow } from '../types';
 
 function contextUsedTokens(trace: UiTraceRow): number {
@@ -50,75 +53,103 @@ function traceCost(trace: UiTraceRow): { usd: number; estimate: boolean } {
   return { usd: 0, estimate: false };
 }
 
-function InFlightRow({ item, compact }: { item: UiInFlight; compact: boolean }) {
+function InFlightRow({ item, compact, open, capture, onToggle }: {
+  item: UiInFlight;
+  compact: boolean;
+  open: boolean;
+  capture: boolean;
+  onToggle: () => void;
+}) {
   const { t } = useI18n();
-  const phaseLabel = item.activeTool ? t('live.inflight.callingTool', { tool: item.activeTool }) : item.phaseText;
+  const isBrowser = item.kind === 'mcp' && item.activeTool?.startsWith('browser.');
+  const input = item.inputTokens ?? item.inputTokensEst;
+  const phaseLabel = item.phase === 'tool' && item.activeTool ? t('live.inflight.callingTool', { tool: item.activeTool }) : item.phaseText;
   const cachePct =
     item.inputTokens && item.inputTokens > 0 && item.cacheReadTokens && item.cacheReadTokens > 0
       ? Math.min(100, Math.round((item.cacheReadTokens / item.inputTokens) * 100))
       : null;
   return (
-    <div
-      className={`flex flex-wrap items-center justify-between gap-3 px-3.5 ${
-        compact ? 'min-h-[52px] py-1.5' : 'min-h-[60px] py-2'
-      }`}
-    >
-      <div className="flex min-w-0 flex-1 basis-[320px] items-center gap-3">
-        <span className="grid w-8 shrink-0 place-items-center">
-          <AgentPic id={item.canonicalId} icon={item.agentIcon ?? null} w={compact ? 24 : 28} s={item.phase} stage />
-        </span>
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="truncate font-semibold">{item.agentName}</span>
-            <span
-              title={phaseLabel}
-              className={`max-w-full truncate rounded-md px-1.5 py-0.5 text-[12px] font-medium ${
-                item.phase === 'failed' ? 'bg-destructive/10 text-destructive' : 'bg-success/10 text-success'
-              }`}
-            >
-              {phaseLabel}
-            </span>
-            {item.contextWindow ? (
-              <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
-                {t('live.inflight.context', { size: formatContext(item.contextWindow) })}
+    <div>
+      <button
+        type="button"
+        data-t={`inflight:${item.requestId}`}
+        aria-expanded={open}
+        onClick={onToggle}
+        className={`flex w-full flex-wrap items-center justify-between gap-3 px-3.5 text-left hover:bg-accent/40 ${
+          compact ? 'min-h-[52px] py-1.5' : 'min-h-[60px] py-2'
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 basis-[320px] items-center gap-3">
+          <ChevronRightIcon className={`size-3.5 shrink-0 text-muted-foreground ${open ? 'rotate-90' : ''}`} />
+          <span className="grid w-8 shrink-0 place-items-center">
+            <AgentPic id={item.canonicalId} icon={item.agentIcon ?? null} w={compact ? 24 : 28} s={item.phase} stage />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="truncate font-semibold">{item.agentName}</span>
+              {item.kind === 'mcp' ? <span className="font-mono text-xs">MCP</span> : null}
+              <span
+                title={phaseLabel}
+                className={`max-w-full truncate rounded-md px-1.5 py-0.5 text-[12px] font-medium ${
+                  item.phase === 'routing' ? 'bg-muted text-muted-foreground'
+                    : item.phase === 'thinking' ? 'bg-warning/10 text-warning'
+                      : item.phase === 'tool' ? 'bg-info/10 text-info' : 'bg-success/10 text-success'
+                }`}
+              >
+                {phaseLabel}
               </span>
-            ) : null}
-          </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12.5px] text-muted-foreground">
-            {item.model ? <span className="truncate font-mono text-[12px] text-foreground/85" title={item.model}>{item.model}</span> : null}
-            {item.provider ? <span className="truncate">{item.provider}</span> : null}
-            {item.inputTokens ? (
-              <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
-                {t('live.inflight.input', { tokens: formatTokens(item.inputTokens) })}
-                {cachePct != null ? ` · ${t('live.inflight.cache', { pct: cachePct })}` : ''}
-              </span>
-            ) : null}
+              {item.contextWindow ? (
+                <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
+                  {t('live.inflight.context', { size: formatContext(item.contextWindow) })}
+                </span>
+              ) : null}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12.5px] text-muted-foreground">
+              {item.model && !isBrowser ? <span className="truncate font-mono text-[12px] text-foreground/85" title={item.model}>{item.model}</span> : null}
+              {item.provider ? <span className="truncate">{item.provider}</span> : null}
+              {input != null ? (
+                <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
+                  {isBrowser ? t('live.browser.liveArgs', { tokens: formatTokens(input) }) : t('live.inflight.input', { tokens: `${item.inputTokens == null ? '≈ ' : ''}${formatTokens(input)}` })}
+                  {cachePct != null ? ` · ${t('live.inflight.cache', { pct: cachePct })}` : ''}
+                </span>
+              ) : null}
+            </div>
           </div>
         </div>
-      </div>
 
-      <div className="grid shrink-0 grid-cols-[72px_90px_62px_56px] gap-x-4 text-right tabular-nums">
-        <div>
-          <div className="text-[12px] text-muted-foreground">{t('live.metric.ttft')}</div>
-          <div className="text-[13px] font-medium text-foreground">
-            {item.ttftMs != null ? formatDuration(item.ttftMs) : t('live.inflight.waiting')}
+        <div className={isBrowser ? 'text-right tabular-nums' : 'grid shrink-0 grid-cols-[72px_90px_62px_56px] gap-x-4 text-right tabular-nums'}>
+          {!isBrowser ? (
+            <>
+              <div>
+                <div className="text-[12px] text-muted-foreground">{t('live.metric.ttft')}</div>
+                <div className="text-[13px] font-medium text-foreground">
+                  {item.ttftMs != null ? formatDuration(item.ttftMs) : t('live.inflight.waiting')}
+                </div>
+              </div>
+              <div>
+                <div className="text-[12px] text-muted-foreground">{t('live.metric.speed')}</div>
+                <div className="text-[13px] font-medium text-foreground">{formatTps(item.liveTps)}</div>
+              </div>
+              <div>
+                <div className="text-[12px] text-muted-foreground">{t('live.inflight.output')}</div>
+                <div className="text-[13px] font-medium text-foreground">
+                  {item.outputTokensEst != null ? `≈ ${formatTokens(item.outputTokensEst)}` : '—'}
+                </div>
+              </div>
+            </>
+          ) : null}
+          <div>
+            <div className="text-[12px] text-muted-foreground">{t('live.inflight.elapsed')}</div>
+            <div className="text-[13px] font-semibold text-foreground">{item.elapsedSecs}s</div>
           </div>
         </div>
-        <div>
-          <div className="text-[12px] text-muted-foreground">{t('live.metric.speed')}</div>
-          <div className="text-[13px] font-medium text-foreground">{formatTps(item.liveTps)}</div>
+      </button>
+      {open ? (
+        <div className="px-4 pb-3">
+          <div className="selectable mb-2 break-all font-mono text-xs text-muted-foreground">{item.requestId}</div>
+          <TraceInspection key={String(capture)} requestId={item.requestId} live capture={capture} />
         </div>
-        <div>
-          <div className="text-[12px] text-muted-foreground">{t('live.inflight.output')}</div>
-          <div className="text-[13px] font-medium text-foreground">
-            {item.outputTokensEst != null ? `~${formatTokens(item.outputTokensEst)}` : '—'}
-          </div>
-        </div>
-        <div>
-          <div className="text-[12px] text-muted-foreground">{t('live.inflight.elapsed')}</div>
-          <div className="text-[13px] font-semibold text-foreground">{item.elapsedSecs}s</div>
-        </div>
-      </div>
+      ) : null}
     </div>
   );
 }
@@ -129,15 +160,21 @@ const TRACE_COLS =
 function TraceItem({
   trace,
   marks,
+  capture,
   open,
   onToggle,
 }: {
   trace: UiTraceRow;
+  capture: boolean;
   marks: Record<string, string>;
   open: boolean;
   onToggle: () => void;
 }) {
   const { locale, t, plural } = useI18n();
+  const tokenCount = (n: number | null) => n == null ? '—' : formatCount(n, locale);
+  const target = traceTarget(trace);
+  const hasUsage = trace.inputTokens != null || trace.outputTokens != null;
+  const call = !hasUsage && browserCall(trace);
   const failed = trace.status >= 400 || Boolean(trace.errorSummary);
   const rerouted = trace.hopsCount > 1;
   const cachePct = cacheRatePct(trace);
@@ -190,8 +227,8 @@ function TraceItem({
             <AgentPic id={trace.canonicalId} icon={trace.agentIcon ?? null} w={18} s={failed ? 'failed' : 'idle'} />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate font-mono text-[13px] font-medium text-foreground" title={trace.model}>
-              {trace.model || t('live.trace.unspecifiedModel')}
+            <span className="block truncate font-mono text-[13px] font-medium text-foreground" title={target}>
+              {trace.kind === 'mcp' ? 'MCP / ' : ''}{target || t('live.trace.unspecifiedModel')}
             </span>
             <span className="mt-0.5 flex items-center gap-1.5 text-[12px] text-muted-foreground">
               <span className="shrink-0">{trace.agent}</span>
@@ -214,30 +251,40 @@ function TraceItem({
           </span>
         </span>
 
-        <span className="min-w-0 tabular-nums">
-          <span className="flex items-center gap-2.5 text-[13px] text-foreground">
-            <span>{t('live.trace.input', { tokens: formatTokens(ctxUsed > 0 ? ctxUsed : trace.inputTokens) })}</span>
-            <span className="text-muted-foreground">
-              {t('live.trace.output', { tokens: formatTokens(trace.outputTokens) })}
+        {call ? (
+          <span className="min-w-0 tabular-nums" title={t('live.content.estimate')} data-t="browser-tokens">
+            <span className="block truncate text-[13px]">{t('live.browser.arguments')} ≈ {formatTokens(call.argument_tokens_est)}</span>
+            <span className="mt-0.5 block truncate text-[12px] text-muted-foreground">
+              {t('live.browser.result')} {call.result_tokens_est != null ? '≈ ' + formatTokens(call.result_tokens_est) : !call.image_count ? '—' : ''}
+              {call.image_count ? (call.result_tokens_est != null ? ' · ' : '') + t('live.browser.image') + ' ×' + call.image_count : null}
             </span>
           </span>
-          <span className="mt-0.5 flex items-center gap-2.5 text-[12px] text-muted-foreground">
-            {cachePct != null ? (
-              <span className="text-foreground/75">{t('live.trace.cache', { pct: cachePct })}</span>
-            ) : null}
-            {ctxPct != null && trace.contextWindow ? (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-1 w-10 overflow-hidden rounded-[1px] bg-foreground/12">
-                  <span
-                    className={`block h-full ${ctxPct >= 80 ? 'bg-warning' : 'bg-foreground/65'}`}
-                    style={{ width: `${Math.max(4, ctxPct)}%` }}
-                  />
-                </span>
-                <span>{ctxPct}%</span>
+        ) : (
+          <span className="min-w-0 tabular-nums">
+            <span className="flex items-center gap-2.5 text-[13px] text-foreground">
+              <span>{t('live.trace.input', { tokens: ctxUsed || trace.inputTokens != null ? formatTokens(ctxUsed) : '—' })}</span>
+              <span className="text-muted-foreground">
+                {t('live.trace.output', { tokens: trace.outputTokens == null ? '—' : formatTokens(trace.outputTokens) })}
               </span>
-            ) : null}
+            </span>
+            <span className="mt-0.5 flex items-center gap-2.5 text-[12px] text-muted-foreground">
+              {cachePct != null ? (
+                <span className="text-foreground/75">{t('live.trace.cache', { pct: cachePct })}</span>
+              ) : null}
+              {ctxPct != null && trace.contextWindow ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-1 w-10 overflow-hidden rounded-[1px] bg-foreground/12">
+                    <span
+                      className={`block h-full ${ctxPct >= 80 ? 'bg-warning' : 'bg-foreground/65'}`}
+                      style={{ width: `${Math.max(4, ctxPct)}%` }}
+                    />
+                  </span>
+                  <span>{ctxPct}%</span>
+                </span>
+              ) : null}
+            </span>
           </span>
-        </span>
+        )}
 
         <span className="min-w-0 tabular-nums">
           <span className={`block text-[13px] font-medium ${failed ? 'text-destructive' : 'text-foreground'}`}>
@@ -248,7 +295,7 @@ function TraceItem({
               ? t('live.trace.ttftValue', { duration: formatDuration(trace.ttftMs) })
               : failed
                 ? t('live.trace.failed')
-                : '—'}
+                : call ? null : '—'}
           </span>
         </span>
 
@@ -266,83 +313,133 @@ function TraceItem({
       </button>
 
       {open ? (
-        <div className="async-reveal space-y-3 border-t bg-muted/35 px-4 py-3 text-[12.5px]">
+        <div className="space-y-3 border-t bg-muted/35 px-4 py-3 text-[12.5px]">
           {trace.errorSummary ? <Notice tone="danger">{trace.errorSummary}</Notice> : null}
 
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 md:divide-x">
-            <div className="min-w-0 first:pr-5">
-              <div className="flex items-center justify-between text-[12px] font-semibold">
-                <span>{t('live.detail.tokensAndContext')}</span>
-                {trace.contextWindow ? (
-                  <span className="font-mono tabular-nums">
-                    {formatTokens(ctxUsed)} / {formatContext(trace.contextWindow)}
-                    {ctxPct != null ? t('live.detail.pctParen', { pct: ctxPct }) : ''}
-                  </span>
-                ) : null}
-              </div>
-
-              {trace.contextWindow && ctxUsed > 0 ? (
-                <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-[2px] bg-foreground/10">
-                  {trace.cacheReadTokens ? (
-                    <span
-                      className="h-full bg-foreground/85"
-                      title={t('live.detail.cacheReadTitle', { tokens: formatTokens(trace.cacheReadTokens) })}
-                      style={{
-                        width: `${Math.min(100, (trace.cacheReadTokens / trace.contextWindow) * 100)}%`,
-                      }}
-                    />
-                  ) : null}
-                  {nonCachedInput > 0 ? (
-                    <span
-                      className="h-full bg-foreground/40"
-                      title={t('live.detail.freshInputTitle', { tokens: formatTokens(freshInput) })}
-                      style={{
-                        width: `${Math.min(100, (nonCachedInput / trace.contextWindow) * 100)}%`,
-                      }}
-                    />
-                  ) : null}
-                </div>
-              ) : null}
-
-              <dl className="mt-2.5 divide-y text-[12px] tabular-nums">
-                <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">{t('live.detail.freshInput')}</dt>
-                  <dd className="font-mono">{formatTokens(freshInput)}</dd>
-                </div>
-                <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">{t('live.detail.cacheReadWrite')}</dt>
-                  <dd className="font-mono">
-                    {formatTokens(trace.cacheReadTokens)} / {formatTokens(trace.cacheWriteTokens)}
-                    {cachePct != null ? t('live.detail.pctParen', { pct: cachePct }) : ''}
-                  </dd>
-                </div>
-                <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">{t('live.detail.output')}</dt>
-                  <dd className="flex items-center gap-2 font-mono">
-                    <span>{formatTokens(trace.outputTokens)}</span>
-                    {trace.reasoningTokens ? (
-                      <span className="text-muted-foreground">
-                        {t('live.detail.reasoning', { tokens: formatTokens(trace.reasoningTokens) })}
-                      </span>
-                    ) : null}
-                  </dd>
-                </div>
-                <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">{t('live.detail.cost')}</dt>
-                  <dd className="flex items-center gap-2 font-mono">
-                    <span title={cost.estimate ? t('live.cost.listEstimate') : undefined}>{costText}</span>
-                    {cost.estimate ? (
-                      <span className="font-sans text-muted-foreground">{t('live.cost.listEstimate')}</span>
-                    ) : null}
-                    {trace.cacheSavedUsd > 0 ? (
-                      <span className="text-success">
-                        {t('live.detail.saved', { amount: formatUsd(trace.cacheSavedUsd) })}
-                      </span>
-                    ) : null}
-                  </dd>
-                </div>
-              </dl>
+          {!call && trace.toolCalls.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[12px] text-muted-foreground">{t('live.detail.toolCalls')}</span>
+              {trace.toolCalls.map(({ name, count, kind }, i) => (
+                <span
+                  key={`${name}-${i}`}
+                  className="rounded-md border bg-background px-2 py-0.5 font-mono text-[12px] text-foreground"
+                >
+                  {kind && kind !== 'function' ? `${kind} / ` : ''}{name}{count > 1 ? ` ×${count}` : ''}
+                </span>
+              ))}
             </div>
+          ) : null}
+          <TraceInspection key={String(capture)} requestId={trace.requestId} live={false} capture={capture} />
+          <div className="grid grid-cols-1 gap-5 border-t pt-3 md:grid-cols-2 md:divide-x">
+            {call ? (
+              <div className="min-w-0 text-[12px] first:pr-5">
+                <div className="flex justify-between font-semibold">
+                  <span>{t('live.browser.textTokens')}</span>
+                  <span className="font-mono">≈ {tokenCount(call.argument_tokens_est + (call.result_tokens_est ?? 0))}</span>
+                </div>
+                <dl className="mt-2 divide-y tabular-nums">
+                  <div className="flex justify-between py-1">
+                    <dt className="text-muted-foreground">{t('live.content.arguments')}</dt>
+                    <dd className="font-mono">≈ {tokenCount(call.argument_tokens_est)}</dd>
+                  </div>
+                  {call.result_tokens_est != null ? (
+                    <div className="flex justify-between py-1">
+                      <dt className="text-muted-foreground">{t('live.browser.resultText')}</dt>
+                      <dd className="font-mono">≈ {tokenCount(call.result_tokens_est)}</dd>
+                    </div>
+                  ) : null}
+                  {call.image_count ? (
+                    <div className="flex justify-between py-1">
+                      <dt className="text-muted-foreground">{t('live.browser.excluded')}</dt>
+                      <dd className="font-mono">×{call.image_count}</dd>
+                    </div>
+                  ) : null}
+                </dl>
+              </div>
+            ) : (
+              <div className="min-w-0 first:pr-5">
+                <div className="flex items-center justify-between text-[12px] font-semibold">
+                  <span>{t('live.detail.tokensAndContext')}</span>
+                  {trace.contextWindow ? (
+                    <span className="font-mono tabular-nums">
+                      {formatTokens(ctxUsed)} / {formatContext(trace.contextWindow)}
+                      {ctxPct != null ? t('live.detail.pctParen', { pct: ctxPct }) : ''}
+                    </span>
+                  ) : null}
+                </div>
+
+                {trace.contextWindow && ctxUsed > 0 ? (
+                  <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-[2px] bg-foreground/10">
+                    {trace.cacheReadTokens ? (
+                      <span
+                        className="h-full bg-foreground/85"
+                        title={t('live.detail.cacheReadTitle', { tokens: formatTokens(trace.cacheReadTokens) })}
+                        style={{
+                          width: `${Math.min(100, (trace.cacheReadTokens / trace.contextWindow) * 100)}%`,
+                        }}
+                      />
+                    ) : null}
+                    {nonCachedInput > 0 ? (
+                      <span
+                        className="h-full bg-foreground/40"
+                        title={t('live.detail.freshInputTitle', { tokens: formatTokens(freshInput) })}
+                        style={{
+                          width: `${Math.min(100, (nonCachedInput / trace.contextWindow) * 100)}%`,
+                        }}
+                      />
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <dl className="mt-2.5 divide-y text-[12px] tabular-nums">
+                  {hasUsage ? (
+                    <div className="flex justify-between py-1 font-medium">
+                      <dt>{t('live.content.total')}</dt>
+                      <dd className="font-mono">{trace.inputTokens != null && trace.outputTokens != null
+                        ? formatCount(ctxUsed + trace.outputTokens, locale) : '—'}</dd>
+                    </div>
+                  ) : (
+                    <div className="py-1 text-muted-foreground">{t('live.content.unreported')}</div>
+                  )}
+                  <div className="flex justify-between py-1">
+                    <dt className="text-muted-foreground">{t('live.detail.freshInput')}</dt>
+                    <dd className="font-mono">{tokenCount(trace.inputTokens == null ? null : freshInput)}</dd>
+                  </div>
+                  <div className="flex justify-between py-1">
+                    <dt className="text-muted-foreground">{t('live.detail.cacheReadWrite')}</dt>
+                    <dd className="font-mono">
+                      {tokenCount(trace.cacheReadTokens)} / {tokenCount(trace.cacheWriteTokens)}
+                      {cachePct != null ? t('live.detail.pctParen', { pct: cachePct }) : ''}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-1">
+                    <dt className="text-muted-foreground">{t('live.detail.output')}</dt>
+                    <dd className="flex items-center gap-2 font-mono">
+                      <span>{tokenCount(trace.outputTokens)}</span>
+                      {trace.reasoningTokens ? (
+                        <span className="text-muted-foreground">
+                          {t('live.detail.reasoning', { tokens: formatCount(trace.reasoningTokens, locale) })}
+                        </span>
+                      ) : null}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-1">
+                    <dt className="text-muted-foreground">{t('live.detail.cost')}</dt>
+                    <dd className="flex items-center gap-2 font-mono">
+                      <span title={cost.estimate ? t('live.cost.listEstimate') : undefined}>{costText}</span>
+                      {cost.estimate ? (
+                        <span className="font-sans text-muted-foreground">{t('live.cost.listEstimate')}</span>
+                      ) : null}
+                      {trace.cacheSavedUsd > 0 ? (
+                        <span className="text-success">
+                          {t('live.detail.saved', { amount: formatUsd(trace.cacheSavedUsd) })}
+                        </span>
+                      ) : null}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            )}
 
             <div className="min-w-0 first:pr-5">
               <div className="flex items-center justify-between text-[12px] font-semibold">
@@ -350,14 +447,16 @@ function TraceItem({
                 {trace.stopReason ? <span className="font-mono">{trace.stopReason}</span> : null}
               </div>
               <dl className="mt-2 divide-y text-[12px] tabular-nums">
+                {!call ? (
+                  <div className="flex justify-between py-1">
+                    <dt className="text-muted-foreground">{t('live.detail.speed')}</dt>
+                    <dd className="font-mono font-medium">{formatTps(trace.tps)}</dd>
+                  </div>
+                ) : null}
                 <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">{t('live.detail.speed')}</dt>
-                  <dd className="font-mono font-medium">{formatTps(trace.tps)}</dd>
-                </div>
-                <div className="flex justify-between py-1">
-                  <dt className="text-muted-foreground">{t('live.detail.ttftTotal')}</dt>
+                  <dt className="text-muted-foreground">{call ? t('live.inflight.elapsed') : t('live.detail.ttftTotal')}</dt>
                   <dd className="font-mono">
-                    {trace.ttftMs != null ? formatDuration(trace.ttftMs) : '—'} / {formatDuration(trace.totalMs)}
+                    {call ? '' : (trace.ttftMs != null ? formatDuration(trace.ttftMs) : '—') + ' / '}{formatDuration(trace.totalMs)}
                   </dd>
                 </div>
                 <div className="flex justify-between py-1">
@@ -403,19 +502,6 @@ function TraceItem({
             </div>
           </div>
 
-          {trace.toolCalls.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[12px] text-muted-foreground">{t('live.detail.toolCalls')}</span>
-              {trace.toolCalls.map((name, i) => (
-                <span
-                  key={`${name}-${i}`}
-                  className="rounded-md border bg-background px-2 py-0.5 font-mono text-[12px] text-foreground"
-                >
-                  {name}
-                </span>
-              ))}
-            </div>
-          ) : null}
         </div>
       ) : null}
     </div>
@@ -448,7 +534,11 @@ export function LivePage({
     onRefresh();
   }, [onRefresh]);
 
+  const capture = snapshot.usageStatus?.capturePromptPreview ?? false;
   const flow = snapshot.flow;
+  const speed = snapshot.inflight.length
+    ? snapshot.inflight.reduce((total, request) => total + (request.liveTps ?? 0), 0)
+    : flow?.tokPerSec ?? 0;
   const failedCount = snapshot.traces.filter((t) => t.status >= 400 || Boolean(t.errorSummary)).length;
   const recentFailedCount = useMemo(() => {
     const latestMs = snapshot.traces.reduce((max, t) => Math.max(max, t.startedAtMs), 0);
@@ -476,7 +566,7 @@ export function LivePage({
       if (activeFilter === 'rerouted' && t.hopsCount <= 1) return false;
       if (activeAgent !== 'all' && t.agent !== activeAgent) return false;
       if (q) {
-        const hay = `${t.model} ${t.provider} ${t.agent} ${t.routeName ?? ''} ${t.requestId}`.toLowerCase();
+        const hay = `${traceTarget(t)} ${t.provider} ${t.agent} ${t.routeName ?? ''} ${t.requestId} ${t.kind} ${t.toolCalls.map((c) => c.name).join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -519,7 +609,7 @@ export function LivePage({
         <Metric
           icon={GaugeIcon}
           label={t('live.kpi.speed')}
-          value={flow && flow.tokPerSec > 0 ? `${flow.tokPerSec.toFixed(1)} tok/s` : '—'}
+          value={speed > 0 ? formatTps(speed) : '—'}
         />
         <Metric
           icon={TimerIcon}
@@ -569,7 +659,14 @@ export function LivePage({
           <div data-t="live-inflight" className="overflow-hidden rounded-lg bg-muted/45">
             <div className="divide-y">
               {shownInFlight.map((item) => (
-                <InFlightRow key={item.requestId} item={item} compact={compactInFlight} />
+                <InFlightRow
+                  key={item.requestId}
+                  item={item}
+                  compact={compactInFlight}
+                  capture={capture}
+                  open={expandedId === item.requestId}
+                  onToggle={() => setExpandedId((cur) => cur === item.requestId ? null : item.requestId)}
+                />
               ))}
             </div>
             {snapshot.inflight.length > INFLIGHT_LIMIT ? (
@@ -673,6 +770,7 @@ export function LivePage({
                   <TraceItem
                     key={tr.requestId}
                     trace={tr}
+                    capture={capture}
                     marks={snapshot.marks}
                     open={expandedId === tr.requestId}
                     onToggle={() => setExpandedId((cur) => (cur === tr.requestId ? null : tr.requestId))}

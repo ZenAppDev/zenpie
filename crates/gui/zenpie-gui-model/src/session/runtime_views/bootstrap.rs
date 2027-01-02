@@ -21,6 +21,7 @@ fn apply_bootstrap_sync(
     dto: WorkspaceBootstrapDto,
     tx: &UnboundedSender<Update>,
     request: u64,
+    requested_at: std::time::Instant,
 ) -> (u64, String, bool, HashSet<String>, BootstrapMetaTargets) {
     let revision = dto.status.revision;
     let version = dto.status.version.clone();
@@ -46,7 +47,10 @@ fn apply_bootstrap_sync(
             ota,
         )));
     }
-    let _ = tx.send(Update::InFlightSnapshot(dto.inflight));
+    let _ = tx.send(Update::InFlightSnapshot {
+        requested_at,
+        items: dto.inflight,
+    });
     let inference_url = crate::federation::normalize_http_url(&dto.status.inference_addr);
     let _ = tx.send(Update::Overview(build_live_overview(
         dto.status,
@@ -244,9 +248,10 @@ pub(crate) async fn apply_bootstrap_dto(
     dto: WorkspaceBootstrapDto,
     tx: &UnboundedSender<Update>,
     request: u64,
+    requested_at: std::time::Instant,
 ) -> (u64, String, bool, HashSet<String>) {
     let (revision, version, safe_mode, active_ids, targets) =
-        apply_bootstrap_sync(dto, tx, request);
+        apply_bootstrap_sync(dto, tx, request, requested_at);
     fetch_bootstrap_curated_meta(admin, targets, tx).await;
     (revision, version, safe_mode, active_ids)
 }
@@ -255,6 +260,7 @@ pub(crate) fn apply_monitor_dto(
     dto: WorkspaceMonitorDto,
     tx: &UnboundedSender<Update>,
     request: u64,
+    requested_at: std::time::Instant,
 ) -> HashSet<String> {
     let active_ids: HashSet<String> = dto
         .inflight
@@ -284,7 +290,10 @@ pub(crate) fn apply_monitor_dto(
     )));
     let _ = tx.send(Update::KeyPools(dto.keypools));
     let _ = tx.send(Update::Logs(dto.logs));
-    let _ = tx.send(Update::InFlightSnapshot(dto.inflight));
+    let _ = tx.send(Update::InFlightSnapshot {
+        requested_at,
+        items: dto.inflight,
+    });
     if super::active_usage_traces_query().is_none() {
         let traces = dto
             .traces

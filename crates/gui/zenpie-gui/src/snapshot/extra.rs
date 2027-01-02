@@ -25,6 +25,7 @@ use super::{now_unix_ms, phase_str};
 #[serde(rename_all = "camelCase")]
 pub struct UiInFlight {
     pub request_id: String,
+    pub kind: String,
     pub agent_id: String,
     pub agent_name: String,
     pub canonical_id: String,
@@ -37,6 +38,7 @@ pub struct UiInFlight {
     pub elapsed_secs: u64,
     pub ttft_ms: Option<u64>,
     pub output_tokens_est: Option<u64>,
+    pub input_tokens_est: Option<u64>,
     pub input_tokens: Option<u64>,
     pub cache_read_tokens: Option<u64>,
     pub live_tps: Option<f64>,
@@ -54,6 +56,8 @@ pub struct UiFlow {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiTraceHop {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_call: Option<zenpie_api::BrowserCall>,
     pub provider: String,
     pub model: Option<String>,
     pub status: Option<u16>,
@@ -66,6 +70,7 @@ pub struct UiTraceHop {
 #[serde(rename_all = "camelCase")]
 pub struct UiTraceRow {
     pub request_id: String,
+    pub kind: String,
     pub started_at_ms: u64,
     pub agent: String,
     pub canonical_id: String,
@@ -91,7 +96,7 @@ pub struct UiTraceRow {
     pub stop_reason: Option<String>,
     pub error_summary: Option<String>,
     pub chain: String,
-    pub tool_calls: Vec<String>,
+    pub tool_calls: Vec<zenpie_api::TraceToolCall>,
     pub hops_count: usize,
     pub hops: Vec<UiTraceHop>,
 }
@@ -102,6 +107,7 @@ pub struct UiUsageStatus {
     pub available: bool,
     pub reason: Option<String>,
     pub plugin_id: Option<String>,
+    pub capture_prompt_preview: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -458,6 +464,8 @@ pub fn project_inflight_with_locale(
             let agent_icon = live.agent_icon(&agent_id).map(Into::into);
             UiInFlight {
                 request_id: r.request_id.clone(),
+                kind: r.kind.clone(),
+                input_tokens_est: r.input_tokens_est,
                 agent_id,
                 agent_name: agent_row
                     .map(|a| a.name.clone())
@@ -521,6 +529,7 @@ fn project_trace_row(live: &Live, ctx_index: &ContextWindowIndex<'_>, t: &TraceR
         .hops
         .iter()
         .map(|h| UiTraceHop {
+            browser_call: h.browser_call.clone(),
             provider: h
                 .provider
                 .clone()
@@ -541,6 +550,7 @@ fn project_trace_row(live: &Live, ctx_index: &ContextWindowIndex<'_>, t: &TraceR
         .map(Into::into);
     UiTraceRow {
         request_id: t.request_id.clone(),
+        kind: t.kind.clone(),
         started_at_ms: t.started_at_ms,
         agent: t.agent.clone(),
         canonical_id,
@@ -566,7 +576,22 @@ fn project_trace_row(live: &Live, ctx_index: &ContextWindowIndex<'_>, t: &TraceR
         stop_reason: t.stop_reason.clone(),
         error_summary: t.error_summary.clone(),
         chain: t.chain.clone(),
-        tool_calls: t.tool_calls.iter().map(|c| c.name.clone()).collect(),
+        tool_calls: if t.kind == "mcp"
+            && t.tool_calls.is_empty()
+            && !matches!(t.target.as_str(), "" | "—")
+        {
+            vec![zenpie_api::TraceToolCall {
+                name: t
+                    .target
+                    .strip_prefix("tool:")
+                    .unwrap_or(&t.target)
+                    .to_owned(),
+                kind: "mcp".to_owned(),
+                count: 1,
+            }]
+        } else {
+            t.tool_calls.clone()
+        },
         hops_count: hops.len(),
         hops,
     }
@@ -578,6 +603,7 @@ pub fn project_usage_status(live: &Live) -> Option<UiUsageStatus> {
         available: s.available,
         reason: s.reason.clone(),
         plugin_id: s.plugin_id.clone().or_else(|| live.observer_plugin_id()),
+        capture_prompt_preview: s.capture_prompt_preview,
     })
 }
 

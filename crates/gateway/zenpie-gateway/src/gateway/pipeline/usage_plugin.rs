@@ -212,6 +212,7 @@ async fn resolve_cached_usage_plugin_with_candidates(
 ) -> (Option<UsagePlugin>, bool) {
     use std::sync::atomic::Ordering;
     if candidates.is_empty() {
+        s.browser_images.clear();
         return (None, false);
     }
     let rev = s.revision.load(Ordering::Acquire);
@@ -283,6 +284,9 @@ async fn resolve_cached_usage_plugin_with_candidates(
             .and_then(Value::as_bool)
             .unwrap_or(plugin.capture_prompt_preview)
     });
+    if !capture {
+        s.browser_images.clear();
+    }
     if s.revision.load(Ordering::Acquire) == rev
         && s.discovery_generation.load(Ordering::Acquire) == gen_id
     {
@@ -299,11 +303,7 @@ pub(crate) async fn discover_usage_plugin(s: &Shared) -> Option<UsagePlugin> {
 }
 
 pub(crate) async fn context_capture_flags(s: &Shared) -> (bool, bool) {
-    let candidates = observer_candidates(s);
-    if candidates.is_empty() {
-        return (false, false);
-    }
-    let (found, capture) = resolve_cached_usage_plugin_with_candidates(s, candidates).await;
+    let (found, capture) = resolve_cached_usage_plugin(s).await;
     (found.is_some(), capture)
 }
 
@@ -415,6 +415,10 @@ pub(crate) async fn usage_list_request_traces(
 }
 
 pub(crate) async fn usage_trace_detail(s: &Shared, request_id: &str) -> Value {
+    let capture = context_capture_flags(s).await.1;
+    if let Some(detail) = s.inflight.live_detail(request_id) {
+        return detail.summary(request_id, capture);
+    }
     proxy_action(
         s,
         "usage-get-trace-detail",
@@ -431,7 +435,29 @@ pub(crate) async fn usage_trace_preview(
     item_name: Option<&str>,
     tag: Option<&str>,
 ) -> Value {
-    proxy_action(
+    let permit = s.inflight.preview_permit();
+    if !context_capture_flags(s).await.1 || !permit.active() {
+        return json!({"available":false,"reason":"hidden","pieces":[]});
+    }
+    if kind == Some("browser_image") {
+        let Some(key) =
+            item_name.filter(|k| k.len() == 32 && k.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            return json!({"available":false,"reason":"invalid_image"});
+        };
+        let preview = proxy_action(
+            s,
+            "usage-get-prompt-text",
+            json!({"request_id":request_id, "kind":"results"}),
+            QUERY_BUDGET,
+        )
+        .await;
+        return s.browser_images.reply(request_id, key, &preview);
+    }
+    if let Some(detail) = s.inflight.live_detail(request_id) {
+        return detail.preview(request_id, kind, item_name, tag);
+    }
+    let preview = proxy_action(
         s,
         "usage-get-prompt-text",
         json!({
@@ -442,7 +468,12 @@ pub(crate) async fn usage_trace_preview(
         }),
         QUERY_BUDGET,
     )
-    .await
+    .await;
+    if permit.active() {
+        preview
+    } else {
+        json!({"available":false,"reason":"hidden","pieces":[]})
+    }
 }
 
 pub(crate) async fn usage_flow_metrics(
@@ -467,7 +498,9 @@ pub(crate) async fn usage_flow_metrics(
 }
 
 pub(crate) async fn usage_clear(s: &Shared) -> Value {
-    proxy_action(s, "usage-clear", json!({}), MUTATE_BUDGET).await
+    let result = proxy_action(s, "usage-clear", json!({}), MUTATE_BUDGET).await;
+    s.clear_previews();
+    result
 }
 
 #[cfg(test)]

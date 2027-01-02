@@ -736,6 +736,7 @@ pub async fn run(
     }
 
     let mut active_inflight_ids: HashSet<String> = HashSet::new();
+    let mut monitor_due = None;
 
     loop {
         let local_intentionally_stopped = rt.active_workspace.is_local() && rt.local_daemon_stopped;
@@ -928,13 +929,41 @@ pub async fn run(
                 rt.remote_health.entry(id).or_insert(entry);
                 rt.emit_workspace_state(tx);
             }
+            _ = sleep_until_opt(monitor_due), if monitor_due.is_some() && rt.pending_monitor_task.is_none() => {
+                monitor_due = None;
+                if let Some(admin) = rt.active_admin().cloned() {
+                    let now = Instant::now();
+                    rt.last_monitor_at = Some(now);
+                    let ws_gen = rt.current_gen();
+                    let is_local = rt.active_workspace.is_local();
+                    let trace_nodes = rt.trace_nodes_slice().to_vec();
+                    let (tx_c, bg_tx, q_in, q_last, wgen) = (
+                        tx.clone(),
+                        rt.bg_tx.clone(),
+                        Arc::clone(&rt.quota_in_flight),
+                        Arc::clone(&rt.last_quota_fetch),
+                        Arc::clone(&rt.workspace_gen),
+                    );
+                    rt.pending_monitor_task = Some(tokio::spawn(async move {
+                        let ids = push_monitor_views(&admin, &trace_nodes, &tx_c).await;
+                        if wgen.load(Ordering::Acquire) == ws_gen {
+                            spawn_quota_refresh(admin, tx_c, q_in, q_last, (wgen, ws_gen), false, false, is_local);
+                            let _ = bg_tx.send(BgWorkerMsg::MonitorFinished { ws_gen, active_inflight: ids });
+                        }
+                    }));
+                }
+            }
             req = commands.recv() => {
                 let Some(cmd) = req else { break };
+                if matches!(cmd, Command::RefreshLive) {
+                    monitor_due = Some(Instant::now());
+                    continue;
+                }
                 let prev_workspace = rt.active_workspace.clone();
                 if Box::pin(dispatch_command(&mut rt, cmd, tx)).await == CommandFlow::Break {
                     break;
                 }
-                if rt.active_workspace != prev_workspace { active_inflight_ids.clear(); }
+                if rt.active_workspace != prev_workspace { active_inflight_ids.clear(); monitor_due = None; }
             }
             ev = async {
                 match rt.stream.as_mut() {
@@ -947,6 +976,9 @@ pub async fn run(
                         if let Ok(flight) = zenpie_x::json::from_value::<zenpie_api::InFlightRequest>(e.data) {
                             if flight.phase.is_terminal() {
                                 active_inflight_ids.remove(&flight.request_id);
+                                // The phase event precedes the async observer ledger write.
+                                let next = rt.last_monitor_at.map_or_else(Instant::now, |t| t + Duration::from_millis(1500));
+                                monitor_due.get_or_insert(next.max(Instant::now() + Duration::from_millis(350)));
                             } else if !flight.request_id.trim().is_empty() {
                                 active_inflight_ids.insert(flight.request_id.clone());
                             }
@@ -954,31 +986,9 @@ pub async fn run(
                         }
                     }
                     SseAction::Monitor => {
-                        let now = Instant::now();
-                        let throttled = rt.last_monitor_at.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(1500));
-                        if !throttled
-                            && rt.pending_monitor_task.is_none()
-                            && let Some(admin) = rt.active_admin().cloned()
-                        {
-                            rt.last_monitor_at = Some(now);
-                            let ws_gen = rt.current_gen();
-                            let is_local = rt.active_workspace.is_local();
-                            let trace_nodes = rt.trace_nodes_slice().to_vec();
-                            let (tx_c, bg_tx, q_in, q_last, wgen) = (
-                                tx.clone(),
-                                rt.bg_tx.clone(),
-                                Arc::clone(&rt.quota_in_flight),
-                                Arc::clone(&rt.last_quota_fetch),
-                                Arc::clone(&rt.workspace_gen),
-                            );
-                            rt.pending_monitor_task = Some(tokio::spawn(async move {
-                                let ids = push_monitor_views(&admin, &trace_nodes, &tx_c).await;
-                                if wgen.load(Ordering::Acquire) == ws_gen {
-                                    spawn_quota_refresh(admin, tx_c, q_in, q_last, (wgen, ws_gen), false, false, is_local);
-                                    let _ = bg_tx.send(BgWorkerMsg::MonitorFinished { ws_gen, active_inflight: ids });
-                                }
-                            }));
-                        }
+                        // Keep the trailing notification even while a query is in flight.
+                        let next = rt.last_monitor_at.map_or_else(Instant::now, |t| t + Duration::from_millis(1500));
+                        monitor_due.get_or_insert(next);
                     }
                     SseAction::Ota => {
                         if let Ok(dto) =

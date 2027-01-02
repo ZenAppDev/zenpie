@@ -154,6 +154,7 @@ async fn proxy_inner(
         phase_since_ms: started_ms,
         ttft_ms: None,
         active_tool: None,
+        input_tokens_est: None,
         output_tokens_est: None,
         input_tokens: None,
         cache_read_tokens: None,
@@ -412,23 +413,26 @@ async fn proxy_inner(
                 "推理请求返回服务端错误"
             );
         }
+        let permit = guard.preview.clone();
         guard.complete(false, status, elapsed, s.now_ms());
         await_pending_inspection(&mut dmeta).await;
-        s.pipeline.emit_event_lazy(
-            &s,
-            "request.failed",
-            || {
-                build_inference_observer_event(
-                    &init_trace,
-                    &dmeta,
-                    protocol.as_str(),
-                    &mw_trace_ids,
-                    status,
-                    false,
-                )
-            },
-            &extra_secrets,
-        );
+        if s.pipeline.has_observer_for("request.failed") {
+            let event = build_inference_observer_event(
+                &init_trace,
+                &dmeta,
+                protocol.as_str(),
+                &mw_trace_ids,
+                status,
+                false,
+            );
+            s.pipeline.emit_with_preview(
+                &s,
+                "request.failed",
+                event,
+                &extra_secrets,
+                Some(&permit),
+            );
+        }
         return final_resp.into_axum();
     }
 
@@ -1141,24 +1145,44 @@ async fn proxy_dispatch_with_guard(
     } else {
         (false, false)
     };
+    let publisher = guard.map(InFlightGuard::publisher);
+    let preview_key = presented_api_key_for(
+        headers,
+        path_target.and_then(|p| p.query_api_key.as_deref()),
+        protocol,
+    )
+    .map(str::to_owned);
+    let publish = move |s: &Shared, inspection: &super::reasoning::InboundInspection| {
+        if let Some(publisher) = publisher {
+            let secrets: Vec<_> = preview_key.as_deref().into_iter().collect();
+            publisher.inspect(
+                s,
+                &secrets,
+                inspection.context_breakdown.as_ref(),
+                inspection
+                    .preview_sections
+                    .as_ref()
+                    .filter(|_| want_preview),
+            );
+        }
+    };
     let inspect_ctx = CallContext::host().with_budget(fed.budget);
     let (inspection, pending_inspection) = if need_sync_inspect {
-        (
-            inspect_inbound(
-                &s,
-                &inspect_ctx,
-                protocol,
-                path,
-                headers,
-                body,
-                super::reasoning::InspectOptions {
-                    include_context: want_context,
-                    include_preview: want_preview,
-                },
-            )
-            .await,
-            None,
+        let inspected = inspect_inbound(
+            &s,
+            &inspect_ctx,
+            protocol,
+            path,
+            headers,
+            body,
+            super::reasoning::InspectOptions {
+                include_context: want_context,
+                include_preview: want_preview,
+            },
         )
+        .await;
+        publish(&s, &inspected);
+        (inspected, None)
     } else if want_context || want_preview {
         let s_bg = Arc::clone(&s);
         let ctx_bg = inspect_ctx.clone();
@@ -1167,7 +1191,7 @@ async fn proxy_dispatch_with_guard(
         let headers_bg = headers.clone();
         let body_bg = body.clone();
         let handle = tokio::spawn(async move {
-            inspect_inbound(
+            let inspected = inspect_inbound(
                 &s_bg,
                 &ctx_bg,
                 &proto_bg,
@@ -1179,7 +1203,9 @@ async fn proxy_dispatch_with_guard(
                     include_preview: want_preview,
                 },
             )
-            .await
+            .await;
+            publish(&s_bg, &inspected);
+            inspected
         });
         (
             super::reasoning::InboundInspection::default(),
@@ -1510,6 +1536,7 @@ async fn proxy_dispatch_with_guard(
             CandidateStep::Stop => break,
             CandidateStep::Done(boxed) => {
                 let (resp, mut meta) = *boxed;
+                meta.capture_preview = want_preview;
                 meta.context_breakdown = inbound_context_breakdown;
                 meta.preview_sections = inbound_preview_sections;
                 meta.pending_inspection = pending_inspection;

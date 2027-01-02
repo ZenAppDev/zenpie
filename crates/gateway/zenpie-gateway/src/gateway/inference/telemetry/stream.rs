@@ -70,6 +70,7 @@ pub(in crate::gateway::inference) struct DispatchMeta {
     pub(in crate::gateway::inference) context_window: Option<u64>,
     pub(in crate::gateway::inference) context_breakdown: Option<Value>,
     pub(in crate::gateway::inference) preview_sections: Option<Value>,
+    pub(in crate::gateway::inference) capture_preview: bool,
     pub(in crate::gateway::inference) pending_inspection: Option<PendingInspectionSlot>,
     pub(in crate::gateway::inference) upstream_served_model: Option<ServedModelSlot>,
     pub(in crate::gateway::inference) billing_usage_override: Option<BillingUsageSlot>,
@@ -114,12 +115,61 @@ impl Default for DispatchMeta {
             context_window: None,
             context_breakdown: None,
             preview_sections: None,
+            capture_preview: false,
             pending_inspection: None,
             upstream_served_model: None,
             billing_usage_override: None,
             stream_failure_outcome: None,
         }
     }
+}
+
+pub(super) fn delta_bytes(val: &Value) -> u64 {
+    let size = |s: &str| {
+        s.chars()
+            .map(|c| if c.is_ascii() { 1 } else { 4 })
+            .sum::<u64>()
+    };
+    let mut total = 0;
+    if let Some(delta) = val.get("delta") {
+        if let Some(text) = delta.as_str() {
+            if matches!(
+                val["type"].as_str(),
+                Some(
+                    "response.output_text.delta"
+                        | "response.refusal.delta"
+                        | "response.reasoning_text.delta"
+                        | "response.reasoning_summary_text.delta"
+                        | "response.function_call_arguments.delta"
+                        | "response.custom_tool_call_input.delta"
+                        | "response.mcp_call_arguments.delta"
+                )
+            ) {
+                total += size(text);
+            }
+        } else {
+            for k in ["text", "thinking", "partial_json"] {
+                total += delta[k].as_str().map_or(0, size);
+            }
+        }
+    }
+    if let Some(delta) = val.pointer("/choices/0/delta") {
+        for k in ["content", "reasoning_content", "reasoning"] {
+            total += delta[k].as_str().map_or(0, size);
+        }
+        for tc in delta["tool_calls"].as_array().into_iter().flatten() {
+            total += tc["function"]["arguments"].as_str().map_or(0, size);
+        }
+    }
+    for part in val
+        .pointer("/candidates/0/content/parts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        total += part["text"].as_str().map_or(0, size);
+    }
+    total
 }
 
 pub(super) fn detect_fallback_phase(val: &Value) -> Option<(RequestPhase, Option<String>)> {
@@ -135,15 +185,28 @@ pub(super) fn detect_fallback_phase(val: &Value) -> Option<(RequestPhase, Option
             .is_some_and(|v| !v.is_null())
         || matches!(
             ev_type,
-            "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta"
+            "response.function_call_arguments.delta"
+                | "response.custom_tool_call_input.delta"
+                | "response.mcp_call_arguments.delta"
+                | "response.mcp_call.in_progress"
         )
         || (ev_type == "response.output_item.added"
             && matches!(
                 val.pointer("/item/type").and_then(Value::as_str),
-                Some("function_call" | "custom_tool_call" | "web_search_call")
+                Some(
+                    "function_call"
+                        | "custom_tool_call"
+                        | "web_search_call"
+                        | "mcp_call"
+                        | "computer_call"
+                        | "file_search_call"
+                )
             ))
         || (ev_type == "content_block_start"
-            && val.pointer("/content_block/type").and_then(Value::as_str) == Some("tool_use"))
+            && matches!(
+                val.pointer("/content_block/type").and_then(Value::as_str),
+                Some("tool_use" | "server_tool_use" | "mcp_tool_use")
+            ))
         || (ev_type == "content_block_delta"
             && val.pointer("/delta/type").and_then(Value::as_str) == Some("input_json_delta"))
         || val
@@ -154,6 +217,10 @@ pub(super) fn detect_fallback_phase(val: &Value) -> Option<(RequestPhase, Option
             .and_then(|arr| arr.last())
             .and_then(|tc| tc.pointer("/function/name"))
             .and_then(Value::as_str)
+            .or_else(|| {
+                val.pointer("/choices/0/delta/function_call/name")
+                    .and_then(Value::as_str)
+            })
             .or_else(|| val.pointer("/content_block/name").and_then(Value::as_str))
             .or_else(|| val.pointer("/item/name").and_then(Value::as_str))
             .or_else(|| {
@@ -174,7 +241,10 @@ pub(super) fn detect_fallback_phase(val: &Value) -> Option<(RequestPhase, Option
         || (ev_type == "response.output_item.added"
             && val.pointer("/item/type").and_then(Value::as_str) == Some("reasoning"))
         || (ev_type == "content_block_start"
-            && val.pointer("/content_block/type").and_then(Value::as_str) == Some("thinking"))
+            && matches!(
+                val.pointer("/content_block/type").and_then(Value::as_str),
+                Some("thinking" | "redacted_thinking")
+            ))
         || (ev_type == "content_block_delta" && has_str(val.pointer("/delta/thinking")))
         || (val
             .pointer("/candidates/0/content/parts/0/thought")
@@ -737,7 +807,8 @@ async fn finalize_telemetry_completion(
         .await;
     }
     let cancel_detail = cancel_stage_detail(&tracker);
-    let final_tel = tracker.finish();
+    let mut final_tel = tracker.finish();
+    let output_preview = std::mem::take(&mut final_tel.output_preview);
     dmeta.first_text_ms = final_tel.first_text_ms;
     dmeta.generation_ms = final_tel.generation_ms;
     dmeta.cache_write_1h_tokens = final_tel.cache_write_1h_tokens;
@@ -839,6 +910,7 @@ async fn finalize_telemetry_completion(
         status
     };
     trace.status = final_status;
+    let permit = guard.preview.clone();
     guard.complete(stream_ok, final_status, trace.total_ms, s.now_ms());
     let ev_type = if stream_ok {
         "request.completed"
@@ -849,6 +921,12 @@ async fn finalize_telemetry_completion(
         return;
     }
     await_pending_inspection(&mut dmeta).await;
+    if !output_preview.is_empty() {
+        let sections = dmeta.preview_sections.get_or_insert_with(|| json!([]));
+        if let Some(items) = sections.as_array_mut() {
+            items.extend(output_preview);
+        }
+    }
     resolve_completion_pricing(s, &trace, &mut dmeta).await;
     let cost = compute_inference_cost(&trace, &dmeta);
     trace.purpose = Some(dmeta.purpose);
@@ -876,7 +954,8 @@ async fn finalize_telemetry_completion(
         stream_ok,
         cost,
     );
-    s.pipeline.emit_event(s, ev_type, ev, &secret_refs);
+    s.pipeline
+        .emit_with_preview(s, ev_type, ev, &secret_refs, Some(&permit));
 }
 
 pub(in crate::gateway::inference) async fn wrap_telemetry_body(
@@ -899,6 +978,8 @@ pub(in crate::gateway::inference) async fn wrap_telemetry_body(
             req_t0,
         )
         .with_expect_stream(completion.expect_stream);
+        tracker
+            .capture_preview(completion.dmeta.capture_preview && completion.guard.preview.active());
         for chunk in &chunks {
             tracker.feed(chunk);
         }
@@ -920,9 +1001,18 @@ pub(in crate::gateway::inference) async fn wrap_telemetry_body(
             req_t0,
         )
         .with_expect_stream(completion.expect_stream);
+        tracker
+            .capture_preview(completion.dmeta.capture_preview && completion.guard.preview.active());
         let mut stream_err: Option<zenpie_host::bus::PluginError> = None;
         let mut client_dropped = false;
         let mut delivered_completion = false;
+        // Flush the last delta even if the provider pauses while calling a tool.
+        let mut preview_tick = tokio::time::interval(std::time::Duration::from_millis(250));
+        preview_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut preview_dirty = false;
+        let mut completion = completion;
+        let revoked = completion.guard.preview.clone().revoked();
+        tokio::pin!(revoked);
         loop {
             let item = tokio::select! {
                 biased;
@@ -947,6 +1037,32 @@ pub(in crate::gateway::inference) async fn wrap_telemetry_body(
                         }
                     }
                 }
+                () = &mut revoked, if tracker.preview.is_some() => {
+                    tracker.capture_preview(false);
+                    completion.dmeta.preview_sections = None;
+                    preview_dirty = false;
+                    continue;
+                }
+                _ = preview_tick.tick(), if preview_dirty => {
+                    preview_dirty = false;
+                    if let Some(preview) = &tracker.preview {
+                        let mut sections = Value::Array(preview.sections());
+                        let secrets: Vec<_> = completion
+                            .extra_secrets
+                            .iter()
+                            .map(String::as_str)
+                            .collect();
+                        crate::gateway::pipeline::redact_value_in_place(
+                            &s.keypools,
+                            &secrets,
+                            &mut sections,
+                        );
+                        if let Value::Array(sections) = sections {
+                            completion.guard.publish_output(sections);
+                        }
+                    }
+                    continue;
+                }
                 next = inner_body.next_chunk() => match next {
                     Some(item) => item,
                     None => break,
@@ -970,11 +1086,13 @@ pub(in crate::gateway::inference) async fn wrap_telemetry_body(
                     if !delivered_completion && tracker.has_sse_completion() {
                         delivered_completion = true;
                     }
-                    let phase_and_tool = tracker
-                        .current_phase
-                        .map(|phase| (phase, tracker.active_tool.as_deref()))
-                        .or_else(|| newly_got_ttft.then_some((RequestPhase::Answering, None)));
-                    if let Some((phase, active_tool)) = phase_and_tool {
+                    preview_dirty = tracker.preview.is_some();
+                    if tracker.current_phase.is_some()
+                        || newly_got_ttft
+                        || tracker.resolved_input_tokens().is_some()
+                    {
+                        let phase = tracker.current_phase.unwrap_or(RequestPhase::Routing);
+                        let active_tool = tracker.active_tool.as_deref();
                         completion
                             .guard
                             .update_phase(crate::gateway::trace::PhaseUpdate {

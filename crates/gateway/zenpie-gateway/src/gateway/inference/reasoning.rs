@@ -370,11 +370,14 @@ pub(super) async fn inspect_inbound(
         .get("context_breakdown")
         .filter(|v| !v.is_null())
         .cloned();
-    let preview_sections = out
+    let mut preview_sections = out
         .meta
         .get("preview_sections")
         .filter(|v| !v.is_null())
         .cloned();
+    if let Some(sections) = &mut preview_sections {
+        super::telemetry::mask_browser_calls(sections);
+    }
     InboundInspection {
         reasoning_effort,
         web_search,

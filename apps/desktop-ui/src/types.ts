@@ -394,6 +394,8 @@ export interface UiUndoNotice {
 }
 
 export interface UiInFlight {
+  kind: string;
+  inputTokensEst: number | null;
   requestId: string;
   agentId: string;
   agentName: string;
@@ -419,7 +421,15 @@ export interface UiFlow {
   requestsLastMin: number;
 }
 
+export interface UiBrowserCall {
+  action: string;
+  argument_tokens_est: number;
+  result_tokens_est: number | null;
+  image_count: number;
+}
+
 export interface UiTraceHop {
+  browserCall?: UiBrowserCall;
   provider: string;
   model: string | null;
   status: number | null;
@@ -429,6 +439,7 @@ export interface UiTraceHop {
 }
 
 export interface UiTraceRow {
+  kind: string;
   requestId: string;
   startedAtMs: number;
   agent: string;
@@ -455,12 +466,31 @@ export interface UiTraceRow {
   stopReason: string | null;
   errorSummary: string | null;
   chain: string;
-  toolCalls: string[];
+  toolCalls: { name: string; kind?: string; count: number }[];
   hopsCount: number;
   hops: UiTraceHop[];
 }
 
+export interface UiTraceInspection {
+  context: {
+    tokens: number;
+    counted: boolean;
+    parts: {
+      kind: string;
+      tokens: number;
+      items: { name: string; tag: string; n: number; tokens: number }[];
+    }[];
+  } | null;
+  sections: {
+    kind: string;
+    item_name: string;
+    tag: string;
+    pieces: { role: string; name: string; text: string; size: number }[];
+  }[];
+}
+
 export interface UiUsageStatus {
+  capturePromptPreview: boolean;
   available: boolean;
   reason: string | null;
   pluginId: string | null;

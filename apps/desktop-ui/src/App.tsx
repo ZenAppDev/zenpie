@@ -734,7 +734,7 @@ function DesktopShell() {
   const handleClearError = useCallback(() => apply(bridge.clearError()), [apply]);
   const handleClearNotice = useCallback(() => apply(bridge.clearNotice()), [apply]);
   const handleLoadUsage = useCallback((range: string) => apply(bridge.usageLoad(range)), [apply]);
-  const handleRefreshLive = useCallback(() => apply(bridge.usageLoad('today')), [apply]);
+  const handleRefreshLive = useCallback(() => { void bridge.refreshLive(); }, []);
   const handleNetworkLoad = useCallback(() => apply(bridge.networkLoad()), [apply]);
 
   const handleInstallUsage = useCallback(

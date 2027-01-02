@@ -54,7 +54,7 @@ def rich_telemetry():
                 'inputTokens': 66400, 'outputTokens': 640, 'cacheReadTokens': 49800, 'cacheWriteTokens': 2400,
                 'reasoningTokens': 210, 'contextWindow': 200000, 'billedCostUsd': 0.0182, 'cacheSavedUsd': 0.0448,
                 'translated': False, 'stopReason': 'tool_use', 'errorSummary': None,
-                'chain': 'claude → anthropic/claude-sonnet-4-6', 'toolCalls': ['read_file', 'edit_file'], 'hopsCount': 1,
+                'chain': 'claude → anthropic/claude-sonnet-4-6', 'toolCalls': [{'name': 'read_file', 'count': 2}, {'name': 'edit_file', 'count': 1}], 'hopsCount': 1,
                 'hops': [{'provider': 'Anthropic', 'model': 'claude-sonnet-4-6', 'status': 200, 'latencyMs': 4120, 'outcome': 'ok', 'detail': None}],
             },
             {
@@ -64,7 +64,7 @@ def rich_telemetry():
                 'inputTokens': 42000, 'outputTokens': 510, 'cacheReadTokens': 32400, 'cacheWriteTokens': 0,
                 'reasoningTokens': 180, 'contextWindow': 256000, 'billedCostUsd': 0.0145, 'cacheSavedUsd': 0.021,
                 'translated': False, 'stopReason': 'end_turn', 'errorSummary': None,
-                'chain': 'codex → openai(429) → openrouter/gpt-5.3-codex(200)', 'toolCalls': ['run_command'], 'hopsCount': 2,
+                'chain': 'codex → openai(429) → openrouter/gpt-5.3-codex(200)', 'toolCalls': [{'name': 'run_command', 'count': 2}], 'hopsCount': 2,
                 'hops': [
                     {'provider': 'OpenAI', 'model': 'gpt-5.3-codex', 'status': 429, 'latencyMs': 610, 'outcome': 'failed', 'detail': '限流回退'},
                     {'provider': 'OpenRouter', 'model': 'gpt-5.3-codex', 'status': 200, 'latencyMs': 4730, 'outcome': 'ok', 'detail': '自动接管'},
@@ -129,18 +129,39 @@ with Window(lambda: '') as w:
     w.part('live', '实时页：进行中请求与日志展开', '先跑真实网关请求，再查看生成速度、首字延迟、上下文窗口与回退尝试展开')
     w.go('@nav:live', .5)
     until(lambda: w.there('@live-refresh'), 5)
-    reply = ask_claude()
+    reply = ask_claude(tools=True)
     saw_live = until(lambda: w.there('@live-inflight'), 6)
     w.check('live page shows the in-flight request while running', saw_live is not None, f'{saw_live} ms')
+    if saw_live is not None:
+        w.check('the live row starts in the connecting phase', w.there('~连接中') > 0)
+        w.go('[data-t^="inflight:"]', .1)
+        w.check('thinking begins before any answer text', until(lambda: w.there('~思考中'), 4) is not None)
+        w.check('streamed MCP call displays its tool name', until(lambda: w.there('~调用 mcp__lab__lookup'), 3) is not None)
+        if (HOME / '.zenpie/data/plugins/observer-usage').is_dir():
+            w.check('arguments arrive during the tool pause', until(lambda: w.there('@trace-content >> ~new-record'), 2) is not None)
+            w.shot('1-tool-inflight')
+        w.check('the live row switches to answering on text', until(lambda: w.there('~回答中'), 5) is not None)
+        if (HOME / '.zenpie/data/plugins/observer-usage').is_dir():
+            w.check('live answer preview contains upstream text', until(lambda: w.there('~word0'), 3) is not None)
     w.shot('1-live-inflight')
     answer, err = reply.communicate(timeout=20)
     w.check('the real gateway request finishes cleanly', 'message_stop' in answer, err[-200:])
+    if saw_live is not None and (HOME / '.zenpie/data/plugins/observer-usage').is_dir():
+        w.check('expanded live row follows completion into history', until(lambda: w.there('@live-traces >> ~word39'), 6) is not None)
+        w.check('reasoning content is excluded', not w.there('~private-marker'))
+        for kind, text in [('arguments', 'new-record'), ('results', 'lab-record-321'), ('tools', 'Find lab records'), ('chat', 'Find the test record')]:
+            if w.there('@trace-group:' + kind):
+                w.go('@trace-group:' + kind, .15)
+            w.check('history shows ' + kind, w.there('@trace-content >> ~' + text) > 0)
+            if kind == 'results':
+                w.shot('1-tool-result')
+        w.shot('1-history-content')
     time.sleep(.5)
     w.overlay(rich_telemetry())
     until(lambda: w.there('@trace:tr-2'), 5)
     w.go('@trace:tr-2', .6)
     w.check('clicking a fallback trace expands hops waterfall and Z4-aligned context breakdown',
-            w.there('~限流回退') > 0 and w.there('~42.0K / 256K') > 0 and w.there('~9.6K') > 0)
+            w.there('~限流回退') > 0 and w.there('~42.0K / 256K') > 0 and w.there('~9,600') > 0 and w.there('~run_command ×2') > 0)
     w.check('high trace volume renders search and pagination controls', w.there('@live-search') > 0 and w.there('@live-next') > 0)
     w.shot('2-live-traces')
 

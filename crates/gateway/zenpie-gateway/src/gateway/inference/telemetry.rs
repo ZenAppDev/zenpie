@@ -1,4 +1,6 @@
 mod eval;
+mod preview;
+pub(super) use preview::{browser_action, browser_usage, mask_browser_calls, mcp_section};
 mod stream;
 
 use std::collections::BTreeSet;
@@ -81,6 +83,7 @@ pub(super) struct StreamTelemetryTracker {
     pub(super) current_phase: Option<RequestPhase>,
     pub(super) active_tool: Option<String>,
     approx_output_bytes: u64,
+    preview: Option<preview::OutputPreview>,
 }
 
 fn pick_reported_cost(u: &Value) -> Option<f64> {
@@ -144,6 +147,7 @@ impl StreamTelemetryTracker {
             current_phase: None,
             active_tool: None,
             approx_output_bytes: 0,
+            preview: None,
         }
     }
 
@@ -152,10 +156,20 @@ impl StreamTelemetryTracker {
         self
     }
 
+    fn capture_preview(&mut self, enabled: bool) {
+        self.preview = enabled.then(preview::OutputPreview::default);
+    }
+
     pub(super) fn output_tokens_est(&self) -> Option<u64> {
-        self.output_tokens.or_else(|| {
-            (self.approx_output_bytes > 0).then(|| (self.approx_output_bytes / 4).max(1))
-        })
+        // Some providers send a single nonzero count at message_start and no
+        // further usage until the end. Keep the live estimate independent of billing.
+        let reported = self.output_tokens.filter(|&n| n > 0);
+        let estimate = (self.approx_output_bytes > 0).then(|| self.approx_output_bytes.div_ceil(4));
+        if self.has_sse_completion() {
+            reported.or(estimate)
+        } else {
+            reported.max(estimate)
+        }
     }
 
     pub(super) fn live_cache_read_tokens(&self) -> Option<u64> {
@@ -318,24 +332,27 @@ impl StreamTelemetryTracker {
             self.saw_stream_done = true;
             return;
         }
-        if self.ttft_ms.is_some()
-            && self.served_model.is_some()
-            && let Some(spec) = self.spec.as_deref()
-            && (spec.phase_rules.answering_rules.is_empty()
-                || (self.first_text_ms.is_some()
-                    && self.current_phase == Some(RequestPhase::Answering)))
-            && !spec.post_ttft_signal_keys.is_empty()
-            && !spec
-                .post_ttft_signal_keys
-                .iter()
-                .any(|k| payload.contains(k.as_str()))
-        {
-            self.approx_output_bytes = self
-                .approx_output_bytes
-                .saturating_add(payload.len().min(512) as u64);
-            return;
-        }
+        // Phase changes and text deltas can arrive after the first answer,
+        // including from providers with partial telemetry specifications.
         if let Ok(val) = zenpie_x::json::from_str::<Value>(payload) {
+            if self.current_phase == Some(RequestPhase::Answering)
+                && self.ttft_ms.is_some()
+                && self.served_model.is_some()
+                && let Some(spec) = self.spec.as_deref()
+                && !spec.post_ttft_signal_keys.is_empty()
+                && !spec
+                    .post_ttft_signal_keys
+                    .iter()
+                    .any(|k| payload.contains(k.as_str()))
+                && matches!(
+                    stream::detect_fallback_phase(&val),
+                    Some((RequestPhase::Answering, _))
+                )
+            {
+                // Repeated answer deltas still advance the preview and token estimate.
+                self.observe_content(&val, true);
+                return;
+            }
             self.inspect_json_value(&val, now_ms, true);
         }
     }
@@ -362,7 +379,18 @@ impl StreamTelemetryTracker {
         }
     }
 
+    fn observe_content(&mut self, val: &Value, streaming: bool) {
+        if let Some(preview) = &mut self.preview {
+            preview.observe(val);
+        }
+        if streaming {
+            let bytes = stream::delta_bytes(val);
+            self.approx_output_bytes = self.approx_output_bytes.saturating_add(bytes);
+        }
+    }
+
     fn inspect_json_value(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
+        self.observe_content(val, detect_ttft);
         let Some(spec) = self.spec.clone() else {
             self.inspect_generic_fallback(val, now_ms, detect_ttft);
             return;
@@ -422,40 +450,34 @@ impl StreamTelemetryTracker {
             }
         }
 
+        let mut matched_call = false;
         for rule in &spec.tool_call_rules {
-            self.apply_tool_call_rule(val, rule);
+            matched_call |= self.apply_tool_call_rule(val, rule);
         }
 
-        if detect_ttft && !spec.phase_rules.is_empty() {
-            if spec
-                .phase_rules
-                .tool_calling_rules
-                .iter()
-                .any(|r| eval_match_rule(val, r))
-            {
-                self.current_phase = Some(RequestPhase::ToolCalling);
-                if let Some(last) = self.tool_calls.last() {
-                    self.active_tool = Some(last.name.clone());
+        if detect_ttft {
+            let matches = |rules: &[crate::gateway::protocol::JsonMatchRule]| {
+                rules.iter().any(|r| eval_match_rule(val, r))
+            };
+            let rules = &spec.phase_rules;
+            let fallback = stream::detect_fallback_phase(val);
+            let phase = if rules.is_empty() {
+                fallback.as_ref().map(|(phase, _)| *phase)
+            } else if matches(&rules.tool_calling_rules) {
+                Some(RequestPhase::ToolCalling)
+            } else if matches(&rules.thinking_rules) {
+                Some(RequestPhase::Thinking)
+            } else if matches(&rules.answering_rules) {
+                Some(RequestPhase::Answering)
+            } else {
+                fallback.as_ref().map(|(phase, _)| *phase)
+            };
+            if let Some(phase) = phase {
+                let tool = fallback.and_then(|(_, name)| name);
+                if phase == RequestPhase::ToolCalling && !matched_call {
+                    self.record_fallback_calls(val, tool.as_deref());
                 }
-            } else if spec
-                .phase_rules
-                .thinking_rules
-                .iter()
-                .any(|r| eval_match_rule(val, r))
-            {
-                self.current_phase = Some(RequestPhase::Thinking);
-                self.active_tool = None;
-                self.approx_output_bytes = self.approx_output_bytes.saturating_add(16);
-            } else if spec
-                .phase_rules
-                .answering_rules
-                .iter()
-                .any(|r| eval_match_rule(val, r))
-            {
-                self.first_text_ms.get_or_insert(now_ms);
-                self.current_phase = Some(RequestPhase::Answering);
-                self.active_tool = None;
-                self.approx_output_bytes = self.approx_output_bytes.saturating_add(16);
+                self.set_phase(phase, tool, now_ms);
             }
         }
 
@@ -512,29 +534,56 @@ impl StreamTelemetryTracker {
         }
     }
 
+    fn set_phase(&mut self, phase: RequestPhase, name: Option<String>, now_ms: u64) {
+        if phase == RequestPhase::Thinking {
+            self.reasoning_observed = true;
+        }
+        if phase == RequestPhase::Answering {
+            self.first_text_ms.get_or_insert(now_ms);
+        }
+        if phase == RequestPhase::ToolCalling {
+            if let Some(name) = name {
+                self.active_tool = Some(name);
+            } else if self.current_phase != Some(phase) {
+                self.active_tool = self.tool_calls.last().map(|tc| tc.name.clone());
+            }
+        } else {
+            self.active_tool = None;
+        }
+        self.current_phase = Some(phase);
+    }
+
+    fn record_fallback_calls(&mut self, val: &Value, name: Option<&str>) {
+        if let Some(calls) = val
+            .pointer("/choices/0/delta/tool_calls")
+            .and_then(Value::as_array)
+        {
+            for call in calls {
+                if let Some(label) = call.pointer("/function/name").and_then(Value::as_str) {
+                    self.record_tool_call(
+                        call["id"].as_str().map(str::to_owned),
+                        label,
+                        "function",
+                    );
+                }
+            }
+        } else if let Some(name) = name {
+            let block = val.get("item").unwrap_or(&val["content_block"]);
+            let kind = match block["type"].as_str() {
+                Some("mcp_call" | "mcp_tool_use") => "mcp",
+                _ => "function",
+            };
+            self.record_tool_call(block["id"].as_str().map(str::to_owned), name, kind);
+        }
+    }
+
     fn inspect_generic_fallback(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
         if detect_ttft && let Some((phase, tool)) = stream::detect_fallback_phase(val) {
-            if self.ttft_ms.is_none() {
-                self.ttft_ms = Some(now_ms);
+            self.ttft_ms.get_or_insert(now_ms);
+            if phase == RequestPhase::ToolCalling {
+                self.record_fallback_calls(val, tool.as_deref());
             }
-            if phase == RequestPhase::Thinking {
-                self.reasoning_observed = true;
-            }
-            if phase == RequestPhase::Answering {
-                self.first_text_ms.get_or_insert(now_ms);
-            }
-            self.current_phase = Some(phase);
-            match phase {
-                RequestPhase::ToolCalling => {
-                    if let Some(name) = tool {
-                        self.active_tool = Some(name);
-                    }
-                }
-                _ => {
-                    self.active_tool = None;
-                    self.approx_output_bytes = self.approx_output_bytes.saturating_add(16);
-                }
-            }
+            self.set_phase(phase, tool, now_ms);
         }
         if let Some(m) = first_trimmed_str_slice(val, FALLBACK_MODEL_PATHS) {
             self.served_model = Some(m.to_string());
@@ -644,9 +693,9 @@ impl StreamTelemetryTracker {
         }
     }
 
-    fn apply_tool_call_rule(&mut self, root: &Value, rule: &ToolCallRule) {
+    fn apply_tool_call_rule(&mut self, root: &Value, rule: &ToolCallRule) -> bool {
         if !all_when_match(root, &rule.when) {
-            return;
+            return false;
         }
         let mut collected: Vec<(Option<String>, String, String)> = Vec::new();
         let mut indices = Vec::new();
@@ -690,9 +739,11 @@ impl StreamTelemetryTracker {
                 }
             }
         });
+        let matched = !collected.is_empty();
         for (key, name, kind) in collected {
             self.record_tool_call(key, &name, &kind);
         }
+        matched
     }
 
     fn apply_web_search_rule(
@@ -915,6 +966,7 @@ impl StreamTelemetryTracker {
             stop_reason: self.stop_reason,
             web_search_requests: self.web_search_requests,
             tool_calls: self.tool_calls,
+            output_preview: self.preview.map(|p| p.sections()).unwrap_or_default(),
         }
     }
 }
@@ -948,6 +1000,125 @@ mod tests {
     use crate::gateway::trace::{TraceBuilder, apply_telemetry_to_trace};
     use zenpie_api::{BillingMode, ModelPricing, UsageCostInput, calculate_usage_cost};
     use zenpie_x::json::json;
+
+    #[test]
+    fn message_start_usage_does_not_freeze_live_estimates_or_change_billing() {
+        let spec = zenpie_x::json::from_value(json!({"usage":{
+            "roots":["/message/usage","/usage"],"merge":"max","output_tokens":["/output_tokens"]
+        }}))
+        .expect("usage rules");
+        let mut tracker = StreamTelemetryTracker::with_spec(
+            InboundProtocol::openai_chat(),
+            Some(Arc::new(spec)),
+            true,
+            Instant::now(),
+        );
+        let mut estimates = Vec::new();
+        for event in [
+            json!({"type":"message_start","message":{"usage":{"output_tokens":1}}}),
+            json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"a".repeat(400)}}),
+            json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"a".repeat(400)}}),
+            json!({"type":"message_delta","usage":{"output_tokens":171}}),
+        ] {
+            tracker.feed_at(format!("data: {event}\n").as_bytes(), 10);
+            estimates.push(tracker.output_tokens_est());
+        }
+        assert_eq!(&estimates[..3], &[Some(1), Some(100), Some(200)]);
+        assert_eq!(tracker.finish_at(20).output_tokens, Some(171));
+    }
+
+    #[test]
+    fn parallel_calls_count_each_id_once_on_partial_specs() {
+        let mut tracker = StreamTelemetryTracker::with_spec(
+            InboundProtocol::openai_chat(),
+            Some(Arc::new(TelemetrySpec::default())),
+            true,
+            Instant::now(),
+        );
+        let event = json!({"choices":[{"delta":{"tool_calls":[
+            {"id":"1","function":{"name":"read"}},
+            {"id":"2","function":{"name":"read"}},
+            {"id":"3","function":{"name":"write"}}
+        ]}}]});
+        tracker.inspect_json_value(&event, 1, true);
+        tracker.inspect_json_value(&event, 2, true);
+        assert_eq!(tracker.active_tool.as_deref(), Some("write"));
+        assert_eq!(tracker.tool_calls.len(), 2);
+        assert_eq!(tracker.tool_calls[0].count, 2);
+        assert_eq!(tracker.tool_calls[1].count, 1);
+    }
+
+    #[test]
+    fn partial_spec_tracks_reasoning_tools_and_answer_without_counting_envelopes() {
+        let mut tracker = StreamTelemetryTracker::with_spec(
+            InboundProtocol::openai_chat(),
+            Some(Arc::new(TelemetrySpec::default())),
+            true,
+            Instant::now(),
+        );
+        let mut feed = |time, event: Value| {
+            let bytes = format!("data: {event}\n");
+            tracker.feed_at(bytes.as_bytes(), time);
+            (
+                tracker.current_phase,
+                tracker.active_tool.clone(),
+                tracker.output_tokens_est(),
+            )
+        };
+        assert_eq!(
+            feed(1, json!({"type":"response.created"})),
+            (None, None, None)
+        );
+        assert_eq!(
+            feed(
+                2,
+                json!({"type":"response.output_item.added","item":{"type":"reasoning"}})
+            ),
+            (Some(RequestPhase::Thinking), None, None)
+        );
+        assert_eq!(
+            feed(
+                3,
+                json!({"type":"response.reasoning_summary_text.delta","delta":"abcd"})
+            )
+            .2,
+            Some(1)
+        );
+        assert_eq!(
+            feed(
+                4,
+                json!({"type":"response.output_item.added","item":{"type":"mcp_call","name":"read"}})
+            ),
+            (
+                Some(RequestPhase::ToolCalling),
+                Some("read".into()),
+                Some(1)
+            )
+        );
+        assert_eq!(
+            feed(
+                5,
+                json!({"type":"response.mcp_call_arguments.delta","delta":"{}"})
+            )
+            .1
+            .as_deref(),
+            Some("read")
+        );
+        assert_eq!(
+            feed(
+                6,
+                json!({"type":"response.output_text.delta","delta":"done"})
+            ),
+            (Some(RequestPhase::Answering), None, Some(3))
+        );
+        let tel = tracker.finish_at(100);
+        assert!(tel.reasoning_observed);
+        assert_eq!(tel.first_text_ms, Some(6));
+        assert_eq!(tel.tool_calls[0].name, "read");
+        assert_eq!(tel.tool_calls[0].kind, "mcp");
+        assert_eq!(tel.output_tokens, None);
+        assert!(tel.output_preview.is_empty());
+    }
 
     #[test]
     fn anthropic_add_cache_normalizes_input_tokens_to_total_prompt_tokens() {

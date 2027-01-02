@@ -207,6 +207,8 @@ export const SAMPLE: UiSnapshot = {
   inflight: [
     {
       requestId: 'req-live-1',
+      kind: 'inference',
+      inputTokensEst: 2410,
       agentId: 'agent-claude-code',
       agentName: 'Claude Code',
       canonicalId: 'claude',
@@ -226,6 +228,7 @@ export const SAMPLE: UiSnapshot = {
   traces: [
     {
       requestId: 'req-102',
+      kind: 'inference',
       startedAtMs: Date.now() - 25_000,
       agent: 'Claude Code',
       canonicalId: 'claude',
@@ -250,7 +253,7 @@ export const SAMPLE: UiSnapshot = {
       stopReason: 'tool_use',
       errorSummary: null,
       chain: 'claude → anthropic/claude-sonnet-4-6',
-      toolCalls: ['read_file', 'edit_file'],
+      toolCalls: [{ name: 'read_file', count: 2 }, { name: 'edit_file', count: 1 }],
       hopsCount: 1,
       hops: [
         { provider: 'Anthropic', model: 'claude-sonnet-4-6', status: 200, latencyMs: 4120, outcome: 'ok', detail: null },
@@ -258,6 +261,7 @@ export const SAMPLE: UiSnapshot = {
     },
     {
       requestId: 'req-101',
+      kind: 'inference',
       startedAtMs: Date.now() - 82_000,
       agent: 'Codex',
       canonicalId: 'codex',
@@ -282,7 +286,7 @@ export const SAMPLE: UiSnapshot = {
       stopReason: 'end_turn',
       errorSummary: null,
       chain: 'codex → openai(429) → openrouter/gpt-5.3-codex(200)',
-      toolCalls: ['run_command'],
+      toolCalls: [{ name: 'run_command', count: 1 }],
       hopsCount: 2,
       hops: [
         { provider: 'OpenAI', model: 'gpt-5.3-codex', status: 429, latencyMs: 610, outcome: 'failed', detail: '限流回退' },
@@ -291,6 +295,7 @@ export const SAMPLE: UiSnapshot = {
     },
     {
       requestId: 'req-100',
+      kind: 'inference',
       startedAtMs: Date.now() - 180_000,
       agent: 'Codex',
       canonicalId: 'codex',
@@ -322,7 +327,7 @@ export const SAMPLE: UiSnapshot = {
       ],
     },
   ],
-  usageStatus: { available: true, reason: null, pluginId: 'observer-sqlite' },
+  usageStatus: { available: true, capturePromptPreview: true, reason: null, pluginId: 'observer-sqlite' },
   usageSummary: {
     available: true,
     range: 'today',
