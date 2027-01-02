@@ -222,6 +222,9 @@ impl Live {
                 self.workspace_servers = servers;
                 if changed {
                     self.peers.clear();
+                    self.usage_summary = None;
+                    self.usage_budget = None;
+                    self.usage_status = None;
                     self.quotas.clear();
                     self.remote_quota_nodes.clear();
                     self.gateway_ota = None;

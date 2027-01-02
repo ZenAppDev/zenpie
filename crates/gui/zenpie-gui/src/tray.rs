@@ -2318,11 +2318,8 @@ mod macos {
                         TrayData::Showcase { range_override, .. } => {
                             *range_override = Some(next_range);
                         }
-                        TrayData::Live(live) => {
-                            if let Some(u) = live.usage_summary.as_mut() {
-                                u.range = next_range.query_str().into();
-                            }
-                        }
+                        // Keep the last confirmed range and values together until the response arrives.
+                        TrayData::Live(_) => {}
                     }
                 }
                 if let Some(tx) = lock_unpoison(&self.ivars().cmd_tx).as_ref() {

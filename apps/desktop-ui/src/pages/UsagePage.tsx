@@ -4,91 +4,12 @@ import { Button } from '@/components/panelui/button';
 import { AgentPic, BrandLogo } from '../art';
 import { Metric, Metrics } from '../components/Metrics';
 import { Notice, QuotaBar, ResetTime, Seg } from '../components/shared';
-import { formatBucketDate, formatCount, formatDuration, formatTokens, formatTps, formatUsd } from '../format';
+import { formatCount, formatDuration, formatTokens, formatTps, formatUsd } from '../format';
 import { useI18n } from '../i18n';
-import type { Locale, UiQuota, UiSnapshot, UiUsageBucket, UiUsagePoint } from '../types';
+import { buildChartSlots, summaryForRange, type UsageRange } from '../usage-chart';
+import type { UiQuota, UiSnapshot, UiUsageBucket, UiUsagePoint } from '../types';
 
-function mergeUsagePoint(prev: UiUsagePoint | undefined, p: UiUsagePoint): UiUsagePoint {
-  if (!prev) return { ...p };
-  return {
-    ...prev,
-    requests: prev.requests + p.requests,
-    errorRequests: prev.errorRequests + p.errorRequests,
-    inputTokens: prev.inputTokens + p.inputTokens,
-    outputTokens: prev.outputTokens + p.outputTokens,
-    cacheReadTokens: prev.cacheReadTokens + p.cacheReadTokens,
-    totalTokens: prev.totalTokens + p.totalTokens,
-    billedCostUsd: prev.billedCostUsd + p.billedCostUsd,
-  };
-}
-
-type UsageRange = 'today' | '7d' | '30d' | 'all';
 type ChartMetric = 'tokens' | 'requests' | 'cost';
-
-interface ChartSlot {
-  key: string;
-  label: string;
-  showTick: boolean;
-  point: UiUsagePoint | null;
-}
-
-/**
- * Normalize backend buckets onto a complete, uniform timeline so sparse usage
- * never inflates into giant bars and 24h / 30d full load stays evenly rhythmic.
- */
-function buildChartSlots(points: UiUsagePoint[], range: UsageRange, locale: Locale): ChartSlot[] {
-  if (range === 'today') {
-    const byHour = new Map<number, UiUsagePoint>();
-    for (const p of points) {
-      const h = new Date(p.bucketStartMs).getHours();
-      byHour.set(h, mergeUsagePoint(byHour.get(h), p));
-    }
-    return Array.from({ length: 24 }, (_, hour) => {
-      const pad = String(hour).padStart(2, '0');
-      return {
-        key: `h-${hour}`,
-        label: `${pad}:00`,
-        showTick: hour === 0 || hour === 6 || hour === 12 || hour === 18 || hour === 23,
-        point: byHour.get(hour) ?? null,
-      };
-    });
-  }
-
-  if (range === '7d' || range === '30d') {
-    const days = range === '7d' ? 7 : 30;
-    const anchor = points.length > 0 ? new Date(points[points.length - 1]!.bucketStartMs) : new Date();
-    const endDay = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 0, 0, 0, 0).getTime();
-    const dayKey = (ms: number) => {
-      const d = new Date(ms);
-      return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-    };
-    const byDay = new Map<string, UiUsagePoint>();
-    for (const p of points) {
-      const k = dayKey(p.bucketStartMs);
-      byDay.set(k, mergeUsagePoint(byDay.get(k), p));
-    }
-    return Array.from({ length: days }, (_, idx) => {
-      const ms = endDay - (days - 1 - idx) * 86_400_000;
-      const k = dayKey(ms);
-      const showTick = days <= 7 ? true : idx === 0 || idx === days - 1 || idx % 6 === 0;
-      return {
-        key: `d-${k}`,
-        label: formatBucketDate(ms, range, locale),
-        showTick,
-        point: byDay.get(k) ?? null,
-      };
-    });
-  }
-
-  const total = points.length;
-  const stride = Math.max(1, Math.ceil(total / 6));
-  return points.map((p, idx) => ({
-    key: `a-${p.bucketStartMs}-${idx}`,
-    label: formatBucketDate(p.bucketStartMs, 'all', locale),
-    showTick: total <= 7 || idx === total - 1 || (idx % stride === 0 && total - 1 - idx >= stride / 2),
-    point: p,
-  }));
-}
 
 function TrendChart({
   points,
@@ -566,7 +487,7 @@ export function UsagePage({
     onLoadRange(range);
   }, [range, onLoadRange]);
 
-  const summary = snapshot.usageSummary;
+  const summary = summaryForRange(snapshot.usageSummary, range);
   const budget = snapshot.usageBudget;
   const quotedVendors = snapshot.vendors.filter((v) => v.quota !== null);
   const remoteQuotas = snapshot.remoteQuotas ?? [];

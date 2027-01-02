@@ -6,7 +6,10 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 pub(crate) use self::bootstrap::{apply_bootstrap_dto, apply_monitor_dto};
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{PluginState, RequestTrace, UsageSummaryQuery, UsageTracesQuery};
+use zenpie_api::{
+    BudgetStatusDto, PluginState, RequestTrace, UsageSummaryDto, UsageSummaryQuery,
+    UsageTracesQuery,
+};
 
 use super::{LiveOverview, Update};
 use crate::client::{AdminClient, InstanceConfig, InstanceManager};
@@ -23,35 +26,90 @@ fn default_usage_summary_query() -> UsageSummaryQuery {
     }
 }
 
-fn active_usage_summary_slot() -> &'static Mutex<UsageSummaryQuery> {
-    static SLOT: OnceLock<Mutex<UsageSummaryQuery>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(default_usage_summary_query()))
+// Manual changes invalidate earlier requests immediately. Periodic refreshes may
+// overlap, so only discard one after a newer response has actually been applied.
+#[derive(Default)]
+struct SummaryRequests {
+    query: UsageSummaryQuery,
+    issued: u64,
+    applied: u64,
+}
+
+impl SummaryRequests {
+    fn begin(&mut self, selection: Option<UsageSummaryQuery>) -> (u64, UsageSummaryQuery) {
+        if let Some(query) = selection {
+            self.query = query;
+            self.applied = self.issued;
+        }
+        self.issued += 1;
+        if self
+            .query
+            .range
+            .as_deref()
+            .is_none_or(|r| r.trim().is_empty())
+        {
+            self.query.range = Some("today".into());
+        }
+        let mut query = self.query.clone();
+        query.tz_offset_mins.get_or_insert_with(desktop_offset);
+        (self.issued, query)
+    }
+
+    fn accept(&mut self, request: u64, summary: &UsageSummaryDto) -> bool {
+        if request <= self.applied
+            || (!summary.range.is_empty() && self.query.range.as_deref() != Some(&summary.range))
+        {
+            return false;
+        }
+        self.applied = request;
+        true
+    }
+}
+
+pub(super) fn desktop_offset() -> i32 {
+    zenpie_x::local_time::local_utc_offset_secs(zenpie_x::now_unix_secs() as i64) / 60
+}
+
+fn summary_requests() -> std::sync::MutexGuard<'static, SummaryRequests> {
+    static SLOT: OnceLock<Mutex<SummaryRequests>> = OnceLock::new();
+    SLOT.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn begin_summary_query(
+    selection: Option<UsageSummaryQuery>,
+) -> (u64, UsageSummaryQuery) {
+    summary_requests().begin(selection)
+}
+
+pub(super) fn publish_summary(
+    request: u64,
+    mut summary: UsageSummaryDto,
+    budget: Option<BudgetStatusDto>,
+    tx: &UnboundedSender<Update>,
+) {
+    let mut requests = summary_requests();
+    if requests.accept(request, &summary) {
+        // Older observers may omit the range. The accepted request identifies it.
+        if summary.range.is_empty() {
+            summary.range = requests.query.range.clone().unwrap_or_default();
+        }
+        let _ = tx.send(Update::UsageSummary(summary));
+        if let Some(budget) = budget {
+            let _ = tx.send(Update::UsageBudget(Some(budget)));
+        }
+    }
+}
+
+pub(super) fn invalidate_summary() {
+    let mut requests = summary_requests();
+    requests.applied = requests.issued;
 }
 
 fn active_usage_traces_slot() -> &'static Mutex<Option<UsageTracesQuery>> {
     static SLOT: OnceLock<Mutex<Option<UsageTracesQuery>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
-}
-
-pub(super) fn set_active_usage_summary_query(mut query: UsageSummaryQuery) {
-    if query
-        .range
-        .as_deref()
-        .map(str::trim)
-        .is_none_or(str::is_empty)
-    {
-        query.range = Some("today".into());
-    }
-    *active_usage_summary_slot()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = query;
-}
-
-pub(super) fn active_usage_summary_query() -> UsageSummaryQuery {
-    active_usage_summary_slot()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
 }
 
 pub(super) fn has_active_trace_filter(q: &UsageTracesQuery) -> bool {
@@ -75,9 +133,7 @@ pub(super) fn has_active_trace_filter(q: &UsageTracesQuery) -> bool {
 }
 
 pub(super) fn reset_active_usage_queries() {
-    *active_usage_summary_slot()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = default_usage_summary_query();
+    begin_summary_query(Some(default_usage_summary_query()));
     *active_usage_traces_slot()
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = None;
@@ -219,12 +275,12 @@ pub fn build_live_overview(
 
 pub async fn push_runtime_views(admin: &AdminClient, tx: &UnboundedSender<Update>) {
     Box::pin(async move {
-        let summary_query = active_usage_summary_query();
+        let (request, summary_query) = begin_summary_query(None);
         if let Ok(dto) = admin
             .workspace_bootstrap(summary_query.range.as_deref(), summary_query.tz_offset_mins)
             .await
         {
-            let _ = Box::pin(apply_bootstrap_dto(admin, dto, tx)).await;
+            let _ = Box::pin(apply_bootstrap_dto(admin, dto, tx, request)).await;
         }
     })
     .await
@@ -235,7 +291,7 @@ pub async fn push_monitor_views(
     nodes: &[DesktopNodeRecord],
     tx: &UnboundedSender<Update>,
 ) -> Option<HashSet<String>> {
-    let summary_query = active_usage_summary_query();
+    let (request, summary_query) = begin_summary_query(None);
     let traces_query = active_usage_traces_query();
     let dto = admin
         .workspace_monitor(summary_query.range.as_deref(), summary_query.tz_offset_mins)
@@ -243,7 +299,7 @@ pub async fn push_monitor_views(
         .ok()?;
     let need_peer_enrichment =
         traces_query.is_none() && !nodes.is_empty() && traces_have_forwarded_peer_hop(&dto.traces);
-    let active_ids = apply_monitor_dto(dto, tx);
+    let active_ids = apply_monitor_dto(dto, tx, request);
     if let Some(q) = traces_query.as_ref() {
         let _ = tx.send(Update::Traces(fetch_filtered_traces(admin, q).await));
     } else if need_peer_enrichment {
@@ -284,4 +340,31 @@ pub fn spawn_external_skills_scan(admin: &AdminClient, tx: &UnboundedSender<Upda
         }
         let _ = tx.send(Update::ExternalSkillsLoading(false));
     });
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn late_refresh_cannot_replace_a_new_range_or_a_newer_refresh() {
+        let mut requests = SummaryRequests::default();
+        let today = UsageSummaryDto {
+            range: "today".into(),
+            ..Default::default()
+        };
+        let (first, query) = requests.begin(None);
+        assert!(query.tz_offset_mins.is_some());
+        let (week, _) = requests.begin(Some(UsageSummaryQuery {
+            range: Some("7d".into()),
+            ..Default::default()
+        }));
+        assert!(!requests.accept(first, &today));
+        assert!(!requests.accept(week, &today));
+        let (again, _) = requests.begin(Some(default_usage_summary_query()));
+        assert!(!requests.accept(first, &today));
+        let (refresh, _) = requests.begin(None);
+        assert!(requests.accept(refresh, &today));
+        assert!(!requests.accept(again, &today));
+    }
 }

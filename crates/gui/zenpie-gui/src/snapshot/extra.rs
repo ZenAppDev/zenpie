@@ -509,7 +509,8 @@ fn project_trace_row(live: &Live, ctx_index: &ContextWindowIndex<'_>, t: &TraceR
         .or(t.actual_model.as_deref())
         .unwrap_or(&t.target)
         .to_string();
-    let total_out = t.output_tokens.unwrap_or(0) + t.reasoning_tokens.unwrap_or(0);
+    // Output already includes reasoning tokens.
+    let total_out = t.output_tokens.unwrap_or(0);
     let gen_ms = t.generation_ms.or_else(|| {
         t.ttft_ms
             .map(|ttft| t.total_ms.saturating_sub(ttft))
@@ -593,7 +594,7 @@ fn project_buckets(
                 .max(b.cache_read_tokens.saturating_add(b.cache_write_tokens));
             let cache_hit_rate_pct = (prompt_total > 0 && b.cache_read_tokens > 0)
                 .then_some((b.cache_read_tokens as f64 / prompt_total as f64) * 100.0);
-            let avg_tps = compute_tps(b.output_tokens + b.reasoning_tokens, b.generation_ms_sum);
+            let avg_tps = compute_tps(b.output_tokens, b.generation_ms_sum);
             UiUsageBucket {
                 icon: icon_for(k, b.label.as_deref()),
                 key: k.clone(),

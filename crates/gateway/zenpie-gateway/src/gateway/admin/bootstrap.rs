@@ -120,7 +120,7 @@ pub(super) async fn workspace_bootstrap(
                 pipeline::usage_plugin::usage_status(&s),
                 pipeline::usage_plugin::usage_summary(&s, summary_query),
                 pipeline::usage_plugin::usage_budget(&s, q.tz_offset_mins),
-                pipeline::usage_plugin::usage_flow_metrics(&s, Some(90)),
+                pipeline::usage_plugin::usage_flow_metrics(&s, Some(90), q.tz_offset_mins),
             )
         },
     );
@@ -236,7 +236,7 @@ pub(super) async fn workspace_monitor(
         pipeline::usage_plugin::usage_status(&s),
         pipeline::usage_plugin::usage_summary(&s, summary_query),
         pipeline::usage_plugin::usage_budget(&s, q.tz_offset_mins),
-        pipeline::usage_plugin::usage_flow_metrics(&s, Some(90)),
+        pipeline::usage_plugin::usage_flow_metrics(&s, Some(90), q.tz_offset_mins),
     );
     Json(WorkspaceMonitorDto {
         status,
