@@ -4,7 +4,9 @@ mod plugins;
 mod router_settings;
 
 use self::router_settings::synthesize_router_settings_for_runtime;
-pub(crate) use self::router_settings::{effective_router_config, synthesize_router_settings};
+pub(crate) use self::router_settings::{
+    effective_router_config, heal_legacy_prefixed_candidates, synthesize_router_settings,
+};
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;

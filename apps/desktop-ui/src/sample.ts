@@ -376,8 +376,8 @@ export const SAMPLE: UiSnapshot = {
         displayName: '编程模型路由',
         strategy: 'failover',
         candidates: [
-          { enabled: true, provider: 'anthropic', model: 'anthropic/claude-sonnet-4-6' },
-          { enabled: true, provider: 'openai', model: 'openai/gpt-5.3-codex' },
+          { enabled: true, target: 'provider', provider: 'anthropic', model: 'claude-sonnet-4-6', qualifiedId: 'anthropic/claude-sonnet-4-6' },
+          { enabled: true, target: 'provider', provider: 'openai', model: 'gpt-5.3-codex', qualifiedId: 'openai/gpt-5.3-codex' },
         ],
         breakerState: 'closed',
       },
@@ -385,6 +385,7 @@ export const SAMPLE: UiSnapshot = {
     directModels: [
       {
         id: 'anthropic/claude-sonnet-4-6',
+        model: 'claude-sonnet-4-6',
         name: 'Claude Sonnet 4.6',
         vendorId: 'anthropic',
         vendorName: 'Anthropic',
@@ -394,6 +395,7 @@ export const SAMPLE: UiSnapshot = {
       },
       {
         id: 'openai/gpt-5.3-codex',
+        model: 'gpt-5.3-codex',
         name: 'GPT-5.3 Codex',
         vendorId: 'openai',
         vendorName: 'OpenAI',
@@ -403,6 +405,7 @@ export const SAMPLE: UiSnapshot = {
       },
       {
         id: 'deepseek/deepseek-v4',
+        model: 'deepseek-v4',
         name: 'DeepSeek V4',
         vendorId: 'deepseek',
         vendorName: 'DeepSeek',

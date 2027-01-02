@@ -713,6 +713,38 @@ impl ProviderModelsStore {
             .map(|(_, e)| e.plugin_id.clone())
     }
 
+    /// Look up whether `model_id` exists in any usable catalog entry (or custom
+    /// models list) for `provider_id`, returning the owning `plugin_id`.
+    pub(crate) fn resolve_catalog_model_plugin(
+        &self,
+        cfg: &GatewayConfig,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<String> {
+        let provider = provider_id.trim();
+        let model = model_id.trim();
+        if provider.is_empty() || model.is_empty() {
+            return None;
+        }
+        let entries = self.snapshot_cache.load();
+        let mut items: Vec<_> = entries.iter().collect();
+        zenpie_x::sort::sort_by(&mut items, |a, b| a.0.cmp(b.0));
+        for (_, e) in items {
+            if e.provider_id != provider {
+                continue;
+            }
+            if (entry_has_usable_models(e) && e.models.iter().any(|m| m.id == model))
+                || cfg
+                    .provider_custom_models(&e.plugin_id, &e.provider_id)
+                    .iter()
+                    .any(|m| m == model)
+            {
+                return Some(e.plugin_id.clone());
+            }
+        }
+        None
+    }
+
     pub(crate) fn find_fallback_pricing(
         &self,
         cfg: &GatewayConfig,
@@ -967,6 +999,37 @@ impl ProviderModelsStore {
             }
             (n, (n > 0) as u8 * FLAG_SNAP)
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_models_for_test(
+        &self,
+        plugin_id: &str,
+        provider_id: &str,
+        model_ids: &[&str],
+    ) {
+        let items = model_ids
+            .iter()
+            .map(|id| ProviderModelItem {
+                id: (*id).to_string(),
+                name: (*id).to_string(),
+                protocols: vec!["openai_chat".into()],
+                ..ProviderModelItem::default()
+            })
+            .collect();
+        let _ = self.record_results_with_version(
+            vec![BatchRecordInput {
+                plugin_id: plugin_id.to_string(),
+                provider_id: provider_id.to_string(),
+                label: provider_id.to_string(),
+                pool: provider_id.to_string(),
+                protocols: vec!["openai_chat".into()],
+                plugin_version: None,
+                outcome: Ok(items),
+                latency_ms: 1,
+            }],
+            now_unix_secs(),
+        );
     }
 
     pub(super) fn record_results_with_version(

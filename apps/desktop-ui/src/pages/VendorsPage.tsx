@@ -56,17 +56,42 @@ function vendorState(row: UiVendorRow, t: TranslateFn, plural: PluralFn): { text
   return { text: '', bad: false };
 }
 
-function candidateVendorHint(model: string, provider: string | null): string {
-  if (provider && !provider.startsWith('peer:')) return provider;
-  if (provider?.startsWith('peer:')) {
-    const peerPrefix = `${provider.slice('peer:'.length)}/`;
-    return model.startsWith(peerPrefix) ? model.slice(peerPrefix.length) : model;
+function stripSinglePrefix(id: string, scope: string): string {
+  const prefix = `${scope}/`;
+  return scope && id.startsWith(prefix) && id.length > prefix.length ? id.slice(prefix.length) : id;
+}
+
+function candidateQualifiedId(cand: UiRouteCandidate): string {
+  if (cand.qualifiedId) return cand.qualifiedId;
+  if (cand.target === 'peer' && cand.peerId) {
+    return `${cand.peerId}/${cand.model}`;
   }
-  return model;
+  if (cand.provider?.startsWith('peer:')) {
+    const peerId = cand.provider.slice('peer:'.length);
+    return cand.model.startsWith(`${peerId}/`) ? cand.model : `${peerId}/${cand.model}`;
+  }
+  if (cand.provider) {
+    return `${cand.provider}/${cand.model}`;
+  }
+  return cand.model;
+}
+
+function candidateVendorHint(cand: UiRouteCandidate): string {
+  if (cand.target === 'peer' || cand.peerId) return cand.model;
+  if (cand.provider && !cand.provider.startsWith('peer:')) return cand.provider;
+  if (cand.provider?.startsWith('peer:')) {
+    const peerPrefix = `${cand.provider.slice('peer:'.length)}/`;
+    return cand.model.startsWith(peerPrefix) ? cand.model.slice(peerPrefix.length) : cand.model;
+  }
+  return cand.model;
 }
 
 interface CandidateOption {
   id: string;
+  target: 'provider' | 'peer';
+  provider: string | null;
+  peerId: string | null;
+  model: string;
   vendorId: string;
   vendorName: string;
 }
@@ -100,7 +125,7 @@ function RouteEditor({
   const [formError, setFormError] = useState<string | null>(null);
 
   const availableChoices = candidateOptions.filter(
-    (c) => !candidates.some((cand) => cand.model === c.id),
+    (c) => !candidates.some((cand) => candidateQualifiedId(cand) === c.id),
   );
   const selectedModel = availableChoices.some((c) => c.id === candidateModel)
     ? candidateModel
@@ -112,11 +137,18 @@ function RouteEditor({
     if (!choice) return;
     const nextCandidates: UiRouteCandidate[] = [
       ...candidates,
-      { enabled: true, provider: choice.vendorId ?? null, model: choice.id },
+      {
+        enabled: true,
+        target: choice.target,
+        provider: choice.provider,
+        peerId: choice.peerId,
+        model: choice.model,
+        qualifiedId: choice.id,
+      },
     ];
     setCandidates(nextCandidates);
     const nextAvailable = candidateOptions.find(
-      (c) => !nextCandidates.some((cand) => cand.model === c.id),
+      (c) => !nextCandidates.some((cand) => candidateQualifiedId(cand) === c.id),
     );
     setCandidateModel(nextAvailable?.id ?? '');
   };
@@ -242,59 +274,62 @@ function RouteEditor({
         )}
         {candidates.length > 0 ? (
           <ol className="mt-2.5 divide-y rounded-lg border bg-background">
-            {candidates.map((cand, i) => (
-              <li
-                key={`${cand.model}-${i}`}
-                className="flex items-center justify-between gap-2 px-3 py-2 text-[13px]"
-              >
-                <span className="flex min-w-0 items-center gap-2 font-mono text-[12.5px]">
-                  <span className="min-w-6 shrink-0 font-mono text-[12px] text-muted-foreground tabular-nums">
-                    {t('vendors.routes.order', { index: i + 1 })}
+            {candidates.map((cand, i) => {
+              const displayId = candidateQualifiedId(cand);
+              return (
+                <li
+                  key={`${displayId}-${i}`}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-[13px]"
+                >
+                  <span className="flex min-w-0 items-center gap-2 font-mono text-[12.5px]">
+                    <span className="min-w-6 shrink-0 font-mono text-[12px] text-muted-foreground tabular-nums">
+                      {t('vendors.routes.order', { index: i + 1 })}
+                    </span>
+                    <BrandLogo
+                      hint={candidateVendorHint(cand)}
+                      w={15}
+                      marks={marks}
+                    />
+                    <span className="truncate text-foreground">{displayId}</span>
                   </span>
-                  <BrandLogo
-                    hint={candidateVendorHint(cand.model, cand.provider)}
-                    w={15}
-                    marks={marks}
-                  />
-                  <span className="truncate text-foreground">{cand.model}</span>
-                </span>
-                <span className="flex shrink-0 items-center gap-0.5">
-                  {candidates.length > 1 ? (
-                    <>
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        disabled={i === 0}
-                        aria-label={t('vendors.routes.moveUp')}
-                        className="size-6"
-                        onClick={() => moveCandidate(i, -1)}
-                      >
-                        <ArrowUpIcon className="size-3" />
-                      </Button>
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        disabled={i === candidates.length - 1}
-                        aria-label={t('vendors.routes.moveDown')}
-                        className="size-6"
-                        onClick={() => moveCandidate(i, 1)}
-                      >
-                        <ArrowDownIcon className="size-3" />
-                      </Button>
-                    </>
-                  ) : null}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    data-t={`route-cand-remove:${cand.model}`}
-                    className="h-6 px-1.5 text-muted-foreground hover:text-destructive"
-                    onClick={() => removeCandidate(i)}
-                  >
-                    {t('vendors.routes.removeCandidate')}
-                  </Button>
-                </span>
-              </li>
-            ))}
+                  <span className="flex shrink-0 items-center gap-0.5">
+                    {candidates.length > 1 ? (
+                      <>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          disabled={i === 0}
+                          aria-label={t('vendors.routes.moveUp')}
+                          className="size-6"
+                          onClick={() => moveCandidate(i, -1)}
+                        >
+                          <ArrowUpIcon className="size-3" />
+                        </Button>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          disabled={i === candidates.length - 1}
+                          aria-label={t('vendors.routes.moveDown')}
+                          className="size-6"
+                          onClick={() => moveCandidate(i, 1)}
+                        >
+                          <ArrowDownIcon className="size-3" />
+                        </Button>
+                      </>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      data-t={`route-cand-remove:${displayId}`}
+                      className="h-6 px-1.5 text-muted-foreground hover:text-destructive"
+                      onClick={() => removeCandidate(i)}
+                    >
+                      {t('vendors.routes.removeCandidate')}
+                    </Button>
+                  </span>
+                </li>
+              );
+            })}
           </ol>
         ) : null}
       </div>
@@ -368,8 +403,16 @@ function RoutesPanel({
     for (const dm of directModels) {
       if (seen.has(dm.id)) continue;
       seen.add(dm.id);
+      const peerId = dm.isPeer ? (dm.peerId ?? dm.vendorId.replace(/^peer:/, '')) : null;
+      const target: 'provider' | 'peer' = dm.isPeer ? 'peer' : 'provider';
+      const provider = dm.isPeer ? null : dm.vendorId;
+      const model = dm.model ?? stripSinglePrefix(dm.id, dm.isPeer ? (peerId ?? '') : dm.vendorId);
       out.push({
         id: dm.id,
+        target,
+        provider,
+        peerId,
+        model,
         vendorId: dm.vendorId,
         vendorName: dm.vendorName,
       });
@@ -377,8 +420,17 @@ function RoutesPanel({
     for (const c of snapshot.choices) {
       if (routeNames.has(c.id) || seen.has(c.id)) continue;
       seen.add(c.id);
+      const isPeer = c.vendorId.startsWith('peer:');
+      const peerId = isPeer ? c.vendorId.slice('peer:'.length) : null;
+      const target: 'provider' | 'peer' = isPeer ? 'peer' : 'provider';
+      const provider = isPeer ? null : c.vendorId;
+      const model = stripSinglePrefix(c.id, isPeer ? (peerId ?? '') : c.vendorId);
       out.push({
         id: c.id,
+        target,
+        provider,
+        peerId,
+        model,
         vendorId: c.vendorId,
         vendorName: c.vendorName,
       });
@@ -534,7 +586,7 @@ function RoutesPanel({
             }
 
             const uniqueHints = Array.from(
-              new Set(route.candidates.map((c) => candidateVendorHint(c.model, c.provider))),
+              new Set(route.candidates.map((c) => candidateVendorHint(c))),
             ).slice(0, 3);
             const displayName = route.displayName?.trim() || '';
             const hasCustomName = displayName.length > 0 && displayName !== route.name;
@@ -597,12 +649,15 @@ function RoutesPanel({
                         ) : null}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
-                        {route.candidates.map((cand, cIdx) => (
-                          <span key={`${cand.model}-${cIdx}`} className="inline-flex items-center gap-1">
-                            {cIdx > 0 ? <ArrowRightIcon className="size-3 opacity-60" /> : null}
-                            <span className="font-mono text-[12px] text-foreground/85">{cand.model}</span>
-                          </span>
-                        ))}
+                        {route.candidates.map((cand, cIdx) => {
+                          const displayId = candidateQualifiedId(cand);
+                          return (
+                            <span key={`${displayId}-${cIdx}`} className="inline-flex items-center gap-1">
+                              {cIdx > 0 ? <ArrowRightIcon className="size-3 opacity-60" /> : null}
+                              <span className="font-mono text-[12px] text-foreground/85">{displayId}</span>
+                            </span>
+                          );
+                        })}
                       </div>
                     </div>
                   </div>
@@ -664,46 +719,49 @@ function RoutesPanel({
 
                 {route.candidates.length > 1 ? (
                   <ol className="space-y-1 border-t pt-2 pb-3">
-                    {route.candidates.map((cand, cIdx) => (
-                      <li
-                        key={`${cand.model}-${cIdx}`}
-                        className="flex items-center justify-between gap-2 text-[12.5px]"
-                      >
-                        <span className="flex min-w-0 items-center gap-2 font-mono text-[12px] text-muted-foreground">
-                          <span className="min-w-6 shrink-0 font-mono text-[12px] text-foreground tabular-nums">
-                            {t('vendors.routes.order', { index: cIdx + 1 })}
+                    {route.candidates.map((cand, cIdx) => {
+                      const displayId = candidateQualifiedId(cand);
+                      return (
+                        <li
+                          key={`${displayId}-${cIdx}`}
+                          className="flex items-center justify-between gap-2 text-[12.5px]"
+                        >
+                          <span className="flex min-w-0 items-center gap-2 font-mono text-[12px] text-muted-foreground">
+                            <span className="min-w-6 shrink-0 font-mono text-[12px] text-foreground tabular-nums">
+                              {t('vendors.routes.order', { index: cIdx + 1 })}
+                            </span>
+                            <BrandLogo
+                              hint={candidateVendorHint(cand)}
+                              w={14}
+                              marks={snapshot.marks}
+                            />
+                            <span className="truncate">{displayId}</span>
                           </span>
-                          <BrandLogo
-                            hint={candidateVendorHint(cand.model, cand.provider)}
-                            w={14}
-                            marks={snapshot.marks}
-                          />
-                          <span className="truncate">{cand.model}</span>
-                        </span>
-                        <span className="flex shrink-0 items-center gap-0.5">
-                          <Button
-                            size="icon-sm"
-                            variant="ghost"
-                            disabled={cIdx === 0}
-                            aria-label={t('vendors.routes.moveUp')}
-                            className="size-6"
-                            onClick={() => moveCandidate(rIdx, cIdx, -1)}
-                          >
-                            <ArrowUpIcon className="size-3" />
-                          </Button>
-                          <Button
-                            size="icon-sm"
-                            variant="ghost"
-                            disabled={cIdx === route.candidates.length - 1}
-                            aria-label={t('vendors.routes.moveDown')}
-                            className="size-6"
-                            onClick={() => moveCandidate(rIdx, cIdx, 1)}
-                          >
-                            <ArrowDownIcon className="size-3" />
-                          </Button>
-                        </span>
-                      </li>
-                    ))}
+                          <span className="flex shrink-0 items-center gap-0.5">
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              disabled={cIdx === 0}
+                              aria-label={t('vendors.routes.moveUp')}
+                              className="size-6"
+                              onClick={() => moveCandidate(rIdx, cIdx, -1)}
+                            >
+                              <ArrowUpIcon className="size-3" />
+                            </Button>
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              disabled={cIdx === route.candidates.length - 1}
+                              aria-label={t('vendors.routes.moveDown')}
+                              className="size-6"
+                              onClick={() => moveCandidate(rIdx, cIdx, 1)}
+                            >
+                              <ArrowDownIcon className="size-3" />
+                            </Button>
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ol>
                 ) : null}
               </div>
@@ -822,7 +880,15 @@ function RoutesPanel({
                             className={`flex min-w-0 items-center gap-2.5 ${model.enabled ? '' : 'opacity-60'}`}
                           >
                             <BrandLogo
-                              hint={candidateVendorHint(model.id, model.vendorId)}
+                              hint={
+                                model.isPeer
+                                  ? (model.model ??
+                                    stripSinglePrefix(
+                                      model.id,
+                                      model.peerId ?? model.vendorId.replace(/^peer:/, ''),
+                                    ))
+                                  : model.vendorId
+                              }
                               w={15}
                               marks={snapshot.marks}
                             />

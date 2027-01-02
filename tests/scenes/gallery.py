@@ -845,13 +845,13 @@ GALLERY_JS = r"""
             routes: [{
               enabled: true, name: 'coding-fallback', displayName: '编程模型路由', strategy: 'failover',
               candidates: [
-                { enabled: true, provider: 'anthropic', model: 'anthropic/claude-sonnet-4-6' },
-                { enabled: true, provider: 'openai', model: 'openai/gpt-5.3-codex' },
+                { enabled: true, target: 'provider', provider: 'anthropic', model: 'claude-sonnet-4-6', qualifiedId: 'anthropic/claude-sonnet-4-6' },
+                { enabled: true, target: 'provider', provider: 'openai', model: 'gpt-5.3-codex', qualifiedId: 'openai/gpt-5.3-codex' },
               ],
               breakerState: 'closed',
             }],
             directModels: [['anthropic', 'Anthropic', 'claude-sonnet-4-6', 'Claude Sonnet 4.6'], ['openai', 'OpenAI', 'gpt-5.3-codex', 'GPT-5.3 Codex']]
-              .map(([vendorId, vendorName, id, name]) => ({ id: `${vendorId}/${id}`, name, vendorId, vendorName, vendorIcon: null, enabled: true, isPeer: false })),
+              .map(([vendorId, vendorName, id, name]) => ({ id: `${vendorId}/${id}`, model: id, name, vendorId, vendorName, vendorIcon: null, enabled: true, isPeer: false })),
           },
         };
         const rich = () => emitShowcase(richState);

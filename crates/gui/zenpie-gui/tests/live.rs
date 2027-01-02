@@ -235,8 +235,9 @@ fn snapshot_projects_live_usage_and_router_state_cleanly() {
             strategy: "failover".into(),
             candidates: vec![RouterCandidateDto {
                 enabled: true,
+                target: Some("provider".into()),
                 provider: Some("anthropic".into()),
-                model: OPUS.into(),
+                model: "opus".into(),
                 ..Default::default()
             }],
             ..Default::default()
@@ -250,7 +251,11 @@ fn snapshot_projects_live_usage_and_router_state_cleanly() {
     assert_eq!(summary.error_requests, 1);
     assert_eq!(snap.router.default_route.as_deref(), Some("coding"));
     assert_eq!(snap.router.routes.len(), 1);
-    assert_eq!(snap.router.routes[0].candidates[0].model, OPUS);
+    assert_eq!(snap.router.routes[0].candidates[0].model, "opus");
+    assert_eq!(
+        snap.router.routes[0].candidates[0].qualified_id.as_deref(),
+        Some(OPUS)
+    );
 }
 
 #[test]

@@ -794,11 +794,29 @@ pub(super) fn sync_routes_for_entries(
     };
     let router_id = active_router.plugin_id;
     let mut preview_cfg = (*s.config()).clone();
-    if sync_routes_with_router_id(&mut preview_cfg, Some(&router_id), Some(active_plugins)) == 0 {
+    let pruned =
+        sync_routes_with_router_id(&mut preview_cfg, Some(&router_id), Some(active_plugins));
+    let preview_snapshot = preview_cfg.clone();
+    let healed = crate::gateway::state::heal_legacy_prefixed_candidates(
+        &mut preview_cfg.router,
+        &preview_snapshot,
+        &s.provider_models,
+    );
+    if pruned == 0 && healed == 0 {
         return Ok(Vec::new());
     }
     let mut edit = s.begin_config_edit("router.models_synced");
     sync_routes_with_router_id(&mut edit.config, Some(&router_id), Some(active_plugins));
+    let cfg_snapshot = edit.config.clone();
+    let healed = crate::gateway::state::heal_legacy_prefixed_candidates(
+        &mut edit.config.router,
+        &cfg_snapshot,
+        &s.provider_models,
+    );
+    if healed > 0 {
+        let view = edit.config.router.to_legacy_value();
+        mirror_router_settings(&mut edit.config, Some(&router_id), &view);
+    }
     edit.commit()?;
     Ok(Vec::new())
 }

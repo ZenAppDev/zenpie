@@ -537,7 +537,14 @@ pub(crate) async fn import_gateway_snapshot(
                 }
                 if let Some(rec) = &parsed_router {
                     let pid_refs: Vec<&str> = router_pids.iter().map(String::as_str).collect();
-                    crate::gateway::state::apply_router_config(cfg, &pid_refs, rec.clone())?;
+                    let mut next_router = rec.clone();
+                    next_router.normalize();
+                    crate::gateway::state::heal_legacy_prefixed_candidates(
+                        &mut next_router,
+                        cfg,
+                        &s.provider_models,
+                    );
+                    crate::gateway::state::apply_router_config(cfg, &pid_refs, next_router)?;
                 } else if let Some(settings_obj) = v.get("settings").and_then(Value::as_object) {
                     for (pid, mods) in settings_obj {
                         if let Some(def) = mods.get("default")
@@ -549,7 +556,12 @@ pub(crate) async fn import_gateway_snapshot(
                                     || obj.contains_key("auto_group_models")
                             })
                         {
-                            let parsed = RouterConfig::from_legacy_value(def);
+                            let mut parsed = RouterConfig::from_legacy_value(def);
+                            crate::gateway::state::heal_legacy_prefixed_candidates(
+                                &mut parsed,
+                                cfg,
+                                &s.provider_models,
+                            );
                             crate::gateway::state::apply_router_config(
                                 cfg,
                                 &[pid.as_str()],
