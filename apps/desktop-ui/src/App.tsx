@@ -41,6 +41,7 @@ import { Scroll } from './scroll';
 import {
   defaultWorkspaceView,
   rememberWorkspaceView,
+  resolveNavigatePage,
   transitionWorkspaceView,
   type WorkspaceViewMemory,
   type WorkspaceViewState,
@@ -547,27 +548,12 @@ function DesktopShell() {
     let gone = false;
     void bridge
       .onNavigate((nav) => {
-        const p = nav.page?.toLowerCase();
-        if (!p) return;
-        if (p === 'agents') setTab('agents');
-        else if (p === 'tools' || p === 'ext' || p === 'matrix' || p === 'mcp' || p === 'skills') setTab('ext');
-        else if (p === 'models' || p === 'vendors' || p === 'prov') setTab('prov');
-        else if (p === 'live' || p === 'requests') setTab('live');
-        else if (p === 'usage' || p === 'use') setTab('use');
-        else if (p === 'settings:general' || p === 'general' || p === 'app') {
-          setTab('set');
-          setSettingsSection('general');
-        } else if (p === 'settings:network' || p === 'network') {
-          setTab('set');
-          setSettingsSection('network');
-        } else if (p === 'settings:sync' || p === 'sync') {
-          setTab('set');
-          setSettingsSection('sync');
-        } else if (p === 'update' || p === 'ota') {
-          setTab('set');
-          setSettingsSection('general');
-          void bridge.otaCheck().then(commitSnapshot);
-        } else if (p === 'settings' || p === 'set' || p === 'plugins') setTab('set');
+        const action = resolveNavigatePage(nav.page);
+        if (!action) return;
+        setTab(action.tab);
+        if (action.vendorView) setVendorView(action.vendorView);
+        if (action.settingsSection) setSettingsSection(action.settingsSection);
+        if (action.checkOta) void bridge.otaCheck().then(commitSnapshot);
       })
       .then((fn) => (gone ? fn() : (stop = fn)));
     return () => {

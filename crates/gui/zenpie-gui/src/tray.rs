@@ -22,6 +22,82 @@ const MAX_LIVE_ROWS: usize = 3;
 const MAX_RECENT_ROWS: usize = 2;
 const MAX_VENDOR_ROWS: usize = 4;
 const MAX_WINDOWS_PER_VENDOR: usize = 2;
+pub const PANEL_EDGE_MARGIN: f64 = 8.0;
+pub const PANEL_TOP_GAP: f64 = 4.0;
+pub const TRAY_ICON_ALPHA_NORMAL: f64 = 1.0;
+pub const TRAY_ICON_ALPHA_OFFLINE: f64 = 0.35;
+
+pub const fn status_icon_alpha(service_down: bool) -> f64 {
+    if service_down {
+        TRAY_ICON_ALPHA_OFFLINE
+    } else {
+        TRAY_ICON_ALPHA_NORMAL
+    }
+}
+
+pub fn live_service_down(live: &Live) -> bool {
+    use zenpie_gui_model::session::InstanceConnectionState;
+    matches!(
+        live.service,
+        InstanceConnectionState::Stopped
+            | InstanceConnectionState::Disconnected
+            | InstanceConnectionState::NotInstalled
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayDeepLink {
+    Default,
+    Live,
+    Vendors,
+    Usage,
+}
+
+impl TrayDeepLink {
+    pub const fn page_key(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Live => Some("live"),
+            Self::Vendors => Some("vendors"),
+            Self::Usage => Some("usage"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Computes the flat borderless panel frame anchored below `anchor` and clamped inside `visible_screen`
+/// (AppKit bottom-left screen coordinate system).
+pub fn compute_panel_frame(
+    anchor: PanelRect,
+    visible_screen: PanelRect,
+    panel_width: f64,
+    panel_height: f64,
+) -> PanelRect {
+    let min_x = visible_screen.x + PANEL_EDGE_MARGIN;
+    let max_x =
+        (visible_screen.x + visible_screen.width - panel_width - PANEL_EDGE_MARGIN).max(min_x);
+    let centered_x = anchor.x + (anchor.width - panel_width) * 0.5;
+    let x = centered_x.clamp(min_x, max_x);
+
+    let max_top = visible_screen.y + visible_screen.height - PANEL_TOP_GAP;
+    let top = (anchor.y - PANEL_TOP_GAP).min(max_top);
+    let min_y = visible_screen.y + PANEL_EDGE_MARGIN;
+    let y = (top - panel_height).max(min_y);
+
+    PanelRect {
+        x,
+        y,
+        width: panel_width,
+        height: panel_height,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UsageRange {
@@ -138,6 +214,10 @@ pub struct TraySummary {
 }
 
 impl TraySummary {
+    pub const fn status_icon_alpha(&self) -> f64 {
+        status_icon_alpha(self.service_down)
+    }
+
     pub fn from_live(live: &Live) -> Self {
         Self::from_live_with_range_locale(live, UsageRange::Today, Locale::ZhCn)
     }
@@ -274,13 +354,10 @@ impl TraySummary {
                     let denom = u
                         .input_tokens
                         .max(u.cache_read_tokens.saturating_add(u.cache_write_tokens));
-                    (denom > 0 && u.cache_read_tokens > 0)
-                        .then_some((u.cache_read_tokens as f64 / denom as f64) * 100.0)
+                    (denom > 0).then_some((u.cache_read_tokens as f64 / denom as f64) * 100.0)
                 });
-                if let Some(hit) = cache_hit
-                    && hit >= 1.0
-                {
-                    let pct_s = format!("{hit:.0}");
+                if let Some(hit) = cache_hit {
+                    let pct_s = format!("{:.0}", hit.clamp(0.0, 100.0));
                     parts.push(tray_fmt(locale, TrayKey::UsageCacheHit, &[("pct", &pct_s)]));
                 }
                 let req_s = u.requests.to_string();
@@ -1201,30 +1278,36 @@ mod macos {
     use std::borrow::Cow;
     use std::cell::{Cell, RefCell};
     use std::path::Path;
+    use std::ptr::NonNull;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
 
+    use block2::RcBlock;
     use dispatch2::DispatchQueue;
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
     use objc2::{
         AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
     };
     use objc2_app_kit::{
-        NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-        NSApplicationActivationPolicy, NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep,
-        NSButton, NSColor, NSEvent, NSFont, NSFontWeightLight, NSFontWeightMedium,
-        NSFontWeightRegular, NSFontWeightSemibold, NSImage, NSImageScaling,
-        NSImageSymbolConfiguration, NSImageSymbolScale, NSImageView, NSLayoutAttribute,
-        NSLayoutConstraint, NSLayoutConstraintOrientation, NSLayoutPriorityDefaultHigh,
-        NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired, NSLineBreakMode, NSPopover,
-        NSPopoverBehavior, NSSquareStatusItemLength, NSStackView, NSStatusBar, NSStatusItem,
-        NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
-        NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSVisualEffectBlendingMode,
-        NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBezierPath,
+        NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSEvent, NSEventMask, NSFont,
+        NSFontWeightLight, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSImage,
+        NSImageScaling, NSImageSymbolConfiguration, NSImageSymbolScale, NSImageView,
+        NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation,
+        NSLayoutPriorityDefaultHigh, NSLayoutPriorityDefaultLow, NSLayoutPriorityRequired,
+        NSLineBreakMode, NSPanel, NSScreen, NSSquareStatusItemLength, NSStackView, NSStatusBar,
+        NSStatusItem, NSStatusWindowLevel, NSTextAlignment, NSTextField, NSTrackingArea,
+        NSTrackingAreaOptions, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
+        NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+        NSVisualEffectView, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+        NSWindowDelegate, NSWindowStyleMask,
     };
     use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
-    use objc2_foundation::{NSArray, NSData, NSDictionary, NSObjectProtocol, NSRectEdge, NSString};
+    use objc2_foundation::{
+        NSArray, NSData, NSDictionary, NSNotification, NSObjectProtocol, NSString,
+    };
     use tokio::sync::mpsc::UnboundedSender;
     use zenpie_api::{UsageSummaryQuery, UsageTracesQuery};
     use zenpie_gui_model::i18n::{Locale, TrayKey, tray_fmt, tray_text};
@@ -1232,12 +1315,16 @@ mod macos {
     use zenpie_gui_model::tray_memory::{TrayWindowLifecycle, reclaim_tray_idle_memory};
 
     use super::{
-        StatusTone, TrayQuotaDisplay, TrayQuotaEntry, TrayQuotaMeter, TrayRequestRow, TraySummary,
-        TrayUsageStrip, UsageRange, cached_rasterize_svg_png, showcase_summary,
+        PanelRect, StatusTone, TRAY_ICON_ALPHA_NORMAL, TrayDeepLink, TrayQuotaDisplay,
+        TrayQuotaEntry, TrayQuotaMeter, TrayRequestRow, TraySummary, TrayUsageStrip, UsageRange,
+        cached_rasterize_svg_png, compute_panel_frame, live_service_down, showcase_summary,
+        status_icon_alpha,
     };
     use crate::live::Live;
 
     const POPOVER_W: CGFloat = 372.0;
+    const PANEL_CORNER_RADIUS: CGFloat = 12.0;
+    const ESC_KEY_CODE: u16 = 53;
     const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 
     // Official @lobehub/icons-static-svg 64x64 Retina PNG brand assets.
@@ -1258,6 +1345,7 @@ mod macos {
     struct Palette {
         dark: bool,
         bg: Rgba,
+        panel_border: Rgba,
         hover: Rgba,
         pill_neutral_bg: Rgba,
         ink: Rgba,
@@ -1285,6 +1373,7 @@ mod macos {
                 Self {
                     dark: true,
                     bg: (0.114, 0.118, 0.129, 1.0),
+                    panel_border: (1.0, 1.0, 1.0, 0.14),
                     hover: (1.0, 1.0, 1.0, 0.065),
                     pill_neutral_bg: (1.0, 1.0, 1.0, 0.08),
                     ink: (0.940, 0.948, 0.964, 1.0),
@@ -1309,6 +1398,7 @@ mod macos {
                 Self {
                     dark: false,
                     bg: (0.994, 0.994, 0.996, 1.0),
+                    panel_border: (0.0, 0.0, 0.0, 0.10),
                     hover: (0.0, 0.0, 0.0, 0.048),
                     pill_neutral_bg: (0.0, 0.0, 0.0, 0.055),
                     ink: (0.095, 0.098, 0.110, 1.0),
@@ -1368,6 +1458,7 @@ mod macos {
     struct FillIvars {
         rgba: Rgba,
         radius: CGFloat,
+        border: Option<Rgba>,
     }
 
     define_class!(
@@ -1380,18 +1471,34 @@ mod macos {
             #[unsafe(method(drawRect:))]
             fn draw_rect(&self, _dirty: CGRect) {
                 let iv = self.ivars();
-                if iv.rgba.3 <= 0.0 {
-                    return;
-                }
-                color(iv.rgba).setFill();
                 let bounds = self.bounds();
-                if iv.radius > 0.0 {
-                    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
-                        bounds, iv.radius, iv.radius,
-                    )
-                    .fill();
-                } else {
-                    NSBezierPath::fillRect(bounds);
+                if iv.rgba.3 > 0.0 {
+                    color(iv.rgba).setFill();
+                    if iv.radius > 0.0 {
+                        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                            bounds, iv.radius, iv.radius,
+                        )
+                        .fill();
+                    } else {
+                        NSBezierPath::fillRect(bounds);
+                    }
+                }
+                if let Some(border) = iv.border
+                    && border.3 > 0.0
+                {
+                    color(border).setStroke();
+                    let inset = CGRect::new(
+                        CGPoint::new(bounds.origin.x + 0.5, bounds.origin.y + 0.5),
+                        CGSize::new(
+                            (bounds.size.width - 1.0).max(0.0),
+                            (bounds.size.height - 1.0).max(0.0),
+                        ),
+                    );
+                    let r = (iv.radius - 0.5).max(0.0);
+                    let path =
+                        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inset, r, r);
+                    path.setLineWidth(1.0);
+                    path.stroke();
                 }
             }
         }
@@ -1404,8 +1511,151 @@ mod macos {
             rgba: Rgba,
             radius: CGFloat,
         ) -> Retained<Self> {
-            let this = mtm.alloc::<Self>().set_ivars(FillIvars { rgba, radius });
+            Self::new_bordered(mtm, frame, rgba, radius, None)
+        }
+
+        fn new_bordered(
+            mtm: MainThreadMarker,
+            frame: CGRect,
+            rgba: Rgba,
+            radius: CGFloat,
+            border: Option<Rgba>,
+        ) -> Retained<Self> {
+            let this = mtm.alloc::<Self>().set_ivars(FillIvars {
+                rgba,
+                radius,
+                border,
+            });
             unsafe { msg_send![super(this), initWithFrame: frame] }
+        }
+    }
+
+    struct BorderOverlayIvars {
+        rgba: Rgba,
+        radius: CGFloat,
+    }
+
+    define_class!(
+        #[unsafe(super(NSView))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = BorderOverlayIvars]
+        struct PanelBorderView;
+
+        impl PanelBorderView {
+            #[unsafe(method(hitTest:))]
+            fn hit_test(&self, _point: CGPoint) -> *mut NSView {
+                std::ptr::null_mut()
+            }
+
+            #[unsafe(method(drawRect:))]
+            fn draw_rect(&self, _dirty: CGRect) {
+                let iv = self.ivars();
+                if iv.rgba.3 <= 0.0 {
+                    return;
+                }
+                let b = self.bounds();
+                let inset = CGRect::new(
+                    CGPoint::new(b.origin.x + 0.5, b.origin.y + 0.5),
+                    CGSize::new((b.size.width - 1.0).max(0.0), (b.size.height - 1.0).max(0.0)),
+                );
+                let r = (iv.radius - 0.5).max(0.0);
+                color(iv.rgba).setStroke();
+                let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inset, r, r);
+                path.setLineWidth(1.0);
+                path.stroke();
+            }
+        }
+    );
+
+    impl PanelBorderView {
+        fn new(mtm: MainThreadMarker, rgba: Rgba, radius: CGFloat) -> Retained<Self> {
+            let this = mtm
+                .alloc::<Self>()
+                .set_ivars(BorderOverlayIvars { rgba, radius });
+            let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(POPOVER_W, 240.0));
+            let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+            view.setTranslatesAutoresizingMaskIntoConstraints(false);
+            view
+        }
+    }
+
+    define_class!(
+        #[unsafe(super(NSPanel))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = ()]
+        struct TrayPanel;
+
+        impl TrayPanel {
+            #[unsafe(method(canBecomeKeyWindow))]
+            fn can_become_key_window(&self) -> bool {
+                true
+            }
+
+            #[unsafe(method(canBecomeMainWindow))]
+            fn can_become_main_window(&self) -> bool {
+                false
+            }
+
+            #[unsafe(method(cancelOperation:))]
+            fn cancel_operation(&self, _sender: Option<&AnyObject>) {
+                self.request_dismiss();
+            }
+
+            #[unsafe(method(keyDown:))]
+            fn key_down(&self, event: &NSEvent) {
+                if event.keyCode() == ESC_KEY_CODE {
+                    self.request_dismiss();
+                    return;
+                }
+                unsafe {
+                    let _: () = msg_send![super(self), keyDown: event];
+                }
+            }
+        }
+    );
+
+    impl TrayPanel {
+        fn request_dismiss(&self) {
+            if let Some(delegate) = self.delegate() {
+                let obj: &AnyObject = ProtocolObject::as_ref(&delegate);
+                unsafe {
+                    let _: () = msg_send![obj, dismissPanel: self];
+                }
+            } else {
+                self.orderOut(None);
+            }
+        }
+
+        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            let this = mtm.alloc::<Self>().set_ivars(());
+            let rect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(POPOVER_W, 240.0));
+            let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
+            let panel: Retained<Self> = unsafe {
+                msg_send![
+                    super(this),
+                    initWithContentRect: rect,
+                    styleMask: style,
+                    backing: NSBackingStoreType::Buffered,
+                    defer: false
+                ]
+            };
+            panel.setFloatingPanel(true);
+            panel.setBecomesKeyOnlyIfNeeded(false);
+            panel.setWorksWhenModal(true);
+            panel.setLevel(NSStatusWindowLevel);
+            panel.setOpaque(false);
+            panel.setBackgroundColor(Some(&NSColor::clearColor()));
+            panel.setHasShadow(true);
+            panel.setMovable(false);
+            panel.setHidesOnDeactivate(false);
+            panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
+            panel.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary
+                    | NSWindowCollectionBehavior::Transient
+                    | NSWindowCollectionBehavior::IgnoresCycle,
+            );
+            panel
         }
     }
 
@@ -2270,7 +2520,10 @@ mod macos {
 
     struct TrayIvars {
         status_item: RefCell<Option<Retained<NSStatusItem>>>,
-        popover: RefCell<Option<Retained<NSPopover>>>,
+        icon_dimmed: Cell<bool>,
+        panel: RefCell<Option<Retained<TrayPanel>>>,
+        global_monitor: RefCell<Option<Retained<AnyObject>>>,
+        local_key_monitor: RefCell<Option<Retained<AnyObject>>>,
         lifecycle: RefCell<TrayWindowLifecycle>,
         data: Arc<Mutex<TrayData>>,
         usage_range: Arc<Mutex<UsageRange>>,
@@ -2286,17 +2539,56 @@ mod macos {
 
         unsafe impl NSObjectProtocol for TrayController {}
 
+        unsafe impl NSWindowDelegate for TrayController {
+            #[unsafe(method(windowDidResignKey:))]
+            fn window_did_resign_key(&self, _notification: &NSNotification) {
+                let screenshot_mode =
+                    std::env::var_os("ZENPIE_TRAY_SCREENSHOT").is_some_and(|v| !v.is_empty());
+                if screenshot_mode {
+                    return;
+                }
+                let mtm = MainThreadMarker::from(self);
+                if self.is_mouse_in_status_button(mtm) {
+                    return;
+                }
+                self.close_panel();
+            }
+        }
+
         impl TrayController {
-            #[unsafe(method(togglePopover:))]
-            fn toggle_popover(&self, _sender: Option<&AnyObject>) {
+            #[unsafe(method(togglePanel:))]
+            fn toggle_panel(&self, _sender: Option<&AnyObject>) {
                 let mtm = MainThreadMarker::from(self);
                 self.toggle_impl(mtm);
             }
 
+            #[unsafe(method(dismissPanel:))]
+            fn dismiss_panel(&self, _sender: Option<&AnyObject>) {
+                self.close_panel();
+            }
+
             #[unsafe(method(openMainWindow:))]
             fn open_main_window(&self, _sender: Option<&AnyObject>) {
-                self.close_popover();
-                launch_gui_process();
+                self.close_panel();
+                launch_gui_process(TrayDeepLink::Default);
+            }
+
+            #[unsafe(method(openLivePage:))]
+            fn open_live_page(&self, _sender: Option<&AnyObject>) {
+                self.close_panel();
+                launch_gui_process(TrayDeepLink::Live);
+            }
+
+            #[unsafe(method(openVendorsPage:))]
+            fn open_vendors_page(&self, _sender: Option<&AnyObject>) {
+                self.close_panel();
+                launch_gui_process(TrayDeepLink::Vendors);
+            }
+
+            #[unsafe(method(openUsagePage:))]
+            fn open_usage_page(&self, _sender: Option<&AnyObject>) {
+                self.close_panel();
+                launch_gui_process(TrayDeepLink::Usage);
             }
 
             #[unsafe(method(refreshNow:))]
@@ -2334,7 +2626,7 @@ mod macos {
             #[unsafe(method(quitTray:))]
             fn quit_tray(&self, _sender: Option<&AnyObject>) {
                 let mtm = MainThreadMarker::from(self);
-                self.close_popover();
+                self.close_panel();
                 NSApplication::sharedApplication(mtm).terminate(None);
             }
         }
@@ -2350,7 +2642,10 @@ mod macos {
         ) -> Retained<Self> {
             let this = mtm.alloc::<Self>().set_ivars(TrayIvars {
                 status_item: RefCell::new(None),
-                popover: RefCell::new(None),
+                icon_dimmed: Cell::new(false),
+                panel: RefCell::new(None),
+                global_monitor: RefCell::new(None),
+                local_key_monitor: RefCell::new(None),
                 lifecycle: RefCell::new(TrayWindowLifecycle::new()),
                 data,
                 usage_range,
@@ -2370,6 +2665,18 @@ mod macos {
                 && let Some(button) = item.button(mtm)
             {
                 button.setToolTip(Some(&NSString::from_str(tip)));
+            }
+        }
+
+        fn update_status_icon_opacity(&self, mtm: MainThreadMarker, service_down: bool) {
+            if self.ivars().icon_dimmed.get() == service_down {
+                return;
+            }
+            self.ivars().icon_dimmed.set(service_down);
+            if let Some(item) = self.ivars().status_item.borrow().as_ref()
+                && let Some(button) = item.button(mtm)
+            {
+                button.setAlphaValue(status_icon_alpha(service_down));
             }
         }
 
@@ -2395,69 +2702,196 @@ mod macos {
                 }
                 unsafe {
                     button.setTarget(Some(self));
-                    button.setAction(Some(sel!(togglePopover:)));
+                    button.setAction(Some(sel!(togglePanel:)));
                 }
                 let tip = tray_text(self.current_locale(), TrayKey::TooltipDefault);
                 button.setToolTip(Some(&NSString::from_str(tip)));
+                button.setAlphaValue(TRAY_ICON_ALPHA_NORMAL);
             }
 
-            let popover = NSPopover::new(mtm);
-            popover.setBehavior(NSPopoverBehavior::Transient);
-            popover.setAnimates(false);
+            let panel = TrayPanel::new(mtm);
+            panel.setDelegate(Some(ProtocolObject::from_ref(self)));
 
             *self.ivars().status_item.borrow_mut() = Some(item);
-            *self.ivars().popover.borrow_mut() = Some(popover);
+            *self.ivars().panel.borrow_mut() = Some(panel);
+        }
+
+        fn is_panel_shown(&self) -> bool {
+            self.ivars()
+                .panel
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.isVisible())
+        }
+
+        fn status_button_screen_rect(&self, mtm: MainThreadMarker) -> Option<CGRect> {
+            let item = self.ivars().status_item.borrow().clone()?;
+            let button = item.button(mtm)?;
+            let win = button.window()?;
+            let in_win = button.convertRect_toView(button.bounds(), None);
+            Some(win.convertRectToScreen(in_win))
+        }
+
+        fn is_mouse_in_status_button(&self, mtm: MainThreadMarker) -> bool {
+            let Some(rect) = self.status_button_screen_rect(mtm) else {
+                return false;
+            };
+            let pt = NSEvent::mouseLocation();
+            pt.x >= rect.origin.x
+                && pt.x <= rect.origin.x + rect.size.width
+                && pt.y >= rect.origin.y
+                && pt.y <= rect.origin.y + rect.size.height
+        }
+
+        fn install_dismiss_monitors(&self) {
+            self.remove_dismiss_monitors();
+            let ctrl_ptr = (self as *const TrayController) as usize;
+            let global_mask = NSEventMask::LeftMouseDown
+                | NSEventMask::RightMouseDown
+                | NSEventMask::OtherMouseDown;
+            let global_block = RcBlock::new(move |_event: NonNull<NSEvent>| {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    let ctrl = unsafe { &*(ctrl_ptr as *const TrayController) };
+                    if ctrl.is_panel_shown() && !ctrl.is_mouse_in_status_button(mtm) {
+                        ctrl.close_panel();
+                    }
+                }
+            });
+            let global_mon =
+                NSEvent::addGlobalMonitorForEventsMatchingMask_handler(global_mask, &global_block);
+            *self.ivars().global_monitor.borrow_mut() = global_mon;
+
+            let local_block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+                let ev = unsafe { event.as_ref() };
+                if ev.keyCode() == ESC_KEY_CODE
+                    && let Some(_mtm) = MainThreadMarker::new()
+                {
+                    let ctrl = unsafe { &*(ctrl_ptr as *const TrayController) };
+                    if ctrl.is_panel_shown() {
+                        ctrl.close_panel();
+                        return std::ptr::null_mut();
+                    }
+                }
+                event.as_ptr()
+            });
+            let local_mon = unsafe {
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                    NSEventMask::KeyDown,
+                    &local_block,
+                )
+            };
+            *self.ivars().local_key_monitor.borrow_mut() = local_mon;
+        }
+
+        fn remove_dismiss_monitors(&self) {
+            let global_mon = self.ivars().global_monitor.borrow_mut().take();
+            let local_mon = self.ivars().local_key_monitor.borrow_mut().take();
+            if let Some(mon) = global_mon {
+                unsafe { NSEvent::removeMonitor(&mon) };
+            }
+            if let Some(mon) = local_mon {
+                unsafe { NSEvent::removeMonitor(&mon) };
+            }
         }
 
         fn toggle_impl(&self, mtm: MainThreadMarker) {
-            let is_shown = self
-                .ivars()
-                .popover
-                .borrow()
-                .as_ref()
-                .is_some_and(|p| p.isShown());
-            if is_shown {
-                self.close_popover();
+            if self.is_panel_shown() {
+                self.close_panel();
             } else {
-                self.show_popover(mtm);
+                self.show_panel(mtm);
             }
         }
 
-        fn show_popover(&self, mtm: MainThreadMarker) {
+        fn show_panel(&self, mtm: MainThreadMarker) {
+            let screenshot_mode =
+                std::env::var_os("ZENPIE_TRAY_SCREENSHOT").is_some_and(|v| !v.is_empty());
             self.request_backend_refresh();
             self.rebuild_content(mtm);
             self.ivars().lifecycle.borrow_mut().on_popup_opening();
-            if let (Some(popover), Some(item)) = (
-                self.ivars().popover.borrow().as_ref(),
-                self.ivars().status_item.borrow().as_ref(),
-            ) && let Some(button) = item.button(mtm)
-            {
-                popover.showRelativeToRect_ofView_preferredEdge(
-                    button.bounds(),
-                    &button,
-                    NSRectEdge::MinY,
-                );
+            if let Some(panel) = self.ivars().panel.borrow().clone() {
+                if screenshot_mode {
+                    panel.orderFront(None);
+                } else {
+                    panel.makeKeyAndOrderFront(None);
+                    let app = NSApplication::sharedApplication(mtm);
+                    if app.respondsToSelector(sel!(activate)) {
+                        app.activate();
+                    } else {
+                        #[expect(deprecated)]
+                        app.activateIgnoringOtherApps(true);
+                    }
+                    self.install_dismiss_monitors();
+                }
             }
         }
 
-        fn close_popover(&self) {
-            if let Some(popover) = self.ivars().popover.borrow().as_ref() {
-                unsafe { popover.performClose(None) };
+        fn close_panel(&self) {
+            self.remove_dismiss_monitors();
+            let was_open = !self.ivars().lifecycle.borrow().is_tray_idle();
+            if was_open {
+                self.ivars().lifecycle.borrow_mut().on_popup_closed();
             }
-            self.ivars().lifecycle.borrow_mut().on_popup_closed();
-            reclaim_tray_idle_memory();
+            if let Some(panel) = self.ivars().panel.borrow().clone() {
+                panel.orderOut(None);
+                panel.setContentViewController(None);
+            }
+            if was_open {
+                reclaim_tray_idle_memory();
+            }
         }
 
         fn refresh_if_open(&self, mtm: MainThreadMarker) {
-            let is_shown = self
-                .ivars()
-                .popover
-                .borrow()
-                .as_ref()
-                .is_some_and(|p| p.isShown());
-            if is_shown {
+            if self.is_panel_shown() {
                 self.rebuild_content(mtm);
             }
+        }
+
+        fn position_panel(&self, mtm: MainThreadMarker, panel: &TrayPanel, height: CGFloat) {
+            let anchor_rect = self.status_button_screen_rect(mtm).unwrap_or_else(|| {
+                CGRect::new(CGPoint::new(800.0, 900.0), CGSize::new(24.0, 24.0))
+            });
+            let anchor_center = CGPoint::new(
+                anchor_rect.origin.x + anchor_rect.size.width * 0.5,
+                anchor_rect.origin.y + anchor_rect.size.height * 0.5,
+            );
+            let screens = NSScreen::screens(mtm);
+            let target_screen = screens
+                .iter()
+                .find(|s| {
+                    let f = s.frame();
+                    anchor_center.x >= f.origin.x
+                        && anchor_center.x <= f.origin.x + f.size.width
+                        && anchor_center.y >= f.origin.y
+                        && anchor_center.y <= f.origin.y + f.size.height
+                })
+                .or_else(|| NSScreen::mainScreen(mtm));
+            let visible = target_screen
+                .map(|s| s.visibleFrame())
+                .unwrap_or_else(|| CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1440.0, 875.0)));
+            let frame = compute_panel_frame(
+                PanelRect {
+                    x: anchor_rect.origin.x,
+                    y: anchor_rect.origin.y,
+                    width: anchor_rect.size.width,
+                    height: anchor_rect.size.height,
+                },
+                PanelRect {
+                    x: visible.origin.x,
+                    y: visible.origin.y,
+                    width: visible.size.width,
+                    height: visible.size.height,
+                },
+                POPOVER_W,
+                height,
+            );
+            panel.setFrame_display(
+                CGRect::new(
+                    CGPoint::new(frame.x, frame.y),
+                    CGSize::new(frame.width, frame.height),
+                ),
+                true,
+            );
+            panel.invalidateShadow();
         }
 
         fn rebuild_content(&self, mtm: MainThreadMarker) {
@@ -2483,15 +2917,15 @@ mod macos {
                     }
                 }
             };
+            self.update_status_icon_opacity(mtm, snap.service_down);
             let (dark, forced_dark) = resolve_dark_mode(mtm);
             let pal = Palette::for_mode(dark);
             let screenshot_mode =
                 std::env::var_os("ZENPIE_TRAY_SCREENSHOT").is_some_and(|v| !v.is_empty());
-            let (view, height) =
-                build_popover_view(mtm, &snap, self, pal, locale, !screenshot_mode);
+            let (view, height) = build_panel_view(mtm, &snap, self, pal, locale, !screenshot_mode);
             let vc = NSViewController::new(mtm);
             vc.setView(&view);
-            if let Some(popover) = self.ivars().popover.borrow().as_ref() {
+            if let Some(panel) = self.ivars().panel.borrow().clone() {
                 if let Some(force) = forced_dark {
                     let appearance_name = unsafe {
                         if force {
@@ -2501,20 +2935,20 @@ mod macos {
                         }
                     };
                     if let Some(app_appearance) = NSAppearance::appearanceNamed(appearance_name) {
-                        popover.setAppearance(Some(&app_appearance));
+                        panel.setAppearance(Some(&app_appearance));
                     }
                 }
-                popover.setContentSize(CGSize::new(POPOVER_W, height));
-                popover.setContentViewController(Some(&vc));
+                panel.setContentViewController(Some(&vc));
+                self.position_panel(mtm, &panel, height);
             }
         }
 
         fn capture_screenshot(&self, mtm: MainThreadMarker, path: &Path) {
-            self.show_popover(mtm);
-            let Some(popover) = self.ivars().popover.borrow().clone() else {
+            self.show_panel(mtm);
+            let Some(panel) = self.ivars().panel.borrow().clone() else {
                 return;
             };
-            let Some(vc) = popover.contentViewController() else {
+            let Some(vc) = panel.contentViewController() else {
                 return;
             };
             let view = vc.view();
@@ -2734,13 +3168,14 @@ mod macos {
         mtm: MainThreadMarker,
         title: &str,
         controller: &TrayController,
+        action: objc2::runtime::Sel,
         pal: Palette,
     ) -> Retained<NSButton> {
         let btn = unsafe {
             NSButton::buttonWithTitle_target_action(
                 &NSString::from_str(title),
                 Some(controller),
-                Some(sel!(openMainWindow:)),
+                Some(action),
                 mtm,
             )
         };
@@ -2820,6 +3255,7 @@ mod macos {
         mtm: MainThreadMarker,
         content: &NSView,
         controller: &TrayController,
+        action: objc2::runtime::Sel,
         inset_y: CGFloat,
         pal: Palette,
     ) -> Retained<NSView> {
@@ -2827,7 +3263,7 @@ mod macos {
             mtm,
             content,
             controller,
-            sel!(openMainWindow:),
+            action,
             HoverBox {
                 tooltip: None,
                 inset_x: 6.0,
@@ -2996,19 +3432,34 @@ mod macos {
         title: &str,
         link_title: Option<String>,
         controller: &TrayController,
+        action: objc2::runtime::Sel,
         pal: Palette,
     ) -> Retained<NSStackView> {
-        let left = make_label(
-            mtm,
-            title,
+        let left = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str(title),
+                Some(controller),
+                Some(action),
+                mtm,
+            )
+        };
+        left.setBordered(false);
+        left.setAlignment(NSTextAlignment::Left);
+        left.setFont(Some(&NSFont::systemFontOfSize_weight(
             11.0,
             weight_medium(),
-            pal.subtle,
-            FontKind::Sans,
-            false,
+        )));
+        left.setContentTintColor(Some(&color(pal.subtle)));
+        left.setContentHuggingPriority_forOrientation(
+            NSLayoutPriorityRequired,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
+        left.setContentCompressionResistancePriority_forOrientation(
+            NSLayoutPriorityRequired,
+            NSLayoutConstraintOrientation::Horizontal,
         );
         if let Some(link) = link_title {
-            let right = make_link_button(mtm, &link, controller, pal);
+            let right = make_link_button(mtm, &link, controller, action, pal);
             make_row(mtm, &left, &right)
         } else {
             let empty = NSView::new(mtm);
@@ -3117,7 +3568,7 @@ mod macos {
         add_full_width(&col, &line2);
 
         row.addArrangedSubview(&col);
-        wrap_open_row(mtm, &row, controller, 4.0, pal)
+        wrap_open_row(mtm, &row, controller, sel!(openLivePage:), 4.0, pal)
     }
 
     fn build_meter_right(
@@ -3255,7 +3706,7 @@ mod macos {
                     add_full_width(&group, &sub_row);
                 }
 
-                wrap_open_row(mtm, &group, controller, 4.0, pal)
+                wrap_open_row(mtm, &group, controller, sel!(openVendorsPage:), 4.0, pal)
             }
             TrayQuotaDisplay::Meters { items, .. } => {
                 // Single-window compact row.
@@ -3289,11 +3740,11 @@ mod macos {
                     }
                     let right = build_meter_right(mtm, m, 36.0, pal);
                     let row = make_row(mtm, &left, &right);
-                    wrap_open_row(mtm, &row, controller, 3.5, pal)
+                    wrap_open_row(mtm, &row, controller, sel!(openVendorsPage:), 3.5, pal)
                 } else {
                     let empty = NSView::new(mtm);
                     let row = make_row(mtm, &left, &empty);
-                    wrap_open_row(mtm, &row, controller, 3.5, pal)
+                    wrap_open_row(mtm, &row, controller, sel!(openVendorsPage:), 3.5, pal)
                 }
             }
             TrayQuotaDisplay::Balance(bal) => {
@@ -3325,7 +3776,7 @@ mod macos {
                     NSLayoutConstraintOrientation::Horizontal,
                 );
                 let row = make_row(mtm, &left, &val);
-                wrap_open_row(mtm, &row, controller, 3.5, pal)
+                wrap_open_row(mtm, &row, controller, sel!(openVendorsPage:), 3.5, pal)
             }
             TrayQuotaDisplay::Fallback { text, warn } => {
                 let left = make_vendor_left(mtm, v, true, pal);
@@ -3348,7 +3799,7 @@ mod macos {
                     NSLayoutConstraintOrientation::Horizontal,
                 );
                 let row = make_row(mtm, &left, &val);
-                wrap_open_row(mtm, &row, controller, 3.5, pal)
+                wrap_open_row(mtm, &row, controller, sel!(openVendorsPage:), 3.5, pal)
             }
         }
     }
@@ -3403,7 +3854,7 @@ mod macos {
             mtm,
             &right_lbl,
             controller,
-            sel!(openMainWindow:),
+            sel!(openUsagePage:),
             HoverBox {
                 tooltip: Some(tray_text(locale, TrayKey::UsageOpenTooltip)),
                 inset_x: 4.0,
@@ -3416,7 +3867,7 @@ mod macos {
         make_row(mtm, &cycle_pill, &right_btn)
     }
 
-    fn build_popover_view(
+    fn build_panel_view(
         mtm: MainThreadMarker,
         snap: &TraySummary,
         controller: &TrayController,
@@ -3434,9 +3885,23 @@ mod macos {
             vfx.setMaterial(NSVisualEffectMaterial::Popover);
             vfx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
             vfx.setState(NSVisualEffectState::Active);
+            vfx.setWantsLayer(true);
+            unsafe {
+                let layer: *mut AnyObject = msg_send![&*vfx, layer];
+                if !layer.is_null() {
+                    let _: () = msg_send![layer, setCornerRadius: PANEL_CORNER_RADIUS];
+                    let _: () = msg_send![layer, setMasksToBounds: true];
+                }
+            }
             Retained::into_super(vfx)
         } else {
-            Retained::into_super(RoundedFillView::new(mtm, frame, pal.bg, 0.0))
+            Retained::into_super(RoundedFillView::new_bordered(
+                mtm,
+                frame,
+                pal.bg,
+                PANEL_CORNER_RADIUS,
+                Some(pal.panel_border),
+            ))
         };
         root.setTranslatesAutoresizingMaskIntoConstraints(false);
         root.widthAnchor()
@@ -3491,7 +3956,14 @@ mod macos {
             let count_s = snap.more_live.to_string();
             tray_fmt(locale, TrayKey::SectionMoreLive, &[("count", &count_s)])
         });
-        let route_hdr = build_section_header(mtm, sec_title, more_link, controller, pal);
+        let route_hdr = build_section_header(
+            mtm,
+            sec_title,
+            more_link,
+            controller,
+            sel!(openLivePage:),
+            pal,
+        );
         add_full_width(&route_sec, &route_hdr);
         route_sec.setCustomSpacing_afterView(4.0, &route_hdr);
 
@@ -3547,7 +4019,14 @@ mod macos {
                 &[("count", &total_s)],
             )
         });
-        let quota_hdr = build_section_header(mtm, quota_title, quota_link, controller, pal);
+        let quota_hdr = build_section_header(
+            mtm,
+            quota_title,
+            quota_link,
+            controller,
+            sel!(openVendorsPage:),
+            pal,
+        );
         add_full_width(&quota_sec, &quota_hdr);
         quota_sec.setCustomSpacing_afterView(4.0, &quota_hdr);
 
@@ -3582,13 +4061,33 @@ mod macos {
             add_full_width(&stack, &strip);
         }
 
+        if use_vibrancy {
+            let border = PanelBorderView::new(mtm, pal.panel_border, PANEL_CORNER_RADIUS);
+            root.addSubview(&border);
+            let border_pins = NSArray::from_retained_slice(&[
+                border
+                    .leadingAnchor()
+                    .constraintEqualToAnchor(&root.leadingAnchor()),
+                border
+                    .trailingAnchor()
+                    .constraintEqualToAnchor(&root.trailingAnchor()),
+                border
+                    .topAnchor()
+                    .constraintEqualToAnchor(&root.topAnchor()),
+                border
+                    .bottomAnchor()
+                    .constraintEqualToAnchor(&root.bottomAnchor()),
+            ]);
+            NSLayoutConstraint::activateConstraints(&border_pins);
+        }
+
         root.layoutSubtreeIfNeeded();
         let height = root.fittingSize().height.ceil().clamp(140.0, 620.0);
         root.setFrameSize(CGSize::new(POPOVER_W, height));
         (root, height)
     }
 
-    fn launch_gui_process() {
+    fn launch_gui_process(target: TrayDeepLink) {
         let home = std::env::var_os("ZENPIE_HOME")
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from);
@@ -3598,7 +4097,13 @@ mod macos {
                 zenpie_x::dirs::Dirs::under(&std::env::temp_dir().join("zenpie"))
             }),
         };
-        crate::host::process_link::open_main_window_async(home, dirs.runtime, None, None, None);
+        crate::host::process_link::open_main_window_async(
+            home,
+            dirs.runtime,
+            target.page_key().map(str::to_owned),
+            None,
+            None,
+        );
     }
 
     pub fn run_macos_tray(home: Option<std::path::PathBuf>) {
@@ -3747,7 +4252,7 @@ mod macos {
                     while let Some(update) = updates.recv().await {
                         let is_prefs_update =
                             matches!(update, zenpie_gui_model::session::Update::DesktopPrefs(_));
-                        let (questions, ask_usage, next_locale) = {
+                        let (questions, ask_usage, next_locale, service_down) = {
                             let mut guard = lock_unpoison(&data_bg);
                             let TrayData::Live(live) = &mut *guard else {
                                 continue;
@@ -3760,7 +4265,8 @@ mod macos {
                             if ask {
                                 asked_usage = true;
                             }
-                            (questions, ask, next_locale)
+                            let service_down = live_service_down(live);
+                            (questions, ask, next_locale, service_down)
                         };
                         if let Some(loc) = next_locale {
                             zenpie_gui_model::i18n::set_current_locale(loc);
@@ -3779,6 +4285,7 @@ mod macos {
                                 if is_prefs_update {
                                     ctrl.update_status_tooltip(mtm);
                                 }
+                                ctrl.update_status_icon_opacity(mtm, service_down);
                                 ctrl.refresh_if_open(mtm);
                             }
                         });
@@ -4438,5 +4945,348 @@ mod tests {
             zh.usage.as_ref().expect("usage").summary_text,
             "$0.24   43K Token   缓存 77%   1 次"
         );
+    }
+
+    #[test]
+    fn usage_strip_displays_zero_percent_cache_hit_when_input_tokens_positive() {
+        let mut live = Live::default();
+        live.receive(Update::UsageSummary(UsageSummaryDto {
+            available: true,
+            range: "today".into(),
+            requests: 5,
+            input_tokens: 12_000,
+            cache_read_tokens: 0,
+            total_tokens: 12_500,
+            billed_cost_usd: 0.10,
+            cache_hit_rate_pct: None,
+            ..Default::default()
+        }));
+        let snap = UiSnapshot::from_live(&live, None, Vec::new());
+        let zh =
+            TraySummary::from_snapshot_with_range_locale(&snap, UsageRange::Today, Locale::ZhCn);
+        assert_eq!(
+            zh.usage.as_ref().expect("usage").summary_text,
+            "$0.10   12K Token   缓存 0%   5 次"
+        );
+        let en =
+            TraySummary::from_snapshot_with_range_locale(&snap, UsageRange::Today, Locale::EnUs);
+        assert_eq!(
+            en.usage.as_ref().expect("usage").summary_text,
+            "$0.10   12K tok   Cache 0%   5 reqs"
+        );
+
+        // Explicit 0.0% from backend should also be shown instead of hidden.
+        let mut snap_explicit = snap.clone();
+        if let Some(u) = snap_explicit.usage_summary.as_mut() {
+            u.cache_hit_rate_pct = Some(0.0);
+        }
+        let zh_explicit = TraySummary::from_snapshot_with_range_locale(
+            &snap_explicit,
+            UsageRange::Today,
+            Locale::ZhCn,
+        );
+        assert!(
+            zh_explicit
+                .usage
+                .as_ref()
+                .expect("usage")
+                .summary_text
+                .contains("缓存 0%")
+        );
+
+        // When both input_tokens and cache tokens are zero, omit cache hit rate.
+        let mut snap_zero = snap;
+        if let Some(u) = snap_zero.usage_summary.as_mut() {
+            u.input_tokens = 0;
+            u.cache_read_tokens = 0;
+            u.cache_write_tokens = 0;
+            u.cache_hit_rate_pct = None;
+        }
+        let zh_zero = TraySummary::from_snapshot_with_range_locale(
+            &snap_zero,
+            UsageRange::Today,
+            Locale::ZhCn,
+        );
+        assert!(
+            !zh_zero
+                .usage
+                .as_ref()
+                .expect("usage")
+                .summary_text
+                .contains("缓存")
+        );
+    }
+
+    #[test]
+    fn tray_deep_link_maps_targets_to_expected_pages() {
+        assert_eq!(TrayDeepLink::Default.page_key(), None);
+        assert_eq!(TrayDeepLink::Live.page_key(), Some("live"));
+        assert_eq!(TrayDeepLink::Vendors.page_key(), Some("vendors"));
+        assert_eq!(TrayDeepLink::Usage.page_key(), Some("usage"));
+    }
+
+    fn mk_trace(status: u16) -> UiTraceRow {
+        UiTraceRow {
+            request_id: format!("t-{status}"),
+            started_at_ms: 1_700_000_000_000,
+            agent: "Claude Code".into(),
+            canonical_id: "claude".into(),
+            agent_icon: None,
+            model: "claude-opus-5-6".into(),
+            provider: "Anthropic".into(),
+            route_name: None,
+            status,
+            total_ms: 400,
+            ttft_ms: None,
+            generation_ms: None,
+            tps: None,
+            input_tokens: Some(1000),
+            output_tokens: Some(100),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            context_window: None,
+            billed_cost_usd: 0.0,
+            list_cost_usd: 0.0,
+            cache_saved_usd: 0.0,
+            translated: false,
+            stop_reason: None,
+            error_summary: None,
+            chain: String::new(),
+            tool_calls: Vec::new(),
+            hops_count: 1,
+            hops: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn status_icon_alpha_dims_only_when_service_offline() {
+        use zenpie_gui_model::session::InstanceConnectionState;
+
+        assert!((status_icon_alpha(false) - 1.0).abs() < f64::EPSILON);
+        assert!((status_icon_alpha(true) - 0.35).abs() < f64::EPSILON);
+
+        let base_live = Live::default();
+        let mut snap = UiSnapshot::from_live(&base_live, None, Vec::new());
+        snap.service = "connected";
+        assert!((TraySummary::from_snapshot(&snap).status_icon_alpha() - 1.0).abs() < f64::EPSILON);
+
+        // Service offline dims icon to 0.35; recovery restores 1.0.
+        for state in ["stopped", "disconnected"] {
+            let mut s = snap.clone();
+            s.service = state;
+            let sum = TraySummary::from_snapshot(&s);
+            assert!(sum.service_down);
+            assert!((sum.status_icon_alpha() - 0.35).abs() < f64::EPSILON);
+        }
+        snap.service = "connected";
+        assert!((TraySummary::from_snapshot(&snap).status_icon_alpha() - 1.0).abs() < f64::EPSILON);
+
+        // Failed recent trace (429 / 0) and failed inflight request do NOT dim icon.
+        let mut s_fail = snap.clone();
+        s_fail.traces = vec![mk_trace(429)];
+        assert!(
+            (TraySummary::from_snapshot(&s_fail).status_icon_alpha() - 1.0).abs() < f64::EPSILON
+        );
+        s_fail.traces = vec![mk_trace(0)];
+        assert!(
+            (TraySummary::from_snapshot(&s_fail).status_icon_alpha() - 1.0).abs() < f64::EPSILON
+        );
+        s_fail.inflight = vec![UiInFlight {
+            request_id: "r-fail".into(),
+            agent_id: "a1".into(),
+            agent_name: "Claude Code".into(),
+            canonical_id: "claude".into(),
+            agent_icon: None,
+            model: None,
+            provider: None,
+            phase: "failed",
+            phase_text: String::new(),
+            active_tool: None,
+            elapsed_secs: 1,
+            ttft_ms: None,
+            output_tokens_est: None,
+            input_tokens: None,
+            cache_read_tokens: None,
+            live_tps: None,
+            context_window: None,
+        }];
+        assert!(
+            (TraySummary::from_snapshot(&s_fail).status_icon_alpha() - 1.0).abs() < f64::EPSILON
+        );
+
+        // Low quota (< 10%) on multi-window, single-value, and remote node does NOT dim icon.
+        let mut s_low = snap.clone();
+        s_low.vendors = vec![
+            mk_vendor(
+                "a",
+                "Anthropic",
+                "ready",
+                1,
+                1,
+                Some(UiQuota {
+                    used: None,
+                    remaining: None,
+                    text: String::new(),
+                    resets_at: None,
+                    plan: None,
+                    balance_text: None,
+                    windows: vec![UiQuotaWindow {
+                        name: "5h".into(),
+                        used: Some(95.0),
+                        remaining: Some(5.0),
+                        resets_at: None,
+                        aside: false,
+                    }],
+                }),
+            ),
+            mk_vendor(
+                "b",
+                "OpenAI",
+                "ready",
+                1,
+                1,
+                Some(UiQuota {
+                    used: Some(94.0),
+                    remaining: Some(6.0),
+                    text: String::new(),
+                    resets_at: None,
+                    plan: None,
+                    balance_text: None,
+                    windows: Vec::new(),
+                }),
+            ),
+        ];
+        s_low.remote_quotas = vec![UiRemoteQuotaRow {
+            node_id: "node-1".into(),
+            node_name: "Studio".into(),
+            plugin: "provider-anthropic".into(),
+            id: "anthropic".into(),
+            name: "Anthropic".into(),
+            icon: None,
+            quota: UiQuota {
+                used: Some(92.0),
+                remaining: Some(8.0),
+                text: String::new(),
+                resets_at: None,
+                plan: None,
+                balance_text: None,
+                windows: Vec::new(),
+            },
+        }];
+        let sum_low = TraySummary::from_snapshot(&s_low);
+        assert!(sum_low.vendors.iter().any(|v| v.warn));
+        assert!((sum_low.status_icon_alpha() - 1.0).abs() < f64::EPSILON);
+
+        // Live path: only offline states dim the icon; terminal Failed event and low quota stay 1.0.
+        let mut live = Live::default();
+        for online in [
+            InstanceConnectionState::Running,
+            InstanceConnectionState::Connecting,
+            InstanceConnectionState::SafeMode,
+        ] {
+            live.service = online;
+            assert!(!live_service_down(&live));
+            assert!((status_icon_alpha(live_service_down(&live)) - 1.0).abs() < f64::EPSILON);
+        }
+        for offline in [
+            InstanceConnectionState::Stopped,
+            InstanceConnectionState::Disconnected,
+            InstanceConnectionState::NotInstalled,
+        ] {
+            live.service = offline;
+            assert!(live_service_down(&live));
+            assert!((status_icon_alpha(live_service_down(&live)) - 0.35).abs() < f64::EPSILON);
+        }
+        live.service = InstanceConnectionState::Running;
+        live.receive(Update::RequestPhaseEvent(zenpie_api::InFlightRequest {
+            request_id: "req-fail".into(),
+            agent: Some("claude".into()),
+            phase: zenpie_api::RequestPhase::Failed,
+            started_at_ms: now_unix_ms(),
+            ..Default::default()
+        }));
+        live.receive(Update::ProviderQuotas(zenpie_api::ProviderQuotaResponse {
+            fetched_at: 1_700_000_000,
+            entries: vec![zenpie_api::ProviderQuotaEntry {
+                plugin_id: "provider-anthropic".into(),
+                provider_id: "anthropic".into(),
+                label: "Anthropic".into(),
+                status: zenpie_api::ProviderQuotaStatus::Ok,
+                quota: Some(zenpie_api::ProviderQuotaSnapshot {
+                    windows: vec![zenpie_api::ProviderQuotaWindow {
+                        name: "5h".into(),
+                        usage_percent: Some(95.0),
+                        resets_at: None,
+                        aside: false,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            remote_nodes: Vec::new(),
+        }));
+        assert!(!live_service_down(&live));
+        assert!((TraySummary::from_live(&live).status_icon_alpha() - 1.0).abs() < f64::EPSILON);
+
+        // Ensure no red alert-dot subview remains in tray.rs (avoid self-matching literal tokens).
+        let src = include_str!("tray.rs");
+        let removed_view = concat!("StatusAlert", "DotView");
+        let removed_ivar = concat!("alert_", "dot");
+        assert!(!src.contains(removed_view));
+        assert!(!src.contains(removed_ivar));
+    }
+
+    #[test]
+    fn compute_panel_frame_positions_below_anchor_and_clamps_to_screen() {
+        let screen = PanelRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 875.0,
+        };
+        // Normal centered below status bar button
+        let anchor = PanelRect {
+            x: 700.0,
+            y: 875.0,
+            width: 24.0,
+            height: 24.0,
+        };
+        let f = compute_panel_frame(anchor, screen, 372.0, 300.0);
+        assert_eq!(f.x, 526.0);
+        assert_eq!(f.y, 571.0);
+        assert_eq!(f.width, 372.0);
+        assert_eq!(f.height, 300.0);
+
+        // Clamped to right edge with 8pt margin
+        let right_anchor = PanelRect {
+            x: 1400.0,
+            y: 875.0,
+            width: 24.0,
+            height: 24.0,
+        };
+        let f_right = compute_panel_frame(right_anchor, screen, 372.0, 300.0);
+        assert_eq!(f_right.x, 1440.0 - 372.0 - PANEL_EDGE_MARGIN);
+
+        // Negative coordinate multi-monitor clamped to left edge
+        let left_screen = PanelRect {
+            x: -1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1055.0,
+        };
+        let left_anchor = PanelRect {
+            x: -1910.0,
+            y: 1055.0,
+            width: 24.0,
+            height: 24.0,
+        };
+        let f_left = compute_panel_frame(left_anchor, left_screen, 372.0, 300.0);
+        assert_eq!(f_left.x, -1920.0 + PANEL_EDGE_MARGIN);
+
+        // Bottom edge clamped when panel exceeds screen height
+        let f_tall = compute_panel_frame(anchor, screen, 372.0, 950.0);
+        assert_eq!(f_tall.y, PANEL_EDGE_MARGIN);
     }
 }

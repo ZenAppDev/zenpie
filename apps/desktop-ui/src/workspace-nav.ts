@@ -75,3 +75,43 @@ export function transitionWorkspaceView(
     nextView: sanitizeWorkspaceView(toId, candidate),
   };
 }
+
+export interface NavigateAction {
+  tab: TabKey;
+  vendorView?: VendorView;
+  settingsSection?: SettingsSection;
+  checkOta?: boolean;
+}
+
+/**
+ * Resolve a host `zenpie:navigate` page key into the target tab and sub-view.
+ * Explicitly resets `vendorView` to `'vendors'` so navigating from the tray while
+ * the main window is on the `routes` sub-view lands back on the vendor list.
+ */
+export function resolveNavigatePage(page: string | null | undefined): NavigateAction | null {
+  const p = page?.toLowerCase();
+  if (!p) return null;
+  if (p === 'agents') return { tab: 'agents' };
+  if (p === 'tools' || p === 'ext' || p === 'matrix' || p === 'mcp' || p === 'skills') {
+    return { tab: 'ext' };
+  }
+  if (p === 'models' || p === 'vendors' || p === 'prov') {
+    return { tab: 'prov', vendorView: 'vendors' };
+  }
+  if (p === 'live' || p === 'requests') return { tab: 'live' };
+  if (p === 'usage' || p === 'use') return { tab: 'use' };
+  if (p === 'settings:general' || p === 'general' || p === 'app') {
+    return { tab: 'set', settingsSection: 'general' };
+  }
+  if (p === 'settings:network' || p === 'network') {
+    return { tab: 'set', settingsSection: 'network' };
+  }
+  if (p === 'settings:sync' || p === 'sync') {
+    return { tab: 'set', settingsSection: 'sync' };
+  }
+  if (p === 'update' || p === 'ota') {
+    return { tab: 'set', settingsSection: 'general', checkOta: true };
+  }
+  if (p === 'settings' || p === 'set' || p === 'plugins') return { tab: 'set' };
+  return null;
+}
