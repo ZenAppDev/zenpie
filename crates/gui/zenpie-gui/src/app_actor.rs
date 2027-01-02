@@ -604,6 +604,28 @@ impl AppActor {
         st.commit(cmds)
     }
 
+    pub fn refresh_live(&self) {
+        self.send_commands(vec![Command::RefreshLive]);
+    }
+
+    pub async fn inspect_trace(
+        &self,
+        request_id: String,
+        image_id: Option<String>,
+    ) -> Result<zenpie_gui_model::session::TraceInspection, String> {
+        let (reply, rx) = oneshot::channel();
+        self.send_commands(vec![Command::InspectTrace {
+            request_id,
+            image_id,
+            reply,
+        }]);
+        tokio::time::timeout(Duration::from_secs(15), rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| "trace_unavailable".to_string())
+    }
+
     pub fn usage_load(&self, range: String) -> UiSnapshot {
         let st = self.begin_mutate();
         let cmds = {

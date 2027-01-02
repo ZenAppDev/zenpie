@@ -19,6 +19,7 @@ import type {
   UiRoute,
   UiSnapshot,
   UiTestConnectionResult,
+  UiTraceInspection,
   UiWanted,
 } from './types';
 
@@ -241,6 +242,9 @@ export const bridge = {
   pluginClearGetting: () => act('plugin_clear_getting'),
   clearError: () => act('clear_error'),
   clearNotice: () => act('clear_notice'),
+  refreshLive: () => ask<void>('refresh_live', {}, undefined),
+  inspectTrace: (requestId: string, imageId?: string) =>
+    ask<UiTraceInspection>('inspect_trace', { requestId, imageId }, { context: null, sections: [] }),
   usageLoad: (range: string) => act('usage_load', { range }),
   usageClear: () => act('usage_clear'),
   routerSave: (routes: UiRoute[], defaultRoute: string | null) => act('router_save', { routes, defaultRoute }),

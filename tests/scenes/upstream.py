@@ -29,9 +29,20 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
         def ev(kind, **d): self.wfile.write(f"event: {kind}\ndata: {json.dumps({'type': kind, **d})}\n\n".encode()); self.wfile.flush()
         ev("message_start", message={"id": "msg_1", "type": "message", "role": "assistant", "model": req.get("model"), "content": [], "usage": {"input_tokens": 1200, "output_tokens": 0}})
-        ev("content_block_start", index=0, content_block={"type": "text", "text": ""})
+        block = 0
+        if any(t.get("name") == "mcp__lab__lookup" for t in req.get("tools", [])):
+            ev("content_block_start", index=0, content_block={"type": "thinking", "thinking": ""})
+            ev("content_block_delta", index=0, delta={"type": "thinking_delta", "thinking": "private-marker"})
+            time.sleep(1)
+            ev("content_block_stop", index=0)
+            ev("content_block_start", index=1, content_block={"type": "tool_use", "id": "t2", "name": "mcp__lab__lookup", "input": {}})
+            ev("content_block_delta", index=1, delta={"type": "input_json_delta", "partial_json": '{"q":"new-record"}'})
+            time.sleep(2)
+            ev("content_block_stop", index=1)
+            block = 2
+        ev("content_block_start", index=block, content_block={"type": "text", "text": ""})
         for w in range(40):
-            ev("content_block_delta", index=0, delta={"type": "text_delta", "text": f"word{w} "}); time.sleep(0.1)
-        ev("content_block_stop", index=0); ev("message_delta", delta={"stop_reason": "end_turn"}, usage={"output_tokens": 40}); ev("message_stop")
+            ev("content_block_delta", index=block, delta={"type": "text_delta", "text": f"word{w} "}); time.sleep(0.1)
+        ev("content_block_stop", index=block); ev("message_delta", delta={"stop_reason": "end_turn"}, usage={"output_tokens": 40}); ev("message_stop")
 
 ThreadingHTTPServer(("127.0.0.1", 4700), H).serve_forever()

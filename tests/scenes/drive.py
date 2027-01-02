@@ -38,10 +38,18 @@ r = urllib.request.Request("http://127.0.0.1:4625/v1/messages", sys.argv[2].enco
 print(urllib.request.urlopen(r).read().decode()[-300:])"""
 
 
-def ask_claude():
+def ask_claude(*, tools=False):
     """Send what Claude Code would send, with the address, key and model in its settings. Returns the running process."""
     token = (re.findall(r'"ANTHROPIC_AUTH_TOKEN":\s*"([^"]+)"', read(SETTINGS)) or [''])[0]
     body = {'model': claude_model(), 'max_tokens': 64, 'stream': True, 'messages': [{'role': 'user', 'content': 'hi'}]}
+    if tools:
+        body['tools'] = [{'name': 'mcp__lab__lookup', 'description': 'Find lab records',
+                          'input_schema': {'type': 'object', 'properties': {'q': {'type': 'string'}}}}]
+        body['messages'] = [
+            {'role': 'user', 'content': 'Find the test record'},
+            {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': 't1', 'name': 'mcp__lab__lookup', 'input': {'q': 'test'}}]},
+            {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 't1', 'content': 'lab-record-321'}]},
+        ]
     return subprocess.Popen([sys.executable, '-c', SEND, token, json.dumps(body)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 

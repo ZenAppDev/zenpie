@@ -1,3 +1,6 @@
+pub(crate) mod browser_images;
+pub(crate) mod preview;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,6 +40,7 @@ const fn pack_phase(phase: RequestPhase, ttft_recorded: bool, now_ms: u64) -> u6
 struct InFlightEntry {
     seq: u64,
     req: InFlightRequest,
+    detail: preview::LiveDetail,
     registered_at: Instant,
     last_emit_ms: u64,
 }
@@ -62,6 +66,7 @@ struct PhaseSinkBox {
 #[derive(Default)]
 pub(crate) struct InFlightRegistry {
     next_seq: AtomicU64,
+    preview_changes: tokio::sync::watch::Sender<()>,
     entries: Mutex<HashMap<String, InFlightEntry>>,
     emit_sink: ArcSwapOption<PhaseSinkBox>,
 }
@@ -116,6 +121,7 @@ impl InFlightRegistry {
             let trimmed = s.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         });
+        let preview = self.preview_permit();
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let request_id = req.request_id.clone();
         let initial_packed = pack_phase(req.phase, req.ttft_ms.is_some(), now_ms);
@@ -137,6 +143,7 @@ impl InFlightRegistry {
                 InFlightEntry {
                     seq,
                     req,
+                    detail: Default::default(),
                     registered_at: Instant::now(),
                     last_emit_ms: now_ms,
                 },
@@ -147,6 +154,7 @@ impl InFlightRegistry {
         }
         InFlightGuard {
             registry: Arc::clone(self),
+            preview,
             request_id,
             seq,
             finished: false,
@@ -346,6 +354,7 @@ type DropCancelHook = Box<dyn FnOnce(u64, Option<String>, Option<String>) + Send
 
 pub(crate) struct InFlightGuard {
     registry: Arc<InFlightRegistry>,
+    pub(crate) preview: preview::PreviewPermit,
     request_id: String,
     seq: u64,
     finished: bool,
@@ -466,6 +475,9 @@ pub(crate) fn build_phase_payload(
     if let Some(toks) = req.output_tokens_est {
         obj.insert("output_tokens_est".into(), json!(toks));
     }
+    if let Some(toks) = req.input_tokens_est {
+        obj.insert("input_tokens_est".into(), json!(toks));
+    }
     if let Some(toks) = req.input_tokens {
         obj.insert("input_tokens".into(), json!(toks));
     }
@@ -499,6 +511,7 @@ pub(crate) struct TraceTelemetry {
     pub(crate) stop_reason: Option<String>,
     pub(crate) web_search_requests: Option<u32>,
     pub(crate) tool_calls: Vec<TraceToolCall>,
+    pub(crate) output_preview: Vec<Value>,
 }
 
 #[derive(Debug)]
@@ -587,6 +600,7 @@ pub(crate) fn apply_telemetry_to_trace(trace: &mut RequestTrace, tel: TraceTelem
 
 pub(crate) fn hop(target: &str, outcome: &str) -> TraceHop {
     TraceHop {
+        browser_call: None,
         target: target.to_string(),
         plugin: None,
         provider: None,

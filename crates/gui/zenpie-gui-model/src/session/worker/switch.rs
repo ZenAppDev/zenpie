@@ -146,6 +146,7 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
         if !is_current(&p.workspace_gen, p.ws_gen) {
             return;
         }
+        let requested_at = Instant::now();
         let dto = match tokio::time::timeout(
             Duration::from_secs(15),
             p.admin
@@ -189,7 +190,13 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
         let (agents_res, snap_res, (_, _, safe_mode, active_inflight), ()) = tokio::join!(
             fetch_agent_rows(&p.admin),
             snapshot(&p.admin, &p.matrix),
-            Box::pin(apply_bootstrap_dto(&p.admin, dto, &p.tx, request)),
+            Box::pin(apply_bootstrap_dto(
+                &p.admin,
+                dto,
+                &p.tx,
+                request,
+                requested_at
+            )),
             push_plugins_local(&p.plugins, false, &p.tx),
         );
         if !is_current(&p.workspace_gen, p.ws_gen) {

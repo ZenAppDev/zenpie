@@ -15,8 +15,19 @@ pub struct TraceToolCall {
     pub count: u32,
 }
 
+/// Text estimates for a browser tool call, independent of provider billing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserCall {
+    pub action: String,
+    pub argument_tokens_est: u64,
+    pub result_tokens_est: Option<u64>,
+    pub image_count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TraceHop {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_call: Option<BrowserCall>,
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,

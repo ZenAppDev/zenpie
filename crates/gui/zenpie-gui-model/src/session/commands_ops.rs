@@ -740,6 +740,54 @@ pub async fn dispatch_ops_command(
                 ));
             });
         }
+        Command::InspectTrace {
+            request_id,
+            image_id,
+            reply,
+        } => {
+            let Some(admin) = rt.active_admin().cloned() else {
+                return CommandFlow::Continue;
+            };
+            let generation = Arc::clone(&rt.workspace_gen);
+            let current = rt.current_gen();
+            tokio::spawn(async move {
+                let Ok(detail) = admin.usage_trace_detail(&request_id).await else {
+                    return;
+                };
+                let Some(trace) = detail.trace.filter(|t| t.request_id == request_id) else {
+                    return;
+                };
+                let mut inspection = super::TraceInspection {
+                    context: trace.context_breakdown,
+                    ..Default::default()
+                };
+                if detail.available
+                    && (detail.has_preview || trace.has_preview)
+                    && generation.load(Ordering::Acquire) == current
+                    && let Ok(preview) = admin
+                        .usage_trace_preview(
+                            &request_id,
+                            image_id.as_ref().map(|_| "browser_image"),
+                            image_id.as_deref(),
+                        )
+                        .await
+                    && preview.available
+                    && preview.request_id == request_id
+                {
+                    inspection.sections = preview.sections;
+                    for section in &mut inspection.sections {
+                        section.pieces.retain(|piece| {
+                            !matches!(piece.role.as_str(), "sealed" | "thinking" | "reasoning")
+                                && !piece.text.is_empty()
+                        });
+                    }
+                    inspection.sections.retain(|s| !s.pieces.is_empty());
+                }
+                if generation.load(Ordering::Acquire) == current {
+                    let _ = reply.send(inspection);
+                }
+            });
+        }
         Command::LoadTraceDetail { request_id } => {
             let Some(admin) = rt.active_admin().cloned() else {
                 return CommandFlow::Continue;

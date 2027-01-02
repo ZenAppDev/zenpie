@@ -764,7 +764,7 @@ GALLERY_JS = r"""
             stopReason: fail ? null : 'end_turn',
             errorSummary: fail ? '上游返回 429 限流，已进入冷却队列' : null,
             chain: `${cid} → provider`,
-            toolCalls: i % 3 === 0 ? ['read_file'] : [],
+            toolCalls: i % 3 === 0 ? [{name: 'read_file', count: 1}] : [],
             hopsCount: reroute ? 2 : 1,
             hops: reroute
               ? [
@@ -795,7 +795,7 @@ GALLERY_JS = r"""
               inputTokens: 66400, outputTokens: 640, cacheReadTokens: 49800, cacheWriteTokens: 2400,
               reasoningTokens: 210, contextWindow: 200000, billedCostUsd: 0.0182, cacheSavedUsd: 0.0448,
               translated: false, stopReason: 'tool_use', errorSummary: null,
-              chain: 'claude → anthropic/claude-sonnet-4-6', toolCalls: ['read_file', 'edit_file'], hopsCount: 1,
+              chain: 'claude → anthropic/claude-sonnet-4-6', toolCalls: [{name: 'read_file', count: 2}, {name: 'edit_file', count: 1}], hopsCount: 1,
               hops: [{ provider: 'Anthropic', model: 'claude-sonnet-4-6', status: 200, latencyMs: 4120, outcome: 'ok', detail: null }],
             },
             {
@@ -805,7 +805,7 @@ GALLERY_JS = r"""
               inputTokens: 42000, outputTokens: 510, cacheReadTokens: 32400, cacheWriteTokens: 0,
               reasoningTokens: 180, contextWindow: 256000, billedCostUsd: 0.0145, cacheSavedUsd: 0.021,
               translated: false, stopReason: 'end_turn', errorSummary: null,
-              chain: 'codex → openai(429) → openrouter/gpt-5.3-codex(200)', toolCalls: ['run_command'], hopsCount: 2,
+              chain: 'codex → openai(429) → openrouter/gpt-5.3-codex(200)', toolCalls: [{name: 'run_command', count: 1}], hopsCount: 2,
               hops: [
                 { provider: 'OpenAI', model: 'gpt-5.3-codex', status: 429, latencyMs: 610, outcome: 'failed', detail: '限流回退' },
                 { provider: 'OpenRouter', model: 'gpt-5.3-codex', status: 200, latencyMs: 4730, outcome: 'ok', detail: '自动接管' },

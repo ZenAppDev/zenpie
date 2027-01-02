@@ -1,4 +1,5 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
 
 use zenpie_api::{
     BudgetStatusDto, ContextPreviewSectionDto, FlowMetricsDto, InFlightRequest, RequestPhase,
@@ -150,6 +151,9 @@ pub fn merge_inflight_fields(existing: &mut InFlightRequest, incoming: InFlightR
     if incoming.started_at_ms > 0 {
         existing.started_at_ms = incoming.started_at_ms;
     }
+    existing.input_tokens_est = incoming.input_tokens_est.or(existing.input_tokens_est);
+    existing.input_tokens = incoming.input_tokens.or(existing.input_tokens);
+    existing.cache_read_tokens = incoming.cache_read_tokens.or(existing.cache_read_tokens);
     if incoming.ttft_ms.is_some() {
         existing.ttft_ms = incoming.ttft_ms;
     }
@@ -372,8 +376,54 @@ impl UsageRequestsFilter {
     }
 }
 
+/// Phase events and snapshot queries arrive independently. Use the local
+/// query start as a watermark, including when a snapshot contains no rows.
+#[derive(Debug, Default)]
+pub struct InFlightOrder {
+    applied: Option<Instant>,
+    events: HashMap<String, Instant>,
+}
+
+impl InFlightOrder {
+    pub fn clear(&mut self) {
+        self.applied = Some(Instant::now());
+        self.events.clear();
+    }
+
+    pub fn observe(&mut self, req: &InFlightRequest) {
+        if req.phase.is_terminal() {
+            self.events.remove(&req.request_id);
+        } else {
+            self.events.insert(req.request_id.clone(), Instant::now());
+        }
+    }
+
+    pub fn reconcile<'a>(
+        &mut self,
+        requested_at: Instant,
+        items: &mut Vec<InFlightRequest>,
+        current: impl Iterator<Item = &'a InFlightRequest>,
+    ) -> bool {
+        if self.applied.is_some_and(|prev| prev > requested_at) {
+            return false;
+        }
+        self.applied = Some(requested_at);
+        self.events.retain(|_, at| *at >= requested_at);
+        if !self.events.is_empty() {
+            items.retain(|r| !self.events.contains_key(&r.request_id));
+            items.extend(
+                current
+                    .filter(|r| self.events.contains_key(&r.request_id))
+                    .cloned(),
+            );
+        }
+        true
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct LiveUsageState {
+    pub(super) flight_order: InFlightOrder,
     pub inflight: Vec<InFlightRequest>,
     pub recent_terminal: VecDeque<TerminalFlight>,
     pub status: Option<UsageStatusDto>,
@@ -440,6 +490,7 @@ impl LiveUsageState {
     }
 
     pub fn clear_inflight(&mut self) {
+        self.flight_order.clear();
         self.inflight.clear();
         self.recent_terminal.clear();
     }

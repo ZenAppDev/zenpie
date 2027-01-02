@@ -8,8 +8,7 @@ use zenpie_x::json::Value;
 
 use super::config_routes::{
     get_model_policy, get_network, get_pipeline, get_protocol, get_router, get_web_search_policy,
-    list_log_files, list_zone_profiles, logs, requests_inflight, router_status,
-    storage_stats_cached,
+    list_log_files, list_zone_profiles, logs, router_status, storage_stats_cached,
 };
 use super::keys::{keypools, list_admin_keys, list_api_keys};
 use super::providers::list_providers;
@@ -59,7 +58,7 @@ pub(super) async fn workspace_bootstrap(
     let (
         (keypools_res, providers_val, pm_val, ws_val, mcp_srv_res, mcp_tools_val),
         (router_cfg_val, router_st_val, api_keys_val, admin_keys_val, zones_val, model_pol_val),
-        (net_res, pipeline_val, protocol_val, storage_val, sync_res, inflight_val),
+        (net_res, pipeline_val, protocol_val, storage_val, sync_res),
         (logs_val, log_files_val, agent_rules_res, agent_policies_res, traces_val),
         (usage_status, usage_summary, usage_budget, flow_metrics),
     ) = tokio::join!(
@@ -97,7 +96,6 @@ pub(super) async fn workspace_bootstrap(
                 get_protocol(Arc::clone(&s)),
                 storage_stats_cached(&s),
                 sync::sync_status(&s),
-                requests_inflight(Arc::clone(&s)),
             )
         },
         async {
@@ -178,7 +176,8 @@ pub(super) async fn workspace_bootstrap(
         protocol: protocol_val.0,
         storage: Some(storage_val),
         sync: sync_res.ok(),
-        inflight: inflight_val.0,
+        // Sample after slow plugin queries so we do not rewind newer phase events.
+        inflight: s.inflight.snapshot(),
         logs: logs_val.0,
         log_files: log_files_val.0,
         agent_rules: agent_rules_res.ok().map(|j| j.0),
@@ -216,7 +215,6 @@ pub(super) async fn workspace_monitor(
         keypools_res,
         logs_val,
         pipeline_val,
-        inflight_val,
         traces_val,
         usage_status,
         usage_summary,
@@ -226,7 +224,6 @@ pub(super) async fn workspace_monitor(
         keypools(Arc::clone(&s)),
         logs(Arc::clone(&s)),
         get_pipeline(Arc::clone(&s)),
-        requests_inflight(Arc::clone(&s)),
         async {
             let mut list = pipeline::usage_plugin::usage_list_request_traces(&s, None, 120).await;
             list.retain(|t| t.via.is_empty());
@@ -243,7 +240,8 @@ pub(super) async fn workspace_monitor(
         keypools: keypools_res.map(|j| j.0).unwrap_or_default(),
         logs: logs_val.0,
         pipeline: pipeline_val.0,
-        inflight: inflight_val.0,
+        // Sample after slow plugin queries so we do not rewind newer phase events.
+        inflight: s.inflight.snapshot(),
         traces: traces_val,
         usage_status,
         usage_summary,

@@ -271,6 +271,8 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
     // 6 concurrent inflight requests across phases -> sorted by phase priority + elapsed, capped at 3.
     snap.inflight = vec![
         UiInFlight {
+            kind: "inference".into(),
+            input_tokens_est: None,
             request_id: "r1".into(),
             agent_id: "a1".into(),
             agent_name: "Pi".into(),
@@ -290,6 +292,8 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             context_window: Some(128_000),
         },
         UiInFlight {
+            kind: "inference".into(),
+            input_tokens_est: None,
             request_id: "r2".into(),
             agent_id: "a2".into(),
             agent_name: "Claude Code".into(),
@@ -309,6 +313,8 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             context_window: Some(1_000_000),
         },
         UiInFlight {
+            kind: "inference".into(),
+            input_tokens_est: None,
             request_id: "r3".into(),
             agent_id: "a3".into(),
             agent_name: "Codex".into(),
@@ -328,6 +334,8 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             context_window: Some(256_000),
         },
         UiInFlight {
+            kind: "inference".into(),
+            input_tokens_est: None,
             request_id: "r4".into(),
             agent_id: "a4".into(),
             agent_name: "Gemini CLI".into(),
@@ -347,6 +355,8 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             context_window: Some(1_000_000),
         },
         UiInFlight {
+            kind: "inference".into(),
+            input_tokens_est: None,
             request_id: "r5".into(),
             agent_id: "a5".into(),
             agent_name: "OpenCode".into(),
@@ -366,6 +376,8 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             context_window: Some(200_000),
         },
         UiInFlight {
+            kind: "inference".into(),
+            input_tokens_est: None,
             request_id: "r6".into(),
             agent_id: "a6".into(),
             agent_name: "Cursor".into(),
@@ -534,6 +546,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
     let now_ms = 1_700_000_120_000;
     snap.traces = vec![
         UiTraceRow {
+            kind: "inference".into(),
             request_id: "t1".into(),
             started_at_ms: now_ms - 120_000,
             agent: "Codex".into(),
@@ -565,6 +578,7 @@ fn tray_summary_caps_inflight_sorts_quotas_and_gates_today_strip() {
             hops: Vec::new(),
         },
         UiTraceRow {
+            kind: "inference".into(),
             request_id: "t2".into(),
             started_at_ms: now_ms - 15_000,
             agent: "Pi".into(),
@@ -1762,14 +1776,17 @@ fn locally_installed_plugin_icons_flow_through_snapshot_and_beat_catalog_icons()
         launch_status: None,
         capabilities: Default::default(),
     }]));
-    live.receive(Update::InFlightSnapshot(vec![InFlightRequest {
-        request_id: "req-mybot".into(),
-        agent: Some("mybot".into()),
-        model: Some("tokenhub/hunyuan-turbo".into()),
-        provider: Some("tokenhub".into()),
-        phase: RequestPhase::Answering,
-        ..Default::default()
-    }]));
+    live.receive(Update::InFlightSnapshot {
+        requested_at: std::time::Instant::now(),
+        items: vec![InFlightRequest {
+            request_id: "req-mybot".into(),
+            agent: Some("mybot".into()),
+            model: Some("tokenhub/hunyuan-turbo".into()),
+            provider: Some("tokenhub".into()),
+            phase: RequestPhase::Answering,
+            ..Default::default()
+        }],
+    });
     live.receive(Update::Traces(vec![trace_row(
         &RequestTrace {
             request_id: "tr-mybot".into(),
@@ -2097,4 +2114,86 @@ fn usage_speed_counts_reasoning_only_once_in_traces_and_breakdowns() {
     assert_eq!(summary.output_tps, Some(250.0));
     assert_eq!(snap.traces[0].tps, summary.output_tps);
     assert_eq!(summary.by_model[0].avg_tps, summary.output_tps);
+}
+
+#[test]
+fn stale_updates_cannot_rewind_live_tool_or_resurrect_a_finished_request() {
+    let mut live = live();
+    let at = |phase, phase_since_ms| InFlightRequest {
+        request_id: "distinct".into(),
+        kind: "inference".into(),
+        started_at_ms: 1,
+        phase_since_ms,
+        phase,
+        input_tokens_est: Some(300),
+        active_tool: (phase == RequestPhase::ToolCalling).then(|| "lookup".into()),
+        ..Default::default()
+    };
+    live.receive(Update::RequestPhaseEvent(at(RequestPhase::ToolCalling, 3)));
+    live.receive(Update::InFlightSnapshot {
+        requested_at: std::time::Instant::now(),
+        items: vec![at(RequestPhase::Routing, 1)],
+    });
+    assert_eq!(
+        live.inflight_requests()[0].active_tool.as_deref(),
+        Some("lookup")
+    );
+    live.receive(Update::RequestPhaseEvent(at(RequestPhase::Answering, 4)));
+    live.receive(Update::RequestPhaseEvent(at(RequestPhase::Thinking, 2)));
+    assert_eq!(live.inflight_requests()[0].phase, RequestPhase::Answering);
+    assert!(live.inflight_requests()[0].active_tool.is_none());
+    live.receive(Update::RequestPhaseEvent(at(RequestPhase::Completed, 5)));
+    live.receive(Update::InFlightSnapshot {
+        requested_at: std::time::Instant::now(),
+        items: vec![at(RequestPhase::Answering, 4)],
+    });
+    assert!(!live.busy());
+    live.receive(Update::RequestPhaseEvent(InFlightRequest {
+        started_at_ms: 10,
+        ..at(RequestPhase::Routing, 10)
+    }));
+    assert!(live.busy());
+    live.receive(Update::ActiveConnectionLost);
+    assert!(!live.busy());
+}
+
+#[test]
+fn delayed_snapshots_preserve_new_browser_actions_and_new_requests() {
+    let mut live = live();
+    let initial = InFlightRequest {
+        request_id: "browser-request".into(),
+        kind: "mcp".into(),
+        started_at_ms: 1000,
+        phase_since_ms: 1000,
+        phase: RequestPhase::ToolCalling,
+        active_tool: Some("browser".into()),
+        ..Default::default()
+    };
+    let requested_at = std::time::Instant::now();
+    live.receive(Update::RequestPhaseEvent(InFlightRequest {
+        active_tool: Some("browser.snapshot".into()),
+        input_tokens_est: Some(9),
+        ..initial.clone()
+    }));
+    for items in [vec![initial.clone()], vec![]] {
+        live.receive(Update::InFlightSnapshot {
+            requested_at,
+            items,
+        });
+        let flights = live.inflight_requests();
+        assert_eq!(flights.len(), 1);
+        assert_eq!(flights[0].active_tool.as_deref(), Some("browser.snapshot"));
+        assert_eq!(flights[0].input_tokens_est, Some(9));
+    }
+    // A subsequent fresh snapshot still removes a call whose terminal event was lost.
+    live.receive(Update::InFlightSnapshot {
+        requested_at: std::time::Instant::now() + std::time::Duration::from_secs(1),
+        items: vec![],
+    });
+    assert!(!live.busy());
+    live.receive(Update::InFlightSnapshot {
+        requested_at,
+        items: vec![initial],
+    });
+    assert!(!live.busy());
 }

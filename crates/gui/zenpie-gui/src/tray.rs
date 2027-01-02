@@ -936,6 +936,11 @@ fn project_inflight_row(r: &UiInFlight, locale: Locale) -> TrayRequestRow {
             right_parts.push(format!("↑{}", format_tokens(inp)));
         }
     }
+    if r.input_tokens.is_none()
+        && let Some(estimate) = r.input_tokens_est
+    {
+        right_parts.push(format!("↑~{}", format_tokens(estimate)));
+    }
     if let Some(out) = r.output_tokens_est
         && out > 0
     {
@@ -4750,6 +4755,8 @@ mod tests {
         let mut snap = UiSnapshot::from_live(&live, None, Vec::new());
         snap.inflight = vec![
             UiInFlight {
+                kind: "inference".into(),
+                input_tokens_est: None,
                 request_id: "r1".into(),
                 agent_id: "a1".into(),
                 agent_name: "Claude Code".into(),
@@ -4769,6 +4776,8 @@ mod tests {
                 context_window: None,
             },
             UiInFlight {
+                kind: "inference".into(),
+                input_tokens_est: None,
                 request_id: "r2".into(),
                 agent_id: "a2".into(),
                 agent_name: "Codex".into(),
@@ -4814,6 +4823,7 @@ mod tests {
         // Traces + plural requests in English
         snap.inflight.clear();
         snap.traces = vec![UiTraceRow {
+            kind: "inference".into(),
             request_id: "t1".into(),
             started_at_ms: now_ms - 180_000,
             agent: "Pi".into(),
@@ -5027,6 +5037,7 @@ mod tests {
 
     fn mk_trace(status: u16) -> UiTraceRow {
         UiTraceRow {
+            kind: "inference".into(),
             request_id: format!("t-{status}"),
             started_at_ms: 1_700_000_000_000,
             agent: "Claude Code".into(),
@@ -5093,6 +5104,8 @@ mod tests {
             (TraySummary::from_snapshot(&s_fail).status_icon_alpha() - 1.0).abs() < f64::EPSILON
         );
         s_fail.inflight = vec![UiInFlight {
+            kind: "inference".into(),
+            input_tokens_est: None,
             request_id: "r-fail".into(),
             agent_id: "a1".into(),
             agent_name: "Claude Code".into(),

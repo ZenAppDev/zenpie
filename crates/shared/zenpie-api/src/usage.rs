@@ -196,6 +196,9 @@ pub struct InFlightRequest {
     pub ttft_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_tool: Option<String>,
+    /// Context inspection, before the provider reports its own usage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_tokens_est: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens_est: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
