@@ -783,46 +783,6 @@ pub struct PoolKeyStatus {
     pub priority: u32,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn router_candidate_dto_normalize_preserves_same_prefix_and_is_idempotent() {
-        let mut openrouter_free = RouterCandidateDto {
-            provider: Some("openrouter".into()),
-            model: "openrouter/free".into(),
-            ..Default::default()
-        };
-        openrouter_free.normalize();
-        assert!(!openrouter_free.is_peer());
-        assert_eq!(openrouter_free.provider.as_deref(), Some("openrouter"));
-        assert_eq!(openrouter_free.model, "openrouter/free");
-        assert_eq!(
-            openrouter_free.qualified_model_id(),
-            "openrouter/openrouter/free"
-        );
-        let snap = openrouter_free.clone();
-        openrouter_free.normalize();
-        assert_eq!(openrouter_free, snap);
-
-        let mut legacy_peer = RouterCandidateDto {
-            provider: Some("peer:alpha".into()),
-            model: "alpha/alpha/foo".into(),
-            ..Default::default()
-        };
-        legacy_peer.normalize();
-        assert!(legacy_peer.is_peer());
-        assert_eq!(legacy_peer.peer_id.as_deref(), Some("alpha"));
-        assert_eq!(legacy_peer.provider, None);
-        assert_eq!(legacy_peer.model, "alpha/foo");
-        assert_eq!(legacy_peer.qualified_model_id(), "alpha/alpha/foo");
-        let snap = legacy_peer.clone();
-        legacy_peer.normalize();
-        assert_eq!(legacy_peer, snap);
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PoolStatus {
     pub plugin: String,
@@ -917,4 +877,44 @@ pub fn parse_custom_provider_presets(value: &Value) -> CustomProviderPresetsMeta
         };
     }
     meta
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn router_candidate_dto_normalize_preserves_same_prefix_and_is_idempotent() {
+        let mut openrouter_free = RouterCandidateDto {
+            provider: Some("openrouter".into()),
+            model: "openrouter/free".into(),
+            ..Default::default()
+        };
+        openrouter_free.normalize();
+        assert!(!openrouter_free.is_peer());
+        assert_eq!(openrouter_free.provider.as_deref(), Some("openrouter"));
+        assert_eq!(openrouter_free.model, "openrouter/free");
+        assert_eq!(
+            openrouter_free.qualified_model_id(),
+            "openrouter/openrouter/free"
+        );
+        let snap = openrouter_free.clone();
+        openrouter_free.normalize();
+        assert_eq!(openrouter_free, snap);
+
+        let mut legacy_peer = RouterCandidateDto {
+            provider: Some("peer:alpha".into()),
+            model: "alpha/alpha/foo".into(),
+            ..Default::default()
+        };
+        legacy_peer.normalize();
+        assert!(legacy_peer.is_peer());
+        assert_eq!(legacy_peer.peer_id.as_deref(), Some("alpha"));
+        assert_eq!(legacy_peer.provider, None);
+        assert_eq!(legacy_peer.model, "alpha/foo");
+        assert_eq!(legacy_peer.qualified_model_id(), "alpha/alpha/foo");
+        let snap = legacy_peer.clone();
+        legacy_peer.normalize();
+        assert_eq!(legacy_peer, snap);
+    }
 }
